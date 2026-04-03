@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import argparse
+import logging
+from pathlib import Path
+
+from private_sync.defaults import (
+    DEFAULT_IGNORE_FILENAME,
+    render_default_ignore_template,
+)
+from private_sync.planner import (
+    DEFAULT_MAX_TOTAL_MB,
+    build_sync_plan,
+    discover_repos,
+    write_summary,
+    write_summary_json,
+)
+from private_sync.syncer import build_rsync_command, run_sync
+
+logger = logging.getLogger(__name__)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="private-sync",
+        description="Sync repositories while excluding large files and directories.",
+    )
+    parser.add_argument(
+        "source",
+        type=Path,
+        nargs="?",
+        help="Repository path or parent directory",
+    )
+    parser.add_argument("target", type=Path, nargs="?", help="Target root directory")
+    parser.add_argument(
+        "--multi-repo",
+        action="store_true",
+        help="Treat source as a parent directory that contains multiple repositories.",
+    )
+    parser.add_argument(
+        "--max-total-mb",
+        type=float,
+        default=DEFAULT_MAX_TOTAL_MB,
+        help=(
+            "Maximum total size to include per repository "
+            f"(default: {DEFAULT_MAX_TOTAL_MB}MB)"
+        ),
+    )
+    parser.add_argument(
+        "--max-file-mb",
+        type=float,
+        default=None,
+        help="Maximum file size before excluding. Defaults dynamically from max total.",
+    )
+    parser.add_argument(
+        "--max-dir-mb",
+        type=float,
+        default=None,
+        help=(
+            "Maximum directory size before excluding. "
+            "Defaults dynamically from max total."
+        ),
+    )
+    parser.add_argument(
+        "--print-rsync-command",
+        action="store_true",
+        help="Print rsync commands without executing.",
+    )
+    parser.add_argument(
+        "--human-readable",
+        action="store_true",
+        help="Emit human-readable sizes in summary and rsync stats.",
+    )
+    parser.add_argument(
+        "--summary-json",
+        action="store_true",
+        help="Also write .private-sync/summary.json for tooling.",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="Increase logging verbosity (-v, -vv, -vvv).",
+    )
+    parser.add_argument(
+        "--init-ignore",
+        action="store_true",
+        help=(
+            "Create a starter .private-sync-ignore in the source repo "
+            "or current directory."
+        ),
+    )
+    return parser
+
+
+def _configure_logging(verbose_count: int) -> None:
+    level = logging.WARNING
+    if verbose_count == 1:
+        level = logging.INFO
+    elif verbose_count >= 2:
+        level = logging.DEBUG
+
+    logging.basicConfig(
+        level=level,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
+
+def _resolve_repos(source: Path, multi_repo: bool) -> list[Path]:
+    if multi_repo:
+        repos = discover_repos(source)
+    else:
+        repos = [source] if (source / ".git").exists() else []
+
+    if not repos:
+        mode = "multi-repo" if multi_repo else "single-repo"
+        raise ValueError(f"No repositories found for {mode} mode at: {source}")
+
+    return repos
+
+
+def _init_ignore_file(source: Path) -> Path:
+    ignore_path = source / DEFAULT_IGNORE_FILENAME
+    if ignore_path.exists():
+        raise FileExistsError(f"Ignore file already exists: {ignore_path}")
+
+    ignore_path.write_text(render_default_ignore_template(), encoding="utf-8")
+    logger.info("Created starter ignore file at %s", ignore_path)
+    print(ignore_path)
+    return ignore_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _configure_logging(args.verbose)
+
+    if args.init_ignore:
+        source = (args.source or Path.cwd()).resolve()
+        if not source.exists() or not source.is_dir():
+            parser.error(f"Source path does not exist or is not a directory: {source}")
+        if args.target is not None:
+            parser.error("Target is not used with --init-ignore")
+        try:
+            _init_ignore_file(source)
+        except FileExistsError as exc:
+            parser.error(str(exc))
+        return 0
+
+    if args.source is None or args.target is None:
+        parser.error("source and target are required unless --init-ignore is used")
+
+    source = args.source.resolve()
+    target = args.target.resolve()
+    target.mkdir(parents=True, exist_ok=True)
+
+    if not source.exists() or not source.is_dir():
+        parser.error(f"Source path does not exist or is not a directory: {source}")
+
+    try:
+        repos = _resolve_repos(source, args.multi_repo)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    logger.info("Resolved %d repository/repositories", len(repos))
+
+    code = 0
+    for repo in repos:
+        logger.info("Planning sync for %s", repo)
+        plan = build_sync_plan(
+            repo_path=repo,
+            max_total_mb=args.max_total_mb,
+            max_file_mb=args.max_file_mb,
+            max_dir_mb=args.max_dir_mb,
+        )
+        write_summary(plan, human_readable=args.human_readable)
+        if args.summary_json:
+            write_summary_json(plan, human_readable=args.human_readable)
+        # In multi-repo mode, preserve directory structure by passing source root
+        sync_command = build_rsync_command(
+            plan,
+            target,
+            human_readable=args.human_readable,
+            source_root=source if args.multi_repo else None,
+        )
+        rc = run_sync(sync_command, print_only=args.print_rsync_command)
+        if rc != 0:
+            code = rc
+
+    return code

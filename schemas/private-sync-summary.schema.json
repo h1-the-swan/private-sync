@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/schemas/private-sync-summary.schema.json",
+  "title": "private-sync summary",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at_utc",
+    "repo",
+    "ignore_rules",
+    "totals",
+    "thresholds",
+    "exclusions"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "generated_at_utc": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "ignore_rules": {
+      "type": "object",
+      "required": [
+        "source",
+        "ignore_file_name",
+        "directory_patterns",
+        "file_patterns"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "ignore_file_name": {
+          "type": "string"
+        },
+        "directory_patterns": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "file_patterns": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "totals": {
+      "type": "object",
+      "required": [
+        "total_scanned_bytes",
+        "included_bytes",
+        "excluded_count",
+        "default_ignored_count",
+        "other_excluded_count",
+        "human_total_scanned",
+        "human_included"
+      ],
+      "properties": {
+        "total_scanned_bytes": { "type": "integer", "minimum": 0 },
+        "included_bytes": { "type": "integer", "minimum": 0 },
+        "excluded_count": { "type": "integer", "minimum": 0 },
+        "default_ignored_count": { "type": "integer", "minimum": 0 },
+        "other_excluded_count": { "type": "integer", "minimum": 0 },
+        "human_total_scanned": { "type": "string" },
+        "human_included": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "thresholds": {
+      "type": "object",
+      "required": [
+        "max_total_bytes",
+        "max_file_bytes",
+        "max_dir_bytes",
+        "human_max_total",
+        "human_max_file",
+        "human_max_dir"
+      ],
+      "properties": {
+        "max_total_bytes": { "type": "integer", "minimum": 0 },
+        "max_file_bytes": { "type": "integer", "minimum": 0 },
+        "max_dir_bytes": { "type": "integer", "minimum": 0 },
+        "human_max_total": { "type": "string" },
+        "human_max_file": { "type": "string" },
+        "human_max_dir": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "exclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind", "size_bytes", "human_size", "reason"],
+        "properties": {
+          "path": { "type": "string" },
+          "kind": { "type": "string" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "human_size": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "default_ignored_exclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind", "size_bytes", "human_size", "reason"],
+        "properties": {
+          "path": { "type": "string" },
+          "kind": { "type": "string" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "human_size": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "other_exclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind", "size_bytes", "human_size", "reason"],
+        "properties": {
+          "path": { "type": "string" },
+          "kind": { "type": "string" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "human_size": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

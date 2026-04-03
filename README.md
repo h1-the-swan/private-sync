@@ -1,0 +1,203 @@
+# private-sync
+
+`private-sync` is a command-line tool for syncing repository data to external drives or
+cloud-backed folders while keeping sync payloads small. It includes files that are not
+committed to version control and trims large content automatically.
+
+## Why Use It
+
+- Back up private and local-only files with the rest of your repo.
+- Keep synced data under a target size (default 50MB per repo).
+- Track excluded files/directories for transparency and repeatability.
+- Re-run safely into existing destination directories.
+
+## How It Works
+
+For each repository, `private-sync`:
+
+1. Recursively scans files and computes directory sizes.
+2. Excludes oversized directories (leaf directories only).
+3. Excludes oversized files.
+4. If still over total threshold, excludes additional files until the included set fits.
+   When per-file and per-directory limits are left implicit, the planner also tries to
+   recover soft exclusions so the final included size lands closer to the configured
+   maximum.
+5. Writes metadata under `.private-sync/` in the source repository.
+6. Runs `rsync` with generated excludes.
+
+## Metadata Output
+
+Each source repository gets a `.private-sync/` directory containing:
+
+- `summary.txt`: Scan results, thresholds, totals, and all exclusions with reasons.
+- `rsync-excludes.txt`: Excludes passed to `rsync` for that run.
+- `summary.json` (optional): JSON summary for tooling when `--summary-json` is used.
+
+The text summary splits exclusions into separate sections for default ignored entries and
+other exclusions caused by thresholds or trimming.
+
+## Default Ignore Rules
+
+By default, scan planning skips common dependency/build/cache directories and junk files.
+Skipped entries are still recorded in the summary as exclusions with explicit reasons.
+
+`.private-sync/` is not part of the default ignore list.
+
+Current default ignore rules are defined in:
+
+- `private_sync/defaults.py`
+
+Directory patterns include:
+
+- `.git`
+- `.venv`, `venv`, `env`
+- `node_modules`
+- `__pycache__`
+- `.mypy_cache`, `.pytest_cache`, `.ruff_cache`
+- `.tox`, `.nox`
+- `.idea`, `.vscode`
+- `dist`, `build`
+
+File patterns include:
+
+- `*.pyc`, `*.pyo`, `*.pyd`
+- `*.so`, `*.dylib`
+- `.DS_Store`, `Thumbs.db`
+- `*.swp`, `*.swo`
+
+## Per-Repo Ignore Override
+
+To override defaults in one repository, create a `.private-sync-ignore` file in the
+repo root.
+
+When this file exists, it replaces built-in defaults for that repo.
+
+Supported line formats:
+
+- `dir:<pattern>` for directory patterns
+- `file:<pattern>` for file patterns
+- `<pattern>/` shorthand for a directory pattern
+- `<pattern>` applies to both directory and file matching
+
+Example:
+
+```text
+# Ignore cache directories and local export files
+cache/
+dir:tmp-*
+file:*.local.json
+```
+
+### Initialize an Ignore File
+
+Generate a starter `.private-sync-ignore` file populated with the current built-in
+defaults:
+
+```bash
+private-sync /path/to/repo --init-ignore
+```
+
+If no source path is provided, `--init-ignore` uses the current working directory.
+
+## Installation (Editable)
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
+```
+
+## Usage
+
+### Single Repository
+
+```bash
+private-sync /path/to/repo /path/to/target
+```
+
+### Multiple Repositories
+
+`--multi-repo` treats source as a parent directory whose immediate child directories are
+repositories (directories containing `.git`).
+
+```bash
+private-sync /path/to/repos-root /path/to/target --multi-repo
+```
+
+### Print rsync Command Only
+
+Use this mode to preview what would run without performing sync.
+
+```bash
+private-sync /path/to/repo /path/to/target --print-rsync-command
+```
+
+### Human-Readable Output
+
+Adds human-readable size fields to summary output and enables human-readable `rsync`
+stats output.
+
+```bash
+private-sync /path/to/repo /path/to/target --human-readable
+```
+
+### JSON Summary Export
+
+Write an additional machine-readable summary file:
+
+```bash
+private-sync /path/to/repo /path/to/target --summary-json
+```
+
+Schema location:
+
+- `schemas/private-sync-summary.schema.json`
+
+### Verbose Logging
+
+Use verbosity flags to control logging detail:
+
+- `-v`: info-level logs
+- `-vv`: debug-level logs
+- `-vvv`: debug-level logs (same level, more call sites visible)
+
+Example:
+
+```bash
+private-sync /path/to/repo /path/to/target -vv --summary-json
+```
+
+## Threshold Options
+
+- `--max-total-mb` (default: `50`): Maximum included bytes per repository.
+- `--max-file-mb` (optional): Max file size before file exclusion.
+- `--max-dir-mb` (optional): Max directory size before exclusion.
+
+If file and directory thresholds are omitted, dynamic defaults are derived from the total
+threshold.
+
+## rsync Behavior
+
+The generated command uses broadly compatible options:
+
+- `-a`
+- `--delete`
+- `--stats`
+- `--exclude-from=<repo>/.private-sync/rsync-excludes.txt`
+
+`--protect-args` is intentionally not used to maintain compatibility with default macOS
+`rsync` versions that do not support it.
+
+## Development
+
+```bash
+python -m black .
+python -m ruff check .
+python -m pytest
+```
+
+## Notes
+
+- Source must be a directory.
+- In single-repo mode, source must contain `.git`.
+- In multi-repo mode, at least one child repository must be found.
