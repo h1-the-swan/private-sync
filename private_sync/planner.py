@@ -146,7 +146,7 @@ def _load_ignore_rules(repo_path: Path) -> IgnoreRules:
         dir_patterns.append(line)
         file_patterns.append(line)
 
-    logger.debug("Loaded custom ignore rules from %s", ignore_file)
+    logger.debug(f"Loaded custom ignore rules from {ignore_file}")
     return IgnoreRules(
         source=f"{DEFAULT_IGNORE_FILENAME}",
         ignore_file_name=DEFAULT_IGNORE_FILENAME,
@@ -394,10 +394,9 @@ def build_sync_plan(
     explicit_file_limit = max_file_mb is not None
     explicit_dir_limit = max_dir_mb is not None
     logger.debug(
-        "Using ignore rules source=%s dir_patterns=%d file_patterns=%d",
-        ignore_rules.source,
-        len(ignore_rules.dir_patterns),
-        len(ignore_rules.file_patterns),
+        f"Using ignore rules source={ignore_rules.source} "
+        f"dir_patterns={len(ignore_rules.dir_patterns)} "
+        f"file_patterns={len(ignore_rules.file_patterns)}"
     )
 
     max_total_bytes = mb_to_bytes(max_total_mb)
@@ -501,9 +500,9 @@ def build_sync_plan(
             if (item.kind, item.path) not in recovered_file_keys
         )
         if recovered_keys:
+            recovered_count = len(recovered_keys) + len(recovered_file_keys)
             logger.debug(
-                "Recovered %d soft exclusions to better fill target",
-                len(recovered_keys) + len(recovered_file_keys),
+                f"Recovered {recovered_count} soft exclusions to better fill target"
             )
     else:
         exclusions.extend(trimmed_file_exclusions)
@@ -515,11 +514,8 @@ def build_sync_plan(
     exclusions = sorted(deduped.values(), key=lambda item: item.path)
 
     logger.info(
-        "Built plan for %s: scanned=%d included=%d excluded=%d",
-        repo_path,
-        total_scanned_bytes,
-        running_size,
-        len(exclusions),
+        f"Built plan for {repo_path}: scanned={total_scanned_bytes} "
+        f"included={running_size} excluded={len(exclusions)}"
     )
 
     return SyncPlan(

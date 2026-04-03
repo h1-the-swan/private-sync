@@ -126,7 +126,7 @@ def _init_ignore_file(source: Path) -> Path:
         raise FileExistsError(f"Ignore file already exists: {ignore_path}")
 
     ignore_path.write_text(render_default_ignore_template(), encoding="utf-8")
-    logger.info("Created starter ignore file at %s", ignore_path)
+    logger.info(f"Created starter ignore file at {ignore_path}")
     print(ignore_path)
     return ignore_path
 
@@ -163,11 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    logger.info("Resolved %d repository/repositories", len(repos))
+    logger.info(f"Resolved {len(repos)} repository/repositories")
 
     code = 0
     for repo in repos:
-        logger.info("Planning sync for %s", repo)
+        logger.info(f"Planning sync for {repo}")
         plan = build_sync_plan(
             repo_path=repo,
             max_total_mb=args.max_total_mb,
@@ -187,5 +187,6 @@ def main(argv: list[str] | None = None) -> int:
         rc = run_sync(sync_command, print_only=args.print_rsync_command)
         if rc != 0:
             code = rc
+        logger.info(f"Finished sync for {repo}\n")
 
     return code

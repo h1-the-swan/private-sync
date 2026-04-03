@@ -62,7 +62,7 @@ def build_rsync_command(
     if human_readable:
         command.insert(3, "--human-readable")
 
-    logger.debug("Prepared rsync command for %s", plan.repo_path)
+    logger.debug(f"Prepared rsync command for {plan.repo_path}")
 
     return SyncCommand(command=command, excludes_file=excludes_file)
 
