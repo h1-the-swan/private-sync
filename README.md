@@ -172,6 +172,19 @@ private-sync /path/to/repo /path/to/target -vv --summary-json
 - `--max-total-mb` (default: `50`): Maximum included bytes per repository.
 - `--max-file-mb` (optional): Max file size before file exclusion.
 - `--max-dir-mb` (optional): Max directory size before exclusion.
+- `--no-size-exclusions` (optional): Skip file/directory size-based exclusion and
+  trimming. Everything surviving pattern-based ignores (`.git`, `node_modules`,
+  `.private-sync-ignore`, etc.) is synced as-is if it fits under `--max-total-mb`. If it
+  does not fit, private-sync prints a report of the largest files/directories — plus a
+  rough estimated compressed size (see below) — and aborts without syncing (in
+  multi-repo mode, the whole run stops at the first oversized repo).
+
+When the oversized report is shown, it also includes `estimated_compressed_bytes`: a
+heuristic guess at the size if the tree were gzipped, based on each file's extension
+(already-compressed formats like `.jar`/`.parquet`/images barely shrink; text formats
+like `.txt`/`.csv`/`.json` are assumed to compress well; anything else gets a middling
+estimate). This is a rough planning aid, not a substitute for actually compressing the
+data.
 
 If file and directory thresholds are omitted, dynamic defaults are derived from the total
 threshold.
@@ -201,3 +214,5 @@ python -m pytest
 - Source must be a directory.
 - In single-repo mode, source is synced as-is, whether or not it is a git repository.
 - In multi-repo mode, at least one child repository (containing `.git`) must be found.
+- With `--no-size-exclusions`, an oversized repo aborts the entire run (including any
+  remaining repos in multi-repo mode) instead of syncing a partial/trimmed tree.

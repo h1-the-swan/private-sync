@@ -12,6 +12,7 @@ from private_sync.planner import (
     DEFAULT_MAX_TOTAL_MB,
     build_sync_plan,
     discover_repos,
+    oversized_report_text,
     write_summary,
     write_summary_json,
 )
@@ -59,6 +60,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Maximum directory size before excluding. "
             "Defaults dynamically from max total."
+        ),
+    )
+    parser.add_argument(
+        "--no-size-exclusions",
+        action="store_true",
+        help=(
+            "Skip file/directory size-based exclusion and trimming entirely. "
+            "If the pattern-ignored total exceeds --max-total-mb, abort instead "
+            "of syncing a partial/trimmed tree."
         ),
     )
     parser.add_argument(
@@ -165,6 +175,13 @@ def main(argv: list[str] | None = None) -> int:
 
     logger.info(f"Resolved {len(repos)} repository/repositories")
 
+    if args.no_size_exclusions and (
+        args.max_file_mb is not None or args.max_dir_mb is not None
+    ):
+        logger.warning(
+            "--max-file-mb/--max-dir-mb are ignored with --no-size-exclusions"
+        )
+
     code = 0
     for repo in repos:
         logger.info(f"Planning sync for {repo}")
@@ -173,7 +190,15 @@ def main(argv: list[str] | None = None) -> int:
             max_total_mb=args.max_total_mb,
             max_file_mb=args.max_file_mb,
             max_dir_mb=args.max_dir_mb,
+            bypass_size_exclusions=args.no_size_exclusions,
         )
+        if args.no_size_exclusions and plan.oversized:
+            print(oversized_report_text(plan, human_readable=args.human_readable))
+            logger.error(
+                f"{repo}: scanned size exceeds max-total-mb with size exclusions "
+                "disabled; aborting run"
+            )
+            return 1
         write_summary(plan, human_readable=args.human_readable)
         if args.summary_json:
             write_summary_json(plan, human_readable=args.human_readable)

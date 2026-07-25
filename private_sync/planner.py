@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from fnmatch import fnmatch
 from pathlib import Path
 
+from private_sync.compression_estimate import estimate_compressed_bytes
 from private_sync.defaults import (
     DEFAULT_IGNORE_DIR_PATTERNS,
     DEFAULT_IGNORE_FILE_PATTERNS,
@@ -20,6 +21,8 @@ DEFAULT_MAX_TOTAL_MB = 50
 DEFAULT_PER_FILE_RATIO = 0.10
 DEFAULT_PER_DIR_RATIO = 0.35
 SUMMARY_JSON_SCHEMA_VERSION = "1.0"
+_OVERSIZED_TOP_FILES = 20
+_OVERSIZED_TOP_DIRS = 10
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +53,17 @@ class SyncPlan:
     ignore_dir_patterns: list[str] = field(default_factory=list)
     ignore_file_patterns: list[str] = field(default_factory=list)
     exclusions: list[Exclusion] = field(default_factory=list)
+    largest_files: list[Exclusion] = field(default_factory=list)
+    largest_directories: list[Exclusion] = field(default_factory=list)
+    estimated_compressed_bytes: int | None = None
 
     @property
     def excluded_paths(self) -> list[str]:
         return [item.path for item in self.exclusions]
+
+    @property
+    def oversized(self) -> bool:
+        return self.total_scanned_bytes > self.thresholds.max_total_bytes
 
     @property
     def default_ignored_exclusions(self) -> list[Exclusion]:
@@ -388,6 +398,7 @@ def build_sync_plan(
     max_total_mb: float = DEFAULT_MAX_TOTAL_MB,
     max_file_mb: float | None = None,
     max_dir_mb: float | None = None,
+    bypass_size_exclusions: bool = False,
 ) -> SyncPlan:
     repo_path = repo_path.resolve()
     ignore_rules = _load_ignore_rules(repo_path)
@@ -408,6 +419,58 @@ def build_sync_plan(
         repo_path, ignore_rules
     )
     total_scanned_bytes = sum(size for _, size in all_files)
+
+    if bypass_size_exclusions:
+        largest_files: list[Exclusion] = []
+        largest_directories: list[Exclusion] = []
+        oversized = total_scanned_bytes > thresholds.max_total_bytes
+        if oversized:
+            largest_files = [
+                Exclusion(
+                    path=_rel(file_path, repo_path),
+                    kind="file",
+                    size_bytes=size,
+                    reason="large contributor to total scanned size",
+                )
+                for file_path, size in sorted(
+                    all_files, key=lambda item: item[1], reverse=True
+                )[:_OVERSIZED_TOP_FILES]
+            ]
+            leaf_dirs = _leaf_directories(dir_sizes, repo_path)
+            largest_directories = [
+                Exclusion(
+                    path=_rel(directory, repo_path),
+                    kind="directory",
+                    size_bytes=dir_sizes[directory],
+                    reason="large contributor to total scanned size",
+                )
+                for directory in sorted(
+                    leaf_dirs, key=lambda item: dir_sizes[item], reverse=True
+                )[:_OVERSIZED_TOP_DIRS]
+            ]
+
+        estimated_compressed_bytes = (
+            estimate_compressed_bytes(all_files) if oversized else None
+        )
+
+        logger.info(
+            f"Built bypass plan for {repo_path}: scanned={total_scanned_bytes} "
+            f"oversized={oversized}"
+        )
+        return SyncPlan(
+            repo_path=repo_path,
+            thresholds=thresholds,
+            total_scanned_bytes=total_scanned_bytes,
+            included_bytes=total_scanned_bytes,
+            ignore_source=ignore_rules.source,
+            ignore_file_name=ignore_rules.ignore_file_name,
+            ignore_dir_patterns=list(ignore_rules.dir_patterns),
+            ignore_file_patterns=list(ignore_rules.file_patterns),
+            exclusions=sorted(ignored_exclusions, key=lambda item: item.path),
+            largest_files=largest_files,
+            largest_directories=largest_directories,
+            estimated_compressed_bytes=estimated_compressed_bytes,
+        )
 
     excluded_dirs: set[Path] = set()
     exclusions: list[Exclusion] = list(ignored_exclusions)
@@ -672,6 +735,62 @@ def summary_data(plan: SyncPlan, human_readable: bool = False) -> dict[str, obje
             for item in plan.exclusions
         ],
     }
+
+
+def oversized_report_text(plan: SyncPlan, human_readable: bool = False) -> str:
+    lines = [
+        "private-sync oversized report (size exclusions bypassed)",
+        f"repo={plan.repo_path}",
+        f"total_scanned_bytes={plan.total_scanned_bytes}",
+        f"max_total_bytes={plan.thresholds.max_total_bytes}",
+        (
+            "human_total_scanned="
+            f"{_format_size(plan.total_scanned_bytes, human_readable)}"
+        ),
+        (
+            "human_max_total="
+            f"{_format_size(plan.thresholds.max_total_bytes, human_readable)}"
+        ),
+    ]
+    if plan.estimated_compressed_bytes is not None:
+        lines.append(
+            f"estimated_compressed_bytes={plan.estimated_compressed_bytes} "
+            "(heuristic gzip estimate based on file extension; actual ratio varies)"
+        )
+        lines.append(
+            "human_estimated_compressed="
+            f"{_format_size(plan.estimated_compressed_bytes, human_readable)}"
+        )
+    lines.extend(["", "[largest_files]"])
+    if not plan.largest_files:
+        lines.append("none")
+    else:
+        for item in plan.largest_files:
+            lines.append(
+                "\t".join(
+                    [
+                        item.path,
+                        str(item.size_bytes),
+                        _format_size(item.size_bytes, human_readable),
+                    ]
+                )
+            )
+    lines.extend(["", "[largest_directories]"])
+    if not plan.largest_directories:
+        lines.append("none")
+    else:
+        for item in plan.largest_directories:
+            lines.append(
+                "\t".join(
+                    [
+                        item.path,
+                        str(item.size_bytes),
+                        _format_size(item.size_bytes, human_readable),
+                    ]
+                )
+            )
+    lines.append("")
+    return "\n".join(lines)
 
 
 def write_summary(

@@ -3,6 +3,7 @@ from pathlib import Path
 
 from private_sync.planner import (
     build_sync_plan,
+    oversized_report_text,
     summary_text,
     write_summary,
     write_summary_json,
@@ -142,3 +143,101 @@ def test_dynamic_thresholds_recover_soft_exclusions_to_fit_closer(
 
     assert plan.included_bytes == 10 * 1024 * 1024
     assert not any(item.path == "a.bin" for item in plan.exclusions)
+
+
+def test_build_sync_plan_bypass_includes_everything_when_under_budget(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "small.txt", 100)
+    _write_bytes(repo / "bigdir" / "a.bin", 2 * 1024 * 1024)
+
+    plan = build_sync_plan(
+        repo,
+        max_total_mb=10,
+        max_file_mb=1,
+        max_dir_mb=1,
+        bypass_size_exclusions=True,
+    )
+
+    assert plan.included_bytes == plan.total_scanned_bytes
+    assert all(item.kind == "ignored-directory" for item in plan.exclusions)
+    assert not any(item.path in {"bigdir", "small.txt"} for item in plan.exclusions)
+    assert plan.oversized is False
+    assert plan.largest_files == []
+    assert plan.largest_directories == []
+    assert plan.estimated_compressed_bytes is None
+
+
+def test_build_sync_plan_bypass_still_honors_pattern_ignores(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "node_modules" / "pkg" / "index.js", 1024)
+    _write_bytes(repo / "small.txt", 100)
+
+    plan = build_sync_plan(repo, bypass_size_exclusions=True)
+
+    assert any(
+        item.kind == "ignored-directory" and item.path == "node_modules"
+        for item in plan.exclusions
+    )
+    assert plan.total_scanned_bytes == 100
+    assert plan.included_bytes == 100
+
+
+def test_build_sync_plan_bypass_marks_oversized_and_populates_largest(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "parent" / "leaf" / "a.bin", 6 * 1024 * 1024)
+    _write_bytes(repo / "small.txt", 200)
+
+    plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
+
+    assert plan.oversized is True
+    assert plan.included_bytes == plan.total_scanned_bytes
+    assert plan.largest_files
+    assert plan.largest_files[0].path == "parent/leaf/a.bin"
+    assert plan.largest_directories
+    assert plan.largest_directories[0].path == "parent/leaf"
+    sizes = [item.size_bytes for item in plan.largest_files]
+    assert sizes == sorted(sizes, reverse=True)
+
+
+def test_oversized_report_text_includes_totals_and_top_contributors(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "parent" / "leaf" / "a.bin", 6 * 1024 * 1024)
+
+    plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
+    text = oversized_report_text(plan)
+
+    assert f"repo={plan.repo_path}" in text
+    assert f"total_scanned_bytes={plan.total_scanned_bytes}" in text
+    assert f"max_total_bytes={plan.thresholds.max_total_bytes}" in text
+    assert f"estimated_compressed_bytes={plan.estimated_compressed_bytes}" in text
+    assert "human_estimated_compressed=" in text
+    assert "[largest_files]" in text
+    assert "[largest_directories]" in text
+    assert "parent/leaf/a.bin" in text
+    assert "parent/leaf" in text
+
+
+def test_build_sync_plan_bypass_estimates_compressed_size_by_extension(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "data.txt", 5 * 1024 * 1024)
+    _write_bytes(repo / "archive.jar", 5 * 1024 * 1024)
+
+    plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
+
+    assert plan.oversized is True
+    expected = int(5 * 1024 * 1024 * 0.3 + 5 * 1024 * 1024 * 0.98)
+    assert plan.estimated_compressed_bytes == expected
+    assert plan.estimated_compressed_bytes < plan.total_scanned_bytes
