@@ -199,5 +199,5 @@ python -m pytest
 ## Notes
 
 - Source must be a directory.
-- In single-repo mode, source must contain `.git`.
-- In multi-repo mode, at least one child repository must be found.
+- In single-repo mode, source is synced as-is, whether or not it is a git repository.
+- In multi-repo mode, at least one child repository (containing `.git`) must be found.

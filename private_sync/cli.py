@@ -111,7 +111,7 @@ def _resolve_repos(source: Path, multi_repo: bool) -> list[Path]:
     if multi_repo:
         repos = discover_repos(source)
     else:
-        repos = [source] if (source / ".git").exists() else []
+        repos = [source]
 
     if not repos:
         mode = "multi-repo" if multi_repo else "single-repo"

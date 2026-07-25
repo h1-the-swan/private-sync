@@ -16,6 +16,15 @@ def test_resolve_repos_single_mode(tmp_path: Path) -> None:
     assert repos == [repo]
 
 
+def test_resolve_repos_single_mode_without_git(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+
+    repos = cli._resolve_repos(repo, multi_repo=False)
+
+    assert repos == [repo]
+
+
 def test_resolve_repos_multi_mode(tmp_path: Path) -> None:
     root = tmp_path / "root"
     repo1 = root / "repo1"
