@@ -4,6 +4,7 @@ from pathlib import Path
 from private_sync.planner import (
     build_sync_plan,
     oversized_report_text,
+    summary_data,
     summary_text,
     write_summary,
     write_summary_json,
@@ -121,7 +122,7 @@ def test_write_summary_json_creates_valid_structure(tmp_path: Path) -> None:
     _write_bytes(repo / "a.txt", 128)
 
     plan = build_sync_plan(repo)
-    summary_json_path = write_summary_json(plan, human_readable=True)
+    summary_json_path = write_summary_json(plan)
 
     assert summary_json_path.exists()
     payload = json.loads(summary_json_path.read_text(encoding="utf-8"))
@@ -143,6 +144,30 @@ def test_summary_has_separate_default_and_other_sections(tmp_path: Path) -> None
     assert "[other_exclusions]" in text
     assert "node_modules" in text
     assert "large.bin" in text
+
+
+def test_summary_text_always_includes_human_fields(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "a.txt", 128)
+
+    plan = build_sync_plan(repo)
+    text = summary_text(plan)
+
+    assert "human_total_scanned=128B" in text
+    assert "human_included=128B" in text
+
+
+def test_summary_data_always_includes_human_fields(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "a.txt", 128)
+
+    plan = build_sync_plan(repo)
+    data = summary_data(plan)
+
+    assert data["totals"]["human_total_scanned"] == "128B"
+    assert "human_max_total" in data["thresholds"]
 
 
 def test_dynamic_thresholds_recover_soft_exclusions_to_fit_closer(
@@ -235,6 +260,8 @@ def test_oversized_report_text_includes_totals_and_top_contributors(
     assert f"total_scanned_bytes={plan.total_scanned_bytes}" in text
     assert f"max_total_bytes={plan.thresholds.max_total_bytes}" in text
     assert f"estimated_compressed_bytes={plan.estimated_compressed_bytes}" in text
+    assert "human_total_scanned=" in text
+    assert "human_max_total=" in text
     assert "human_estimated_compressed=" in text
     assert "[largest_files]" in text
     assert "[largest_directories]" in text

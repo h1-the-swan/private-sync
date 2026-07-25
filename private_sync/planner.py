@@ -278,10 +278,7 @@ def _rel(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-def _format_size(value: int, human_readable: bool) -> str:
-    if not human_readable:
-        return str(value)
-
+def _format_size(value: int) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     current = float(value)
     for unit in units:
@@ -594,7 +591,7 @@ def build_sync_plan(
     )
 
 
-def summary_text(plan: SyncPlan, human_readable: bool = False) -> str:
+def summary_text(plan: SyncPlan) -> str:
     now = datetime.now(timezone.utc).isoformat()
     lines = [
         "private-sync summary",
@@ -612,23 +609,11 @@ def summary_text(plan: SyncPlan, human_readable: bool = False) -> str:
         f"ignore_file={plan.ignore_file_name}",
         f"ignore_dir_patterns={','.join(plan.ignore_dir_patterns)}",
         f"ignore_file_patterns={','.join(plan.ignore_file_patterns)}",
-        (
-            "human_total_scanned="
-            f"{_format_size(plan.total_scanned_bytes, human_readable)}"
-        ),
-        f"human_included={_format_size(plan.included_bytes, human_readable)}",
-        (
-            "human_max_total="
-            f"{_format_size(plan.thresholds.max_total_bytes, human_readable)}"
-        ),
-        (
-            "human_max_file="
-            f"{_format_size(plan.thresholds.max_file_bytes, human_readable)}"
-        ),
-        (
-            "human_max_dir="
-            f"{_format_size(plan.thresholds.max_dir_bytes, human_readable)}"
-        ),
+        f"human_total_scanned={_format_size(plan.total_scanned_bytes)}",
+        f"human_included={_format_size(plan.included_bytes)}",
+        f"human_max_total={_format_size(plan.thresholds.max_total_bytes)}",
+        f"human_max_file={_format_size(plan.thresholds.max_file_bytes)}",
+        f"human_max_dir={_format_size(plan.thresholds.max_dir_bytes)}",
         "",
         "[default_ignored]",
     ]
@@ -641,7 +626,7 @@ def summary_text(plan: SyncPlan, human_readable: bool = False) -> str:
                     [
                         item.kind,
                         str(item.size_bytes),
-                        _format_size(item.size_bytes, human_readable),
+                        _format_size(item.size_bytes),
                         item.path,
                         item.reason,
                     ]
@@ -657,7 +642,7 @@ def summary_text(plan: SyncPlan, human_readable: bool = False) -> str:
                     [
                         item.kind,
                         str(item.size_bytes),
-                        _format_size(item.size_bytes, human_readable),
+                        _format_size(item.size_bytes),
                         item.path,
                         item.reason,
                     ]
@@ -667,8 +652,35 @@ def summary_text(plan: SyncPlan, human_readable: bool = False) -> str:
     return "\n".join(lines)
 
 
-def summary_data(plan: SyncPlan, human_readable: bool = False) -> dict[str, object]:
+def _exclusion_data(item: Exclusion) -> dict[str, object]:
+    return {
+        "path": item.path,
+        "kind": item.kind,
+        "size_bytes": item.size_bytes,
+        "human_size": _format_size(item.size_bytes),
+        "reason": item.reason,
+    }
+
+
+def summary_data(plan: SyncPlan) -> dict[str, object]:
     timestamp = datetime.now(timezone.utc).isoformat()
+    totals: dict[str, object] = {
+        "total_scanned_bytes": plan.total_scanned_bytes,
+        "included_bytes": plan.included_bytes,
+        "excluded_count": len(plan.exclusions),
+        "default_ignored_count": len(plan.default_ignored_exclusions),
+        "other_excluded_count": len(plan.other_exclusions),
+        "human_total_scanned": _format_size(plan.total_scanned_bytes),
+        "human_included": _format_size(plan.included_bytes),
+    }
+    thresholds: dict[str, object] = {
+        "max_total_bytes": plan.thresholds.max_total_bytes,
+        "max_file_bytes": plan.thresholds.max_file_bytes,
+        "max_dir_bytes": plan.thresholds.max_dir_bytes,
+        "human_max_total": _format_size(plan.thresholds.max_total_bytes),
+        "human_max_file": _format_size(plan.thresholds.max_file_bytes),
+        "human_max_dir": _format_size(plan.thresholds.max_dir_bytes),
+    }
     return {
         "schema_version": SUMMARY_JSON_SCHEMA_VERSION,
         "generated_at_utc": timestamp,
@@ -679,78 +691,24 @@ def summary_data(plan: SyncPlan, human_readable: bool = False) -> dict[str, obje
             "directory_patterns": plan.ignore_dir_patterns,
             "file_patterns": plan.ignore_file_patterns,
         },
-        "totals": {
-            "total_scanned_bytes": plan.total_scanned_bytes,
-            "included_bytes": plan.included_bytes,
-            "excluded_count": len(plan.exclusions),
-            "default_ignored_count": len(plan.default_ignored_exclusions),
-            "other_excluded_count": len(plan.other_exclusions),
-            "human_total_scanned": _format_size(
-                plan.total_scanned_bytes, human_readable
-            ),
-            "human_included": _format_size(plan.included_bytes, human_readable),
-        },
-        "thresholds": {
-            "max_total_bytes": plan.thresholds.max_total_bytes,
-            "max_file_bytes": plan.thresholds.max_file_bytes,
-            "max_dir_bytes": plan.thresholds.max_dir_bytes,
-            "human_max_total": _format_size(
-                plan.thresholds.max_total_bytes, human_readable
-            ),
-            "human_max_file": _format_size(
-                plan.thresholds.max_file_bytes, human_readable
-            ),
-            "human_max_dir": _format_size(
-                plan.thresholds.max_dir_bytes, human_readable
-            ),
-        },
+        "totals": totals,
+        "thresholds": thresholds,
         "default_ignored_exclusions": [
-            {
-                "path": item.path,
-                "kind": item.kind,
-                "size_bytes": item.size_bytes,
-                "human_size": _format_size(item.size_bytes, human_readable),
-                "reason": item.reason,
-            }
-            for item in plan.default_ignored_exclusions
+            _exclusion_data(item) for item in plan.default_ignored_exclusions
         ],
-        "other_exclusions": [
-            {
-                "path": item.path,
-                "kind": item.kind,
-                "size_bytes": item.size_bytes,
-                "human_size": _format_size(item.size_bytes, human_readable),
-                "reason": item.reason,
-            }
-            for item in plan.other_exclusions
-        ],
-        "exclusions": [
-            {
-                "path": item.path,
-                "kind": item.kind,
-                "size_bytes": item.size_bytes,
-                "human_size": _format_size(item.size_bytes, human_readable),
-                "reason": item.reason,
-            }
-            for item in plan.exclusions
-        ],
+        "other_exclusions": [_exclusion_data(item) for item in plan.other_exclusions],
+        "exclusions": [_exclusion_data(item) for item in plan.exclusions],
     }
 
 
-def oversized_report_text(plan: SyncPlan, human_readable: bool = False) -> str:
+def oversized_report_text(plan: SyncPlan) -> str:
     lines = [
         "private-sync oversized report (size exclusions bypassed)",
         f"repo={plan.repo_path}",
         f"total_scanned_bytes={plan.total_scanned_bytes}",
         f"max_total_bytes={plan.thresholds.max_total_bytes}",
-        (
-            "human_total_scanned="
-            f"{_format_size(plan.total_scanned_bytes, human_readable)}"
-        ),
-        (
-            "human_max_total="
-            f"{_format_size(plan.thresholds.max_total_bytes, human_readable)}"
-        ),
+        f"human_total_scanned={_format_size(plan.total_scanned_bytes)}",
+        f"human_max_total={_format_size(plan.thresholds.max_total_bytes)}",
     ]
     if plan.estimated_compressed_bytes is not None:
         lines.append(
@@ -759,7 +717,7 @@ def oversized_report_text(plan: SyncPlan, human_readable: bool = False) -> str:
         )
         lines.append(
             "human_estimated_compressed="
-            f"{_format_size(plan.estimated_compressed_bytes, human_readable)}"
+            f"{_format_size(plan.estimated_compressed_bytes)}"
         )
     lines.extend(["", "[largest_files]"])
     if not plan.largest_files:
@@ -771,7 +729,7 @@ def oversized_report_text(plan: SyncPlan, human_readable: bool = False) -> str:
                     [
                         item.path,
                         str(item.size_bytes),
-                        _format_size(item.size_bytes, human_readable),
+                        _format_size(item.size_bytes),
                     ]
                 )
             )
@@ -785,7 +743,7 @@ def oversized_report_text(plan: SyncPlan, human_readable: bool = False) -> str:
                     [
                         item.path,
                         str(item.size_bytes),
-                        _format_size(item.size_bytes, human_readable),
+                        _format_size(item.size_bytes),
                     ]
                 )
             )
@@ -797,14 +755,11 @@ def write_summary(
     plan: SyncPlan,
     summary_dir_name: str = ".private-sync",
     summary_filename: str = "summary.txt",
-    human_readable: bool = False,
 ) -> Path:
     summary_dir = plan.repo_path / summary_dir_name
     summary_dir.mkdir(parents=True, exist_ok=True)
     output_path = summary_dir / summary_filename
-    output_path.write_text(
-        summary_text(plan, human_readable=human_readable), encoding="utf-8"
-    )
+    output_path.write_text(summary_text(plan), encoding="utf-8")
     return output_path
 
 
@@ -812,13 +767,12 @@ def write_summary_json(
     plan: SyncPlan,
     summary_dir_name: str = ".private-sync",
     summary_filename: str = "summary.json",
-    human_readable: bool = False,
 ) -> Path:
     summary_dir = plan.repo_path / summary_dir_name
     summary_dir.mkdir(parents=True, exist_ok=True)
     output_path = summary_dir / summary_filename
     output_path.write_text(
-        json.dumps(summary_data(plan, human_readable=human_readable), indent=2) + "\n",
+        json.dumps(summary_data(plan), indent=2) + "\n",
         encoding="utf-8",
     )
     return output_path

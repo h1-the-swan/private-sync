@@ -57,7 +57,7 @@ def test_main_print_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setattr(
         cli,
         "write_summary",
-        lambda _plan, human_readable: repo / ".private-sync" / "summary.txt",
+        lambda _plan: repo / ".private-sync" / "summary.txt",
     )
     monkeypatch.setattr(
         cli,
@@ -99,10 +99,10 @@ def test_main_writes_json_summary_when_enabled(
     monkeypatch.setattr(
         cli,
         "write_summary",
-        lambda _plan, human_readable: repo / ".private-sync" / "summary.txt",
+        lambda _plan: repo / ".private-sync" / "summary.txt",
     )
 
-    def _fake_write_summary_json(_plan, human_readable):
+    def _fake_write_summary_json(_plan):
         called["json"] = True
         return repo / ".private-sync" / "summary.json"
 
@@ -210,7 +210,7 @@ def test_main_multi_repo_aborts_on_first_oversized_repo(
     monkeypatch.setattr(
         cli,
         "write_summary",
-        lambda _plan, human_readable: processed.append(_plan.repo_path),
+        lambda _plan: processed.append(_plan.repo_path),
     )
     monkeypatch.setattr(
         cli,

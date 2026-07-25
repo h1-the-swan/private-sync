@@ -79,7 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--human-readable",
         action="store_true",
-        help="Emit human-readable sizes in summary and rsync stats.",
+        help=(
+            "Also pass --human-readable to rsync for its own stats output. "
+            "Summary output always includes human-readable size fields."
+        ),
     )
     parser.add_argument(
         "--summary-json",
@@ -193,15 +196,15 @@ def main(argv: list[str] | None = None) -> int:
             bypass_size_exclusions=args.no_size_exclusions,
         )
         if args.no_size_exclusions and plan.oversized:
-            print(oversized_report_text(plan, human_readable=args.human_readable))
+            print(oversized_report_text(plan))
             logger.error(
                 f"{repo}: scanned size exceeds max-total-mb with size exclusions "
                 "disabled; aborting run"
             )
             return 1
-        write_summary(plan, human_readable=args.human_readable)
+        write_summary(plan)
         if args.summary_json:
-            write_summary_json(plan, human_readable=args.human_readable)
+            write_summary_json(plan)
         # In multi-repo mode, preserve directory structure by passing source root
         sync_command = build_rsync_command(
             plan,

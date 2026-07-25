@@ -134,8 +134,10 @@ private-sync /path/to/repo /path/to/target --print-rsync-command
 
 ### Human-Readable Output
 
-Adds human-readable size fields to summary output and enables human-readable `rsync`
-stats output.
+Summary output (`summary.txt` and `summary.json`) always includes human-readable size
+fields (e.g. `human_total_scanned`) alongside the raw byte counts. `--human-readable`
+additionally passes `--human-readable` to `rsync` itself, for human-readable stats
+output.
 
 ```bash
 private-sync /path/to/repo /path/to/target --human-readable
