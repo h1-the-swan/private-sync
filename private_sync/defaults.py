@@ -5,7 +5,7 @@ DEFAULT_IGNORE_FILENAME = ".private-sync-ignore"
 # These directory patterns are ignored by default during scanning.
 DEFAULT_IGNORE_DIR_PATTERNS: tuple[str, ...] = (
     ".git",
-    ".venv",
+    ".venv*",
     "venv",
     "env",
     "node_modules",

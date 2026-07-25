@@ -292,5 +292,5 @@ def test_init_ignore_creates_template(tmp_path: Path) -> None:
     ignore_file = repo / ".private-sync-ignore"
     assert ignore_file.exists()
     content = ignore_file.read_text(encoding="utf-8")
-    assert "dir:.venv" in content
+    assert "dir:.venv*" in content
     assert ".private-sync" not in content

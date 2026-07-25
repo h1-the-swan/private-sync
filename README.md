@@ -50,7 +50,7 @@ Current default ignore rules are defined in:
 Directory patterns include:
 
 - `.git`
-- `.venv`, `venv`, `env`
+- `.venv*`, `venv`, `env`
 - `node_modules`
 - `__pycache__`
 - `.mypy_cache`, `.pytest_cache`, `.ruff_cache`

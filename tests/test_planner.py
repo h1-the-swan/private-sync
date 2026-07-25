@@ -85,6 +85,21 @@ def test_default_ignored_directories_are_recorded(tmp_path: Path) -> None:
     assert all(item.path != "node_modules/pkg/index.js" for item in plan.exclusions)
 
 
+def test_default_ignore_matches_venv_variant_directories(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / ".venv-py39" / "lib" / "x.so", 1024)
+    _write_bytes(repo / "src" / "main.py", 256)
+
+    plan = build_sync_plan(repo)
+
+    assert any(
+        item.kind == "ignored-directory" and item.path == ".venv-py39"
+        for item in plan.exclusions
+    )
+    assert all(item.path != ".venv-py39/lib/x.so" for item in plan.exclusions)
+
+
 def test_private_sync_ignore_overrides_defaults(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
