@@ -118,8 +118,13 @@ private-sync /path/to/repo /path/to/target
 
 ### Multiple Repositories
 
-`--multi-repo` treats source as a parent directory whose immediate child directories are
-repositories (directories containing `.git`).
+`--multi-repo` treats source as a Repos Root and searches it for repositories
+(directories containing `.git`) at any depth. The search stops at the first `.git` on
+each path, so a repository nested inside another is synced only as part of the outer one.
+It also skips the default ignored directories (`node_modules`, `.venv`, `build` and so
+on), so vendored repositories there are not picked up. A repository whose own name matches
+one of those patterns is still found. If source itself contains `.git`, the run stops
+with an error; sync it without `--multi-repo` instead.
 
 ```bash
 private-sync /path/to/repos-root /path/to/target --multi-repo
@@ -216,6 +221,7 @@ python -m pytest
 
 - Source must be a directory.
 - In single-repo mode, source is synced as-is, whether or not it is a git repository.
-- In multi-repo mode, at least one child repository (containing `.git`) must be found.
+- In multi-repo mode, at least one repository (containing `.git`) must be found below
+  source, and source must not be a repository itself.
 - With `--no-size-exclusions`, an oversized repo aborts the entire run (including any
   remaining repos in multi-repo mode) instead of syncing a partial/trimmed tree.

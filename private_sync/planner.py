@@ -79,14 +79,39 @@ def is_repo(path: Path) -> bool:
 
 
 def discover_repos(source: Path) -> list[Path]:
+    """Find Repos under a Repos Root, stopping at the first `.git` on each path.
+
+    A directory containing `.git` is a Repo and is not searched further, so Repos
+    nested inside it are left to that Repo's own sync. Directories matching
+    DEFAULT_IGNORE_DIR_PATTERNS are not searched either, which skips vendored repos
+    under `node_modules` and the like. A child is checked for `.git` before the
+    patterns are applied, so a Repo named e.g. `build` is still found.
+    """
     if is_repo(source):
-        return [source]
+        raise ValueError(
+            f"Repos Root is itself a git repository: {source}. "
+            "Run without --multi-repo to sync it as a single Repo."
+        )
+
+    def warn_unreadable(error: OSError) -> None:
+        logger.warning(f"Skipping unreadable directory during discovery: {error}")
 
     repos: list[Path] = []
-    for item in sorted(source.rglob("*")):
-        if is_repo(item):
-            repos.append(item)
-    return sorted(set(repos))  # Remove duplicates and keep sorted
+    for dirpath, dirnames, _filenames in os.walk(source, onerror=warn_unreadable):
+        descend: list[str] = []
+        for name in dirnames:
+            child = Path(dirpath) / name
+            if is_repo(child):
+                repos.append(child)
+            elif _matches_pattern(name, name, DEFAULT_IGNORE_DIR_PATTERNS) is None:
+                descend.append(name)
+        dirnames[:] = descend
+
+    # A symlink to a Repo would otherwise sync the same Repo twice.
+    unique: dict[Path, Path] = {}
+    for repo in sorted(repos):
+        unique.setdefault(repo.resolve(), repo)
+    return sorted(unique.values())
 
 
 def _iter_file_sizes(repo_path: Path) -> Iterable[tuple[Path, int]]:
