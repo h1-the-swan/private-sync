@@ -81,9 +81,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-size-exclusions",
         action="store_true",
         help=(
-            "Skip size-based exclusion and trimming entirely. "
-            "If the pattern-ignored total exceeds --max-total-mb, abort instead "
-            "of syncing a partial/trimmed tree."
+            "All-or-Nothing Mode: no Oversized or Trimmed files. A Repo whose "
+            "total after ignore rules exceeds --max-total-mb is reported and "
+            "skipped, the run continues, and the exit code is non-zero (1, or "
+            "rsync's code if an rsync run failed)."
         ),
     )
     parser.add_argument(
@@ -199,9 +200,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
 
     if args.no_size_exclusions and args.max_file_mb is not None:
-        logger.warning("--max-file-mb is ignored with --no-size-exclusions")
+        logger.warning("--max-file-mb is ignored in All-or-Nothing Mode")
 
     code = 0
+    skipped: list[Path] = []
     for repo in repos:
         logger.info(f"Planning sync for {repo}")
         plan = build_sync_plan(
@@ -213,10 +215,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_size_exclusions and plan.over_budget:
             print(oversized_report_text(plan))
             logger.error(
-                f"{repo}: scanned size exceeds max-total-mb with size exclusions "
-                "disabled; aborting run"
+                f"{repo}: over its Size Budget in All-or-Nothing Mode; skipped, "
+                "nothing synced"
             )
-            return 1
+            skipped.append(repo)
+            continue
         folder = repo_folders[repo]
         sync_command = build_rsync_command(
             plan,
@@ -243,4 +246,11 @@ def main(argv: list[str] | None = None) -> int:
             code = rc
         logger.info(f"Finished sync for {repo}\n")
 
+    if skipped:
+        logger.error(
+            f"Skipped {len(skipped)} Repo(s) over the Size Budget: "
+            + ", ".join(str(repo) for repo in skipped)
+        )
+        if code == 0:
+            code = 1
     return code

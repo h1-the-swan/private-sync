@@ -271,12 +271,17 @@ private-sync /path/to/repo /path/to/target -vv --summary-json
 - `--max-file-mb` (optional): Per-file limit that is never exceeded. Without it, the
   per-file limit is 10% of `--max-total-mb` (at least 5MB), and Oversized files are added
   back afterwards while they fit.
-- `--no-size-exclusions` (optional): Skip size-based exclusion and
-  trimming. Everything surviving pattern-based ignores (`.git`, `node_modules`,
-  `.private-sync-ignore`, etc.) is synced as-is if it fits under `--max-total-mb`. If it
-  does not fit, private-sync prints a report of the largest files/directories — plus a
-  rough estimated compressed size (see below) — and aborts without syncing (in
-  multi-repo mode, the whole run stops at the first oversized repo).
+- `--no-size-exclusions` (optional): All-or-Nothing Mode. Nothing is Oversized or
+  Trimmed. Everything surviving pattern-based ignores (`.git`, `node_modules`,
+  `.private-sync-ignore`, etc.) is synced as-is if it fits under `--max-total-mb`. If a
+  repository does not fit, private-sync prints a report of its largest files and
+  directories, plus a rough estimated compressed size (see below), and skips it:
+  nothing of it is synced, and its folder on the target is left as it was. The run
+  carries on with the remaining repositories and exits with code 1 (or rsync's exit code,
+  if an rsync run failed). The directory list ranks every directory below the
+  repository root, so a large parent directory shows up even when its size is spread
+  across many subdirectories. A directory whose contents all sit in one subdirectory is
+  left out in favour of that subdirectory.
 
 When the oversized report is shown, it also includes `estimated_compressed_bytes`: a
 heuristic guess at the size if the tree were gzipped, based on each file's extension
@@ -316,5 +321,5 @@ python -m pytest
 - In single-repo mode, source is synced as-is, whether or not it is a git repository.
 - In multi-repo mode, at least one repository (containing `.git`) must be found below
   source, and source must not be a repository itself.
-- With `--no-size-exclusions`, an oversized repo aborts the entire run (including any
-  remaining repos in multi-repo mode) instead of syncing a partial/trimmed tree.
+- In All-or-Nothing Mode (`--no-size-exclusions`), a repository over `--max-total-mb` is
+  skipped rather than synced partially, and the other repositories are still synced.

@@ -358,7 +358,7 @@ def test_summary_data_always_includes_human_fields(tmp_path: Path) -> None:
     assert "human_max_total" in data["thresholds"]
 
 
-def test_build_sync_plan_bypass_includes_everything_when_under_budget(
+def test_build_sync_plan_all_or_nothing_includes_everything_when_under_budget(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"
@@ -385,7 +385,9 @@ def test_build_sync_plan_bypass_includes_everything_when_under_budget(
     assert plan.estimated_compressed_bytes is None
 
 
-def test_build_sync_plan_bypass_still_honors_pattern_ignores(tmp_path: Path) -> None:
+def test_build_sync_plan_all_or_nothing_still_honors_pattern_ignores(
+    tmp_path: Path,
+) -> None:
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     _write_bytes(repo / "node_modules" / "pkg" / "index.js", 1024)
@@ -403,7 +405,7 @@ def test_build_sync_plan_bypass_still_honors_pattern_ignores(tmp_path: Path) -> 
     assert plan.included_bytes == 100
 
 
-def test_build_sync_plan_bypass_marks_oversized_and_populates_largest(
+def test_build_sync_plan_all_or_nothing_marks_oversized_and_populates_largest(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"
@@ -418,7 +420,8 @@ def test_build_sync_plan_bypass_marks_oversized_and_populates_largest(
     assert plan.largest_files
     assert plan.largest_files[0].path == "parent/leaf/a.bin"
     assert plan.largest_directories
-    assert plan.largest_directories[0].path == "parent/leaf"
+    # "parent" holds nothing besides "leaf", so only "leaf" is listed.
+    assert [item.path for item in plan.largest_directories] == ["parent/leaf"]
     sizes = [item.size_bytes for item in plan.largest_files]
     assert sizes == sorted(sizes, reverse=True)
 
@@ -446,7 +449,31 @@ def test_oversized_report_text_includes_totals_and_top_contributors(
     assert "parent/leaf" in text
 
 
-def test_build_sync_plan_bypass_estimates_compressed_size_by_extension(
+def test_oversized_report_ranks_non_leaf_directories(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    for index in range(3):
+        _write_bytes(repo / "data" / f"part{index}" / "x.bin", 1024 * 1024)
+    _write_bytes(repo / "media" / "clip.bin", 2 * 1024 * 1024)
+
+    plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
+
+    assert [item.path for item in plan.largest_directories][:2] == ["data", "media"]
+    assert "data\t" in oversized_report_text(plan)
+
+
+def test_oversized_report_lists_a_deep_chain_once(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "a" / "b" / "c" / "d" / "big.bin", 3 * 1024 * 1024)
+    _write_bytes(repo / "z" / "y" / "small.bin", 900 * 1024)
+
+    plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
+
+    assert [item.path for item in plan.largest_directories] == ["a/b/c/d", "z/y"]
+
+
+def test_build_sync_plan_all_or_nothing_estimates_compressed_size_by_extension(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"

@@ -125,7 +125,7 @@ def test_main_writes_json_summary_when_enabled(
     assert called["json"] is True
 
 
-def test_main_aborts_when_bypass_and_oversized(
+def test_main_skips_over_budget_repo_in_all_or_nothing_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     repo = tmp_path / "repo"
@@ -166,7 +166,7 @@ def test_main_aborts_when_bypass_and_oversized(
     }
 
 
-def test_main_multi_repo_aborts_on_first_oversized_repo(
+def test_main_multi_repo_skips_over_budget_repo_and_continues(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     root = tmp_path / "root"
@@ -194,32 +194,53 @@ def test_main_multi_repo_aborts_on_first_oversized_repo(
     def _fake_build_sync_plan(*, repo_path, **_kwargs):
         return oversized_plan if repo_path == repo1 else normal_plan
 
-    processed: list[Path] = []
+    summarised: list[Path] = []
+    synced: list[str] = []
 
     monkeypatch.setattr(cli, "build_sync_plan", _fake_build_sync_plan)
     monkeypatch.setattr(
         cli,
         "write_summary",
-        lambda _plan, *_: processed.append(_plan.repo_path),
+        lambda _plan, *_: summarised.append(_plan.repo_path),
     )
     monkeypatch.setattr(
         cli,
         "build_rsync_command",
         lambda _plan, _target, human_readable, **kwargs: SyncCommand(
-            command=["rsync", "src", "dst"], excludes_file=tmp_path / "exclude.txt"
+            command=["rsync", str(_plan.repo_path)],
+            excludes_file=tmp_path / "exclude.txt",
         ),
     )
-    monkeypatch.setattr(cli, "run_sync", lambda _command, print_only: 0)
 
+    def _fake_run_sync(command: SyncCommand, print_only: bool) -> int:
+        synced.append(command.command[1])
+        return rsync_code
+
+    monkeypatch.setattr(cli, "run_sync", _fake_run_sync)
+
+    rsync_code = 0
     exit_code = cli.main(
         [str(root), str(target), "--multi-repo", "--no-size-exclusions"]
     )
 
     assert exit_code == 1
-    assert processed == []
+    assert summarised == [repo2]
+    assert synced == [str(repo2)]
+
+    # An rsync failure code is more specific than "a Repo was skipped".
+    summarised.clear()
+    synced.clear()
+    rsync_code = 23
+    exit_code = cli.main(
+        [str(root), str(target), "--multi-repo", "--no-size-exclusions"]
+    )
+
+    assert exit_code == 23
+    assert summarised == [repo2]
+    assert synced == [str(repo2)]
 
 
-def test_main_bypass_fits_under_budget_proceeds_normally(
+def test_main_all_or_nothing_fits_under_budget_proceeds_normally(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     repo = tmp_path / "repo"

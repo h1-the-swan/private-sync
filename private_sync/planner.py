@@ -297,18 +297,6 @@ def _collect_scan_data(
     return files, dir_sizes, ignored
 
 
-def _leaf_directories(directory_sizes: dict[Path, int], repo_path: Path) -> list[Path]:
-    directories = [path for path in directory_sizes if path != repo_path]
-    leaves: list[Path] = []
-    for directory in directories:
-        has_child_dir = any(
-            other != directory and directory in other.parents for other in directories
-        )
-        if not has_child_dir:
-            leaves.append(directory)
-    return leaves
-
-
 def _default_thresholds(max_total_bytes: int, max_file_bytes: int | None) -> Thresholds:
     if max_file_bytes is not None:
         file_limit = max_file_bytes
@@ -368,13 +356,27 @@ def build_sync_plan(
                     all_files, key=lambda item: item[1], reverse=True
                 )[:_OVERSIZED_TOP_FILES]
             ]
-            leaf_dirs = _leaf_directories(dir_sizes, repo_path)
+            # Every directory below the Repo root competes, so a large parent such
+            # as data/ shows up even when its size is spread over many subfolders.
+            # A directory whose size all sits in one child directory adds nothing,
+            # and would let one deep path fill the whole list.
+            passthrough = {
+                path.parent
+                for path in dir_sizes
+                if path != repo_path and dir_sizes[path] == dir_sizes[path.parent]
+            }
+            directories = [
+                path
+                for path in dir_sizes
+                if path != repo_path and path not in passthrough
+            ]
             largest_directories = [
                 PathSize(
                     path=_rel(directory, repo_path), size_bytes=dir_sizes[directory]
                 )
                 for directory in sorted(
-                    leaf_dirs, key=lambda item: dir_sizes[item], reverse=True
+                    directories,
+                    key=lambda item: (-dir_sizes[item], _rel(item, repo_path)),
                 )[:_OVERSIZED_TOP_DIRS]
             ]
 
@@ -383,8 +385,8 @@ def build_sync_plan(
         )
 
         logger.info(
-            f"Built bypass plan for {repo_path}: scanned={total_scanned_bytes} "
-            f"over_budget={over_budget}"
+            f"Built All-or-Nothing Mode plan for {repo_path}: "
+            f"scanned={total_scanned_bytes} over_budget={over_budget}"
         )
         return SyncPlan(
             repo_path=repo_path,
@@ -635,7 +637,7 @@ def summary_data(plan: SyncPlan, machine: str, repo_folder: Path) -> dict[str, o
 
 def oversized_report_text(plan: SyncPlan) -> str:
     lines = [
-        "private-sync oversized report (size exclusions bypassed)",
+        "private-sync oversized report (All-or-Nothing Mode)",
         f"repo={plan.repo_path}",
         f"total_scanned_bytes={plan.total_scanned_bytes}",
         f"max_total_bytes={plan.thresholds.max_total_bytes}",
