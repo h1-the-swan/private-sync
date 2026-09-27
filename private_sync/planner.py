@@ -16,6 +16,7 @@ from private_sync.defaults import (
     DEFAULT_IGNORE_FILE_PATTERNS,
     DEFAULT_IGNORE_FILENAME,
 )
+from private_sync.git_status import find_uncommitted_content
 
 BYTES_PER_MB = 1024 * 1024
 DEFAULT_MAX_TOTAL_MB = 50
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 ExclusionCategory = Literal["ignored", "oversized", "trimmed"]
 PathType = Literal["file", "directory"]
+ContentKind = Literal["uncommitted", "committed"]
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,8 @@ class Exclusion:
     """A path the Sync Plan leaves out.
 
     Ignored entries carry the rule source and matched pattern, and have no size
-    because Ignored paths are never measured.
+    because Ignored paths are never measured. Oversized and Trimmed entries record
+    whether the file is Uncommitted or Committed Content.
     """
 
     path: str
@@ -46,6 +49,7 @@ class Exclusion:
     reason: str
     rule_source: str | None = None
     pattern: str | None = None
+    content: ContentKind | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,7 @@ class SyncPlan:
     largest_files: list[PathSize] = field(default_factory=list)
     largest_directories: list[PathSize] = field(default_factory=list)
     estimated_compressed_bytes: int | None = None
+    git_warning: str | None = None
 
     @property
     def over_budget(self) -> bool:
@@ -401,9 +406,23 @@ def build_sync_plan(
         else:
             kept.append((file_path, size))
 
-    # Trimmed: drop the largest remaining files until the total fits the Size Budget.
-    # Ties are broken by path so the plan is deterministic.
-    kept.sort(key=lambda item: (-item[1], _rel(item[0], repo_path)))
+    uncommitted = find_uncommitted_content(repo_path)
+
+    def content_of(file_path: Path) -> ContentKind:
+        if uncommitted.contains(_rel(file_path, repo_path)):
+            return "uncommitted"
+        return "committed"
+
+    # Trimmed: drop the largest remaining Committed Content, then the largest remaining
+    # Uncommitted Content, until the total fits the Size Budget. Ties are broken by
+    # path so the plan is deterministic.
+    kept.sort(
+        key=lambda item: (
+            content_of(item[0]) == "uncommitted",
+            -item[1],
+            _rel(item[0], repo_path),
+        )
+    )
     included_bytes = sum(size for _, size in kept)
     trimmed: list[tuple[Path, int]] = []
     while kept and included_bytes > thresholds.max_total_bytes:
@@ -411,21 +430,33 @@ def build_sync_plan(
         trimmed.append((file_path, size))
         included_bytes -= size
 
-    # A Soft Limit is only a starting point: recover Oversized files, smallest first,
-    # while each one still fits the leftover budget. Hard Limits never recover.
+    # A Soft Limit is only a starting point: recover Oversized Uncommitted Content,
+    # then Oversized Committed Content, smallest first while each one still fits the
+    # leftover budget. Within a group, the first file that doesn't fit ends it, since
+    # the rest are larger. Hard Limits never recover.
     if not explicit_file_limit:
-        oversized.sort(key=lambda item: (item[1], _rel(item[0], repo_path)))
-        recovered = 0
-        for _file_path, size in oversized:
-            if included_bytes + size > thresholds.max_total_bytes:
-                break
+        oversized.sort(
+            key=lambda item: (
+                content_of(item[0]) == "committed",
+                item[1],
+                _rel(item[0], repo_path),
+            )
+        )
+        still_oversized: list[tuple[Path, int]] = []
+        full: set[ContentKind] = set()
+        for file_path, size in oversized:
+            kind = content_of(file_path)
+            if kind in full or included_bytes + size > thresholds.max_total_bytes:
+                full.add(kind)
+                still_oversized.append((file_path, size))
+                continue
             included_bytes += size
-            recovered += 1
+        recovered = len(oversized) - len(still_oversized)
         if recovered:
             logger.debug(
                 f"Recovered {recovered} Oversized file(s) under the Soft Limit"
             )
-        oversized = oversized[recovered:]
+        oversized = still_oversized
 
     exclusions: list[Exclusion] = list(ignored_exclusions)
     exclusions.extend(
@@ -438,6 +469,7 @@ def build_sync_plan(
                 f"file exceeds the {limit_name} max_file_bytes "
                 f"({thresholds.max_file_bytes})"
             ),
+            content=content_of(file_path),
         )
         for file_path, size in oversized
     )
@@ -448,6 +480,7 @@ def build_sync_plan(
             path_type="file",
             size_bytes=size,
             reason=f"trimmed to fit max_total_bytes ({thresholds.max_total_bytes})",
+            content=content_of(file_path),
         )
         for file_path, size in trimmed
     )
@@ -468,6 +501,7 @@ def build_sync_plan(
         ignore_dir_patterns=list(ignore_rules.dir_patterns),
         ignore_file_patterns=list(ignore_rules.file_patterns),
         exclusions=exclusions,
+        git_warning=uncommitted.warning,
     )
 
 
@@ -508,6 +542,7 @@ def summary_text(plan: SyncPlan) -> str:
             f"human_included={_format_size(plan.included_bytes)}",
             f"human_max_total={_format_size(plan.thresholds.max_total_bytes)}",
             f"human_max_file={_format_size(plan.thresholds.max_file_bytes)}",
+            f"git_warning={plan.git_warning or ''}",
         ]
     )
     for category in _EXCLUSION_CATEGORIES:
@@ -521,6 +556,7 @@ def summary_text(plan: SyncPlan) -> str:
                 "\t".join(
                     [
                         item.path_type,
+                        item.content or "-",
                         size,
                         _format_optional_size(item.size_bytes),
                         item.path,
@@ -544,6 +580,7 @@ def _exclusion_data(item: Exclusion) -> dict[str, object]:
         "reason": item.reason,
         "rule_source": item.rule_source,
         "pattern": item.pattern,
+        "content": item.content,
     }
 
 
@@ -576,6 +613,7 @@ def summary_data(plan: SyncPlan) -> dict[str, object]:
         },
         "totals": totals,
         "thresholds": thresholds,
+        "git_warning": plan.git_warning,
     }
     for category in _EXCLUSION_CATEGORIES:
         data[category] = [

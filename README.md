@@ -6,8 +6,10 @@ committed to version control and trims large content automatically.
 
 ## Why Use It
 
-- Back up private and local-only files with the rest of your repo.
-- Keep synced data under a target size (default 50MB per repo).
+- Back up private and local-only files with the rest of your repo: untracked and
+  gitignored files, uncommitted edits, and files changed in commits you haven't pushed.
+- Keep synced data under a target size (default 50MB per repo). When something has to
+  go, files already on your git remote go first.
 - Track excluded files/directories for transparency and repeatability.
 - Re-run safely into existing destination directories.
 
@@ -16,15 +18,24 @@ committed to version control and trims large content automatically.
 For each repository, `private-sync`:
 
 1. Scans the files, skipping anything matched by the ignore rules.
-2. Excludes files larger than the per-file limit (Oversized).
-3. If the rest is still over `--max-total-mb`, excludes the largest remaining files one
-   by one until it fits (Trimmed). Many small files are kept in preference to a few
+2. Asks `git` which files are Uncommitted Content, meaning they exist only on this
+   machine: untracked and gitignored files, tracked files with uncommitted changes, and
+   files changed by commits the branch's upstream doesn't have. If the branch has no
+   upstream, or HEAD is detached, every file in the history counts. Everything else is
+   Committed Content. A directory without `.git` is all Uncommitted Content. If `git`
+   fails, everything is treated as Uncommitted Content and the summary records a
+   warning.
+3. Excludes files larger than the per-file limit (Oversized).
+4. If the rest is still over `--max-total-mb`, excludes files one by one until it fits
+   (Trimmed): Committed Content first, largest first, and only then Uncommitted
+   Content, again largest first. Many small files are kept in preference to a few
    large ones.
-4. If you didn't set `--max-file-mb`, the per-file limit is only a starting point: the
-   Oversized files are added back, smallest first, for as long as each one still fits.
-   A limit you set with `--max-file-mb` is never exceeded.
-5. Writes metadata under `.private-sync/` in the source repository.
-6. Runs `rsync` with generated excludes.
+5. If you didn't set `--max-file-mb`, the per-file limit is only a starting point.
+   Oversized Uncommitted Content is added back, smallest first, for as long as each file
+   still fits, and then Oversized Committed Content the same way. A limit you set with
+   `--max-file-mb` is never exceeded.
+6. Writes metadata under `.private-sync/` in the source repository.
+7. Runs `rsync` with generated excludes.
 
 ## Metadata Output
 
@@ -47,11 +58,17 @@ separate sections:
 - **Trimmed**: left out to bring the repository's included total within `--max-total-mb`.
 
 `summary.txt` has `[ignored]`, `[oversized]` and `[trimmed]` sections and an
-`ignored_count`, `oversized_count` and `trimmed_count` alongside `excluded_count`.
+`ignored_count`, `oversized_count` and `trimmed_count` alongside `excluded_count`. Each
+entry line holds the path type, `uncommitted` or `committed` (`-` for Ignored entries),
+the size in bytes and in human-readable form, the path and the reason, separated by tabs.
+A `git_warning` line holds the warning if `git` failed, and is empty otherwise.
+
 `summary.json` (schema version `2.0`) has `ignored`, `oversized` and `trimmed` arrays,
 plus a flat `exclusions` array holding all of them. Each entry has `path`, `category`,
-`path_type` (`file` or `directory`), `size_bytes`, `human_size`, `reason`, and, for
-Ignored entries, `rule_source` and `pattern` (`null` otherwise).
+`path_type` (`file` or `directory`), `size_bytes`, `human_size`, `reason`, `content`
+(`uncommitted` or `committed` for Oversized and Trimmed entries), and, for Ignored
+entries, `rule_source` and `pattern`. Fields that don't apply are `null`. The top-level
+`git_warning` is `null` unless `git` failed.
 
 ## Default Ignore Rules
 

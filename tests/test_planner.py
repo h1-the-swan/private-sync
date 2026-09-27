@@ -288,13 +288,13 @@ def test_summary_has_ignored_oversized_and_trimmed_sections(tmp_path: Path) -> N
     oversized = _section(text, "oversized")
     trimmed = _section(text, "trimmed")
     assert ignored == [
-        "directory\t-\t-\t.git\tignored by defaults directory pattern '.git'",
-        "directory\t-\t-\tnode_modules\tignored by defaults directory pattern "
+        "directory\t-\t-\t-\t.git\tignored by defaults directory pattern '.git'",
+        "directory\t-\t-\t-\tnode_modules\tignored by defaults directory pattern "
         "'node_modules'",
     ]
-    assert [line.split("\t")[3] for line in oversized] == ["large.bin"]
+    assert [line.split("\t")[4] for line in oversized] == ["large.bin"]
     assert len(trimmed) == 2
-    assert all(line.startswith("file\t") for line in trimmed)
+    assert all(line.startswith("file\tuncommitted\t") for line in trimmed)
     assert "ignored_count=2" in text
     assert "oversized_count=1" in text
     assert "trimmed_count=2" in text

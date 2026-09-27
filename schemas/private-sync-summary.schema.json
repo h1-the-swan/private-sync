@@ -10,6 +10,7 @@
     "ignore_rules",
     "totals",
     "thresholds",
+    "git_warning",
     "ignored",
     "oversized",
     "trimmed",
@@ -128,6 +129,12 @@
       },
       "additionalProperties": false
     },
+    "git_warning": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "exclusions": {
       "type": "array",
       "items": {
@@ -156,6 +163,9 @@
           },
           "pattern": {
             "type": "string"
+          },
+          "content": {
+            "type": "null"
           }
         }
       }
@@ -179,6 +189,12 @@
           },
           "pattern": {
             "type": "null"
+          },
+          "content": {
+            "enum": [
+              "uncommitted",
+              "committed"
+            ]
           }
         }
       }
@@ -202,6 +218,12 @@
           },
           "pattern": {
             "type": "null"
+          },
+          "content": {
+            "enum": [
+              "uncommitted",
+              "committed"
+            ]
           }
         }
       }
@@ -219,7 +241,8 @@
         "human_size",
         "reason",
         "rule_source",
-        "pattern"
+        "pattern",
+        "content"
       ],
       "properties": {
         "path": {
@@ -265,6 +288,13 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "content": {
+          "enum": [
+            "uncommitted",
+            "committed",
+            null
           ]
         }
       },
