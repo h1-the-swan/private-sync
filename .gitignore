@@ -18,6 +18,8 @@ tmp/
 
 scratch.txt
 
+.scratch/
+
 # Distribution / packaging
 .Python
 build/
