@@ -59,8 +59,20 @@ def test_excludes_are_anchored_at_repo_root(tmp_path: Path) -> None:
     lines = _excludes_lines(
         tmp_path,
         [
-            Exclusion(path="notes.txt", kind="file", size_bytes=1, reason="r"),
-            Exclusion(path="data/big.csv", kind="file", size_bytes=1, reason="r"),
+            Exclusion(
+                path="notes.txt",
+                category="trimmed",
+                path_type="file",
+                size_bytes=1,
+                reason="r",
+            ),
+            Exclusion(
+                path="data/big.csv",
+                category="trimmed",
+                path_type="file",
+                size_bytes=1,
+                reason="r",
+            ),
         ],
     )
 
@@ -71,15 +83,26 @@ def test_directory_excludes_get_trailing_slash(tmp_path: Path) -> None:
     lines = _excludes_lines(
         tmp_path,
         [
-            Exclusion(path="build", kind="directory", size_bytes=1, reason="r"),
             Exclusion(
-                path="sub/node_modules",
-                kind="ignored-directory",
-                size_bytes=0,
+                path="build",
+                category="oversized",
+                path_type="directory",
+                size_bytes=1,
                 reason="r",
             ),
             Exclusion(
-                path="sub/.git", kind="ignored-directory", size_bytes=0, reason="r"
+                path="sub/node_modules",
+                category="ignored",
+                path_type="directory",
+                size_bytes=None,
+                reason="r",
+            ),
+            Exclusion(
+                path="sub/.git",
+                category="ignored",
+                path_type="directory",
+                size_bytes=None,
+                reason="r",
             ),
         ],
     )
@@ -91,9 +114,27 @@ def test_wildcard_characters_are_escaped(tmp_path: Path) -> None:
     lines = _excludes_lines(
         tmp_path,
         [
-            Exclusion(path="a[1].txt", kind="file", size_bytes=1, reason="r"),
-            Exclusion(path="what?", kind="file", size_bytes=1, reason="r"),
-            Exclusion(path="x*y\\z", kind="file", size_bytes=1, reason="r"),
+            Exclusion(
+                path="a[1].txt",
+                category="trimmed",
+                path_type="file",
+                size_bytes=1,
+                reason="r",
+            ),
+            Exclusion(
+                path="what?",
+                category="trimmed",
+                path_type="file",
+                size_bytes=1,
+                reason="r",
+            ),
+            Exclusion(
+                path="x*y\\z",
+                category="trimmed",
+                path_type="file",
+                size_bytes=1,
+                reason="r",
+            ),
         ],
     )
 
@@ -104,7 +145,15 @@ def test_backslash_without_wildcard_is_left_literal(tmp_path: Path) -> None:
     # rsync only treats "\" as an escape when the pattern contains a wildcard.
     lines = _excludes_lines(
         tmp_path,
-        [Exclusion(path="a\\b.txt", kind="file", size_bytes=1, reason="r")],
+        [
+            Exclusion(
+                path="a\\b.txt",
+                category="trimmed",
+                path_type="file",
+                size_bytes=1,
+                reason="r",
+            )
+        ],
     )
 
     assert lines == ["/.git", "/a\\b.txt"]
@@ -113,7 +162,15 @@ def test_backslash_without_wildcard_is_left_literal(tmp_path: Path) -> None:
 def test_top_level_git_is_written_once(tmp_path: Path) -> None:
     lines = _excludes_lines(
         tmp_path,
-        [Exclusion(path=".git", kind="ignored-directory", size_bytes=0, reason="r")],
+        [
+            Exclusion(
+                path=".git",
+                category="ignored",
+                path_type="directory",
+                size_bytes=None,
+                reason="r",
+            )
+        ],
     )
 
     assert lines == ["/.git"]
@@ -144,7 +201,9 @@ def test_rsync_applies_only_the_listed_exclusions(tmp_path: Path) -> None:
     plan = _plan(
         repo,
         [
-            Exclusion(path=rel, kind="file", size_bytes=1, reason="r")
+            Exclusion(
+                path=rel, category="trimmed", path_type="file", size_bytes=1, reason="r"
+            )
             for rel in ["notes.txt", "a[1].txt", "x*y", "back\\slash", "data/big.csv"]
         ],
     )

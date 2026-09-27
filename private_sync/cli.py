@@ -195,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
             max_dir_mb=args.max_dir_mb,
             bypass_size_exclusions=args.no_size_exclusions,
         )
-        if args.no_size_exclusions and plan.oversized:
+        if args.no_size_exclusions and plan.over_budget:
             print(oversized_report_text(plan))
             logger.error(
                 f"{repo}: scanned size exceeds max-total-mb with size exclusions "

@@ -35,7 +35,7 @@ def exclude_pattern(exclusion: Exclusion, repo_path: Path) -> str:
         path = "".join(f"\\{char}" if char in "\\*?[" else char for char in path)
     pattern = f"/{path}"
     if (
-        exclusion.kind.endswith("directory")
+        exclusion.path_type == "directory"
         and not (repo_path / exclusion.path).is_symlink()
     ):
         pattern += "/"

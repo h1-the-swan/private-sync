@@ -33,13 +33,30 @@ Each source repository gets a `.private-sync/` directory containing:
 - `rsync-excludes.txt`: Excludes passed to `rsync` for that run.
 - `summary.json` (optional): JSON summary for tooling when `--summary-json` is used.
 
-The text summary splits exclusions into separate sections for default ignored entries and
-other exclusions caused by thresholds or trimming.
+Every exclusion falls into one of three categories, and both summaries list them in
+separate sections:
+
+- **Ignored**: matched an ignore rule. The entry records whether the rule came from the
+  defaults or from `.private-sync-ignore`, and which pattern matched (with any `dir:` or
+  `file:` prefix and trailing `/` removed). Ignored paths are
+  never measured, so their size shows as `-` in `summary.txt` and `null` in
+  `summary.json`.
+- **Oversized**: larger than the per-file limit (or, for now, a directory larger than the
+  per-directory limit).
+- **Trimmed**: left out to bring the repository's included total within `--max-total-mb`.
+
+`summary.txt` has `[ignored]`, `[oversized]` and `[trimmed]` sections and an
+`ignored_count`, `oversized_count` and `trimmed_count` alongside `excluded_count`.
+`summary.json` (schema version `2.0`) has `ignored`, `oversized` and `trimmed` arrays,
+plus a flat `exclusions` array holding all of them. Each entry has `path`, `category`,
+`path_type` (`file` or `directory`), `size_bytes`, `human_size`, `reason`, and, for
+Ignored entries, `rule_source` and `pattern` (`null` otherwise).
 
 ## Default Ignore Rules
 
 By default, scan planning skips common dependency/build/cache directories and junk files.
-Skipped entries are still recorded in the summary as exclusions with explicit reasons.
+Skipped entries are still recorded in the summary as Ignored exclusions, with the rule
+that matched.
 
 `.private-sync/` is not part of the default ignore list.
 

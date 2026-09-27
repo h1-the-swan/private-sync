@@ -10,12 +10,15 @@
     "ignore_rules",
     "totals",
     "thresholds",
+    "ignored",
+    "oversized",
+    "trimmed",
     "exclusions"
   ],
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "1.0"
+      "const": "2.0"
     },
     "generated_at_utc": {
       "type": "string"
@@ -40,11 +43,15 @@
         },
         "directory_patterns": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "type": "string"
+          }
         },
         "file_patterns": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -55,19 +62,43 @@
         "total_scanned_bytes",
         "included_bytes",
         "excluded_count",
-        "default_ignored_count",
-        "other_excluded_count",
+        "ignored_count",
+        "oversized_count",
+        "trimmed_count",
         "human_total_scanned",
         "human_included"
       ],
       "properties": {
-        "total_scanned_bytes": { "type": "integer", "minimum": 0 },
-        "included_bytes": { "type": "integer", "minimum": 0 },
-        "excluded_count": { "type": "integer", "minimum": 0 },
-        "default_ignored_count": { "type": "integer", "minimum": 0 },
-        "other_excluded_count": { "type": "integer", "minimum": 0 },
-        "human_total_scanned": { "type": "string" },
-        "human_included": { "type": "string" }
+        "total_scanned_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "included_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "excluded_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ignored_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oversized_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trimmed_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "human_total_scanned": {
+          "type": "string"
+        },
+        "human_included": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
@@ -82,60 +113,171 @@
         "human_max_dir"
       ],
       "properties": {
-        "max_total_bytes": { "type": "integer", "minimum": 0 },
-        "max_file_bytes": { "type": "integer", "minimum": 0 },
-        "max_dir_bytes": { "type": "integer", "minimum": 0 },
-        "human_max_total": { "type": "string" },
-        "human_max_file": { "type": "string" },
-        "human_max_dir": { "type": "string" }
+        "max_total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_file_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_dir_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "human_max_total": {
+          "type": "string"
+        },
+        "human_max_file": {
+          "type": "string"
+        },
+        "human_max_dir": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     "exclusions": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": ["path", "kind", "size_bytes", "human_size", "reason"],
-        "properties": {
-          "path": { "type": "string" },
-          "kind": { "type": "string" },
-          "size_bytes": { "type": "integer", "minimum": 0 },
-          "human_size": { "type": "string" },
-          "reason": { "type": "string" }
-        },
-        "additionalProperties": false
+        "$ref": "#/$defs/exclusion"
       }
     },
-    "default_ignored_exclusions": {
+    "ignored": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": ["path", "kind", "size_bytes", "human_size", "reason"],
+        "$ref": "#/$defs/exclusion",
         "properties": {
-          "path": { "type": "string" },
-          "kind": { "type": "string" },
-          "size_bytes": { "type": "integer", "minimum": 0 },
-          "human_size": { "type": "string" },
-          "reason": { "type": "string" }
-        },
-        "additionalProperties": false
+          "category": {
+            "const": "ignored"
+          },
+          "size_bytes": {
+            "type": "null"
+          },
+          "human_size": {
+            "type": "null"
+          },
+          "rule_source": {
+            "enum": [
+              "defaults",
+              ".private-sync-ignore"
+            ]
+          },
+          "pattern": {
+            "type": "string"
+          }
+        }
       }
     },
-    "other_exclusions": {
+    "oversized": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": ["path", "kind", "size_bytes", "human_size", "reason"],
+        "$ref": "#/$defs/exclusion",
         "properties": {
-          "path": { "type": "string" },
-          "kind": { "type": "string" },
-          "size_bytes": { "type": "integer", "minimum": 0 },
-          "human_size": { "type": "string" },
-          "reason": { "type": "string" }
-        },
-        "additionalProperties": false
+          "category": {
+            "const": "oversized"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "human_size": {
+            "type": "string"
+          },
+          "rule_source": {
+            "type": "null"
+          },
+          "pattern": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "trimmed": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/exclusion",
+        "properties": {
+          "category": {
+            "const": "trimmed"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "human_size": {
+            "type": "string"
+          },
+          "rule_source": {
+            "type": "null"
+          },
+          "pattern": {
+            "type": "null"
+          }
+        }
       }
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "exclusion": {
+      "type": "object",
+      "required": [
+        "path",
+        "category",
+        "path_type",
+        "size_bytes",
+        "human_size",
+        "reason",
+        "rule_source",
+        "pattern"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "ignored",
+            "oversized",
+            "trimmed"
+          ]
+        },
+        "path_type": {
+          "enum": [
+            "file",
+            "directory"
+          ]
+        },
+        "size_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "human_size": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rule_source": {
+          "enum": [
+            "defaults",
+            ".private-sync-ignore",
+            null
+          ]
+        },
+        "pattern": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
 }

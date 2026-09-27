@@ -41,7 +41,8 @@ def test_build_sync_plan_excludes_large_directory(tmp_path: Path) -> None:
     plan = build_sync_plan(repo, max_total_mb=10, max_dir_mb=1)
 
     assert any(
-        item.kind == "directory" and item.path == "bigdir" for item in plan.exclusions
+        item.path_type == "directory" and item.path == "bigdir"
+        for item in plan.exclusions
     )
 
 
@@ -52,7 +53,9 @@ def test_build_sync_plan_considers_only_leaf_directories(tmp_path: Path) -> None
 
     plan = build_sync_plan(repo, max_total_mb=10, max_dir_mb=1)
 
-    excluded_dirs = {item.path for item in plan.exclusions if item.kind == "directory"}
+    excluded_dirs = {
+        item.path for item in plan.exclusions if item.path_type == "directory"
+    }
     assert "parent/leaf" in excluded_dirs
     assert "parent" not in excluded_dirs
 
@@ -70,8 +73,9 @@ def test_write_summary_creates_file(tmp_path: Path) -> None:
     assert summary_path.name == "summary.txt"
     content = summary_path.read_text(encoding="utf-8")
     assert "private-sync summary" in content
-    assert "[default_ignored]" in content
-    assert "[other_exclusions]" in content
+    assert "[ignored]" in content
+    assert "[oversized]" in content
+    assert "[trimmed]" in content
 
 
 def test_default_ignored_directories_are_recorded(tmp_path: Path) -> None:
@@ -83,7 +87,9 @@ def test_default_ignored_directories_are_recorded(tmp_path: Path) -> None:
     plan = build_sync_plan(repo)
 
     assert any(
-        item.kind == "ignored-directory" and item.path == "node_modules"
+        item.category == "ignored"
+        and item.path_type == "directory"
+        and item.path == "node_modules"
         for item in plan.exclusions
     )
     assert all(item.path != "node_modules/pkg/index.js" for item in plan.exclusions)
@@ -98,7 +104,9 @@ def test_default_ignore_matches_venv_variant_directories(tmp_path: Path) -> None
     plan = build_sync_plan(repo)
 
     assert any(
-        item.kind == "ignored-directory" and item.path == ".venv-py39"
+        item.category == "ignored"
+        and item.path_type == "directory"
+        and item.path == ".venv-py39"
         for item in plan.exclusions
     )
     assert all(item.path != ".venv-py39/lib/x.so" for item in plan.exclusions)
@@ -129,24 +137,79 @@ def test_write_summary_json_creates_valid_structure(tmp_path: Path) -> None:
 
     assert summary_json_path.exists()
     payload = json.loads(summary_json_path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "1.0"
+    assert payload["schema_version"] == "2.0"
     assert payload["ignore_rules"]["source"] in {"defaults", ".private-sync-ignore"}
     assert isinstance(payload["exclusions"], list)
 
 
-def test_summary_has_separate_default_and_other_sections(tmp_path: Path) -> None:
+def _section(text: str, name: str) -> list[str]:
+    lines = text.splitlines()
+    start = lines.index(f"[{name}]") + 1
+    end = next(
+        (i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines)
+    )
+    return [line for line in lines[start:end] if line]
+
+
+def test_summary_has_ignored_oversized_and_trimmed_sections(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     _write_bytes(repo / "node_modules" / "pkg" / "index.js", 256)
     _write_bytes(repo / "large.bin", 2 * 1024 * 1024)
+    for index in range(3):
+        _write_bytes(repo / f"part{index}.bin", 600 * 1024)
 
-    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1)
+    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1, max_dir_mb=10)
     text = summary_text(plan)
 
-    assert "[default_ignored]" in text
-    assert "[other_exclusions]" in text
-    assert "node_modules" in text
-    assert "large.bin" in text
+    ignored = _section(text, "ignored")
+    oversized = _section(text, "oversized")
+    trimmed = _section(text, "trimmed")
+    assert ignored == [
+        "directory\t-\t-\t.git\tignored by defaults directory pattern '.git'",
+        "directory\t-\t-\tnode_modules\tignored by defaults directory pattern "
+        "'node_modules'",
+    ]
+    assert [line.split("\t")[3] for line in oversized] == ["large.bin"]
+    assert len(trimmed) == 2
+    assert all(line.startswith("file\t") for line in trimmed)
+    assert "ignored_count=2" in text
+    assert "oversized_count=1" in text
+    assert "trimmed_count=2" in text
+
+
+def test_private_sync_ignore_entries_are_ignored_with_rule_source(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".private-sync-ignore").write_text("cache/\nfile:*.log\n", encoding="utf-8")
+    _write_bytes(repo / "cache" / "x", 512)
+    _write_bytes(repo / "debug.log", 64)
+    _write_bytes(repo / "keep.txt", 64)
+
+    plan = build_sync_plan(repo)
+
+    ignored = {item.path: item for item in plan.exclusions_in("ignored")}
+    assert set(ignored) == {"cache", "debug.log"}
+    assert ignored["cache"].path_type == "directory"
+    assert ignored["cache"].pattern == "cache"
+    assert ignored["debug.log"].path_type == "file"
+    assert ignored["debug.log"].pattern == "*.log"
+    for item in ignored.values():
+        assert item.rule_source == ".private-sync-ignore"
+        assert item.size_bytes is None
+
+    payload = summary_data(plan)
+    assert [entry["path"] for entry in payload["ignored"]] == ["cache", "debug.log"]
+    assert all(
+        entry["rule_source"] == ".private-sync-ignore"
+        and entry["size_bytes"] is None
+        and entry["human_size"] is None
+        for entry in payload["ignored"]
+    )
+    assert payload["oversized"] == []
+    assert payload["trimmed"] == []
 
 
 def test_summary_text_always_includes_human_fields(tmp_path: Path) -> None:
@@ -205,9 +268,12 @@ def test_build_sync_plan_bypass_includes_everything_when_under_budget(
     )
 
     assert plan.included_bytes == plan.total_scanned_bytes
-    assert all(item.kind == "ignored-directory" for item in plan.exclusions)
+    assert all(
+        item.category == "ignored" and item.path_type == "directory"
+        for item in plan.exclusions
+    )
     assert not any(item.path in {"bigdir", "small.txt"} for item in plan.exclusions)
-    assert plan.oversized is False
+    assert plan.over_budget is False
     assert plan.largest_files == []
     assert plan.largest_directories == []
     assert plan.estimated_compressed_bytes is None
@@ -222,7 +288,9 @@ def test_build_sync_plan_bypass_still_honors_pattern_ignores(tmp_path: Path) -> 
     plan = build_sync_plan(repo, bypass_size_exclusions=True)
 
     assert any(
-        item.kind == "ignored-directory" and item.path == "node_modules"
+        item.category == "ignored"
+        and item.path_type == "directory"
+        and item.path == "node_modules"
         for item in plan.exclusions
     )
     assert plan.total_scanned_bytes == 100
@@ -239,7 +307,7 @@ def test_build_sync_plan_bypass_marks_oversized_and_populates_largest(
 
     plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
 
-    assert plan.oversized is True
+    assert plan.over_budget is True
     assert plan.included_bytes == plan.total_scanned_bytes
     assert plan.largest_files
     assert plan.largest_files[0].path == "parent/leaf/a.bin"
@@ -282,7 +350,7 @@ def test_build_sync_plan_bypass_estimates_compressed_size_by_extension(
 
     plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
 
-    assert plan.oversized is True
+    assert plan.over_budget is True
     expected = int(5 * 1024 * 1024 * 0.3 + 5 * 1024 * 1024 * 0.98)
     assert plan.estimated_compressed_bytes == expected
     assert plan.estimated_compressed_bytes < plan.total_scanned_bytes
