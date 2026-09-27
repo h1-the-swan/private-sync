@@ -107,10 +107,8 @@
       "required": [
         "max_total_bytes",
         "max_file_bytes",
-        "max_dir_bytes",
         "human_max_total",
-        "human_max_file",
-        "human_max_dir"
+        "human_max_file"
       ],
       "properties": {
         "max_total_bytes": {
@@ -121,17 +119,10 @@
           "type": "integer",
           "minimum": 0
         },
-        "max_dir_bytes": {
-          "type": "integer",
-          "minimum": 0
-        },
         "human_max_total": {
           "type": "string"
         },
         "human_max_file": {
-          "type": "string"
-        },
-        "human_max_dir": {
           "type": "string"
         }
       },

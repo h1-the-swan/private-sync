@@ -20,7 +20,6 @@ from private_sync.defaults import (
 BYTES_PER_MB = 1024 * 1024
 DEFAULT_MAX_TOTAL_MB = 50
 DEFAULT_PER_FILE_RATIO = 0.10
-DEFAULT_PER_DIR_RATIO = 0.35
 SUMMARY_JSON_SCHEMA_VERSION = "2.0"
 _OVERSIZED_TOP_FILES = 20
 _OVERSIZED_TOP_DIRS = 10
@@ -59,7 +58,6 @@ class PathSize:
 class Thresholds:
     max_total_bytes: int
     max_file_bytes: int
-    max_dir_bytes: int
 
 
 @dataclass
@@ -300,20 +298,12 @@ def _leaf_directories(directory_sizes: dict[Path, int], repo_path: Path) -> list
     return leaves
 
 
-def _default_thresholds(
-    max_total_bytes: int, max_file_bytes: int | None, max_dir_bytes: int | None
-) -> Thresholds:
-    file_limit = max_file_bytes or max(
-        int(max_total_bytes * DEFAULT_PER_FILE_RATIO), mb_to_bytes(5)
-    )
-    dir_limit = max_dir_bytes or max(
-        int(max_total_bytes * DEFAULT_PER_DIR_RATIO), mb_to_bytes(10)
-    )
-    return Thresholds(
-        max_total_bytes=max_total_bytes,
-        max_file_bytes=file_limit,
-        max_dir_bytes=dir_limit,
-    )
+def _default_thresholds(max_total_bytes: int, max_file_bytes: int | None) -> Thresholds:
+    if max_file_bytes is not None:
+        file_limit = max_file_bytes
+    else:
+        file_limit = max(int(max_total_bytes * DEFAULT_PER_FILE_RATIO), mb_to_bytes(5))
+    return Thresholds(max_total_bytes=max_total_bytes, max_file_bytes=file_limit)
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -332,113 +322,15 @@ def _format_size(value: int) -> str:
     return f"{value}B"
 
 
-def _pick_best_recovery_group(
-    candidates: list[Exclusion], remaining_capacity: int
-) -> list[Exclusion]:
-    eligible = [item for item in candidates if item.size_bytes <= remaining_capacity]
-    if not eligible:
-        return []
-
-    best_group = [max(eligible, key=lambda item: item.size_bytes)]
-    best_total = best_group[0].size_bytes
-
-    ordered = sorted(eligible, key=lambda item: item.size_bytes)
-    left = 0
-    right = len(ordered) - 1
-    while left < right:
-        total = ordered[left].size_bytes + ordered[right].size_bytes
-        if total > remaining_capacity:
-            right -= 1
-            continue
-        if total > best_total:
-            best_group = [ordered[left], ordered[right]]
-            best_total = total
-        left += 1
-
-    return best_group
-
-
-def _recover_soft_exclusions(
-    base_included_size: int,
-    max_total_bytes: int,
-    soft_candidates: list[Exclusion],
-) -> tuple[int, set[tuple[str, str]]]:
-    remaining_capacity = max_total_bytes - base_included_size
-    recovered_keys: set[tuple[str, str]] = set()
-    recovered_size = base_included_size
-    available = [item for item in soft_candidates if item.size_bytes > 0]
-
-    while remaining_capacity > 0 and available:
-        group = _pick_best_recovery_group(available, remaining_capacity)
-        if not group:
-            break
-
-        for item in group:
-            recovered_keys.add((item.path_type, item.path))
-            recovered_size += item.size_bytes
-            remaining_capacity -= item.size_bytes
-            available.remove(item)
-
-    return recovered_size, recovered_keys
-
-
-def _optimize_selected_files(
-    selected_files: list[tuple[Path, int]],
-    unselected_candidates: list[Exclusion],
-    max_total_bytes: int,
-) -> tuple[int, set[tuple[str, str]]]:
-    selected = list(selected_files)
-    selected_size = sum(size for _, size in selected)
-    recovered_keys: set[tuple[str, str]] = set()
-    available = [item for item in unselected_candidates if item.path_type == "file"]
-
-    while available:
-        remaining_capacity = max_total_bytes - selected_size
-        directly_fit = [
-            item for item in available if item.size_bytes <= remaining_capacity
-        ]
-        if directly_fit:
-            best_fit = max(directly_fit, key=lambda item: item.size_bytes)
-            recovered_keys.add((best_fit.path_type, best_fit.path))
-            selected.append((Path(best_fit.path), best_fit.size_bytes))
-            selected_size += best_fit.size_bytes
-            available.remove(best_fit)
-            continue
-
-        best_swap: tuple[int, Exclusion, tuple[Path, int]] | None = None
-        for candidate in available:
-            for existing in sorted(selected, key=lambda item: item[1]):
-                swapped_size = selected_size - existing[1] + candidate.size_bytes
-                if swapped_size > max_total_bytes or swapped_size <= selected_size:
-                    continue
-                gain = swapped_size - selected_size
-                if best_swap is None or gain > best_swap[0]:
-                    best_swap = (gain, candidate, existing)
-
-        if best_swap is None:
-            break
-
-        _, candidate, existing = best_swap
-        selected.remove(existing)
-        selected.append((Path(candidate.path), candidate.size_bytes))
-        selected_size = selected_size - existing[1] + candidate.size_bytes
-        recovered_keys.add((candidate.path_type, candidate.path))
-        available.remove(candidate)
-
-    return selected_size, recovered_keys
-
-
 def build_sync_plan(
     repo_path: Path,
     max_total_mb: float = DEFAULT_MAX_TOTAL_MB,
     max_file_mb: float | None = None,
-    max_dir_mb: float | None = None,
     bypass_size_exclusions: bool = False,
 ) -> SyncPlan:
     repo_path = repo_path.resolve()
     ignore_rules = _load_ignore_rules(repo_path)
     explicit_file_limit = max_file_mb is not None
-    explicit_dir_limit = max_dir_mb is not None
     logger.debug(
         f"Using ignore rules source={ignore_rules.source} "
         f"dir_patterns={len(ignore_rules.dir_patterns)} "
@@ -447,8 +339,7 @@ def build_sync_plan(
 
     max_total_bytes = mb_to_bytes(max_total_mb)
     max_file_bytes = mb_to_bytes(max_file_mb) if max_file_mb is not None else None
-    max_dir_bytes = mb_to_bytes(max_dir_mb) if max_dir_mb is not None else None
-    thresholds = _default_thresholds(max_total_bytes, max_file_bytes, max_dir_bytes)
+    thresholds = _default_thresholds(max_total_bytes, max_file_bytes)
 
     all_files, dir_sizes, ignored_exclusions = _collect_scan_data(
         repo_path, ignore_rules
@@ -499,123 +390,79 @@ def build_sync_plan(
             estimated_compressed_bytes=estimated_compressed_bytes,
         )
 
-    excluded_dirs: set[Path] = set()
-    exclusions: list[Exclusion] = list(ignored_exclusions)
-    soft_candidates: list[Exclusion] = []
-
-    leaf_dirs = _leaf_directories(dir_sizes, repo_path)
-    for directory in sorted(leaf_dirs, key=lambda item: len(item.parts), reverse=True):
-        size = dir_sizes[directory]
-        if size > thresholds.max_dir_bytes:
-            excluded_dirs.add(directory)
-            exclusion = Exclusion(
-                path=_rel(directory, repo_path),
-                category="oversized",
-                path_type="directory",
-                size_bytes=size,
-                reason=(
-                    "directory exceeds max_dir_bytes " f"({thresholds.max_dir_bytes})"
-                ),
-            )
-            if explicit_dir_limit:
-                exclusions.append(exclusion)
-            else:
-                soft_candidates.append(exclusion)
-
-    included_files: list[tuple[Path, int]] = []
-    for file_path, size in sorted(all_files, key=lambda item: item[1], reverse=True):
-        if any(parent in excluded_dirs for parent in file_path.parents):
-            continue
-
+    # Oversized: files over the per-file limit, whether Hard (set by the user) or Soft
+    # (derived from the Size Budget).
+    limit_name = "Hard Limit" if explicit_file_limit else "Soft Limit"
+    oversized: list[tuple[Path, int]] = []
+    kept: list[tuple[Path, int]] = []
+    for file_path, size in all_files:
         if size > thresholds.max_file_bytes:
-            exclusion = Exclusion(
-                path=_rel(file_path, repo_path),
-                category="oversized",
-                path_type="file",
-                size_bytes=size,
-                reason=f"file exceeds max_file_bytes ({thresholds.max_file_bytes})",
-            )
-            if explicit_file_limit:
-                exclusions.append(exclusion)
-            else:
-                soft_candidates.append(exclusion)
-            continue
+            oversized.append((file_path, size))
+        else:
+            kept.append((file_path, size))
 
-        included_files.append((file_path, size))
+    # Trimmed: drop the largest remaining files until the total fits the Size Budget.
+    # Ties are broken by path so the plan is deterministic.
+    kept.sort(key=lambda item: (-item[1], _rel(item[0], repo_path)))
+    included_bytes = sum(size for _, size in kept)
+    trimmed: list[tuple[Path, int]] = []
+    while kept and included_bytes > thresholds.max_total_bytes:
+        file_path, size = kept.pop(0)
+        trimmed.append((file_path, size))
+        included_bytes -= size
 
-    included_files.sort(key=lambda item: item[1], reverse=True)
-    selected_files = list(included_files)
-    trimmed_file_exclusions: list[Exclusion] = []
-    running_size = sum(size for _, size in selected_files)
-    for file_path, size in list(selected_files):
-        if running_size <= thresholds.max_total_bytes:
-            break
-        running_size -= size
-        selected_files.remove((file_path, size))
-        trimmed_file_exclusions.append(
-            Exclusion(
-                path=_rel(file_path, repo_path),
-                category="trimmed",
-                path_type="file",
-                size_bytes=size,
-                reason=f"trimmed to fit max_total_bytes ({thresholds.max_total_bytes})",
-            )
-        )
-
-    if not explicit_file_limit or not explicit_dir_limit:
-        recovered_file_keys: set[tuple[str, str]] = set()
-        if not explicit_file_limit:
-            running_size, recovered_file_keys = _optimize_selected_files(
-                selected_files=selected_files,
-                unselected_candidates=soft_candidates + trimmed_file_exclusions,
-                max_total_bytes=thresholds.max_total_bytes,
-            )
-
-        recovered_size, recovered_keys = _recover_soft_exclusions(
-            base_included_size=running_size,
-            max_total_bytes=thresholds.max_total_bytes,
-            soft_candidates=[
-                item
-                for item in soft_candidates
-                if (item.path_type, item.path) not in recovered_file_keys
-            ],
-        )
-        running_size = recovered_size
-        exclusions.extend(
-            item
-            for item in soft_candidates
-            if (item.path_type, item.path) not in recovered_keys
-            and (item.path_type, item.path) not in recovered_file_keys
-        )
-        exclusions.extend(
-            item
-            for item in trimmed_file_exclusions
-            if (item.path_type, item.path) not in recovered_file_keys
-        )
-        if recovered_keys:
-            recovered_count = len(recovered_keys) + len(recovered_file_keys)
+    # A Soft Limit is only a starting point: recover Oversized files, smallest first,
+    # while each one still fits the leftover budget. Hard Limits never recover.
+    if not explicit_file_limit:
+        oversized.sort(key=lambda item: (item[1], _rel(item[0], repo_path)))
+        recovered = 0
+        for _file_path, size in oversized:
+            if included_bytes + size > thresholds.max_total_bytes:
+                break
+            included_bytes += size
+            recovered += 1
+        if recovered:
             logger.debug(
-                f"Recovered {recovered_count} soft exclusions to better fill target"
+                f"Recovered {recovered} Oversized file(s) under the Soft Limit"
             )
-    else:
-        exclusions.extend(trimmed_file_exclusions)
-        exclusions.extend(soft_candidates)
+        oversized = oversized[recovered:]
 
-    deduped: dict[tuple[str, str], Exclusion] = {}
-    for item in exclusions:
-        deduped[(item.path_type, item.path)] = item
-    exclusions = sorted(deduped.values(), key=lambda item: item.path)
+    exclusions: list[Exclusion] = list(ignored_exclusions)
+    exclusions.extend(
+        Exclusion(
+            path=_rel(file_path, repo_path),
+            category="oversized",
+            path_type="file",
+            size_bytes=size,
+            reason=(
+                f"file exceeds the {limit_name} max_file_bytes "
+                f"({thresholds.max_file_bytes})"
+            ),
+        )
+        for file_path, size in oversized
+    )
+    exclusions.extend(
+        Exclusion(
+            path=_rel(file_path, repo_path),
+            category="trimmed",
+            path_type="file",
+            size_bytes=size,
+            reason=f"trimmed to fit max_total_bytes ({thresholds.max_total_bytes})",
+        )
+        for file_path, size in trimmed
+    )
+    exclusions.sort(key=lambda item: item.path)
 
     logger.info(
         f"Built plan for {repo_path}: scanned={total_scanned_bytes} "
-        f"included={running_size} excluded={len(exclusions)}"
+        f"included={included_bytes} excluded={len(exclusions)}"
     )
 
     return SyncPlan(
         repo_path=repo_path,
         thresholds=thresholds,
         total_scanned_bytes=total_scanned_bytes,
-        included_bytes=running_size,
+        included_bytes=included_bytes,
         ignore_source=ignore_rules.source,
         ignore_file_name=ignore_rules.ignore_file_name,
         ignore_dir_patterns=list(ignore_rules.dir_patterns),
@@ -653,7 +500,6 @@ def summary_text(plan: SyncPlan) -> str:
         [
             f"max_total_bytes={plan.thresholds.max_total_bytes}",
             f"max_file_bytes={plan.thresholds.max_file_bytes}",
-            f"max_dir_bytes={plan.thresholds.max_dir_bytes}",
             f"ignore_source={plan.ignore_source}",
             f"ignore_file={plan.ignore_file_name}",
             f"ignore_dir_patterns={','.join(plan.ignore_dir_patterns)}",
@@ -662,7 +508,6 @@ def summary_text(plan: SyncPlan) -> str:
             f"human_included={_format_size(plan.included_bytes)}",
             f"human_max_total={_format_size(plan.thresholds.max_total_bytes)}",
             f"human_max_file={_format_size(plan.thresholds.max_file_bytes)}",
-            f"human_max_dir={_format_size(plan.thresholds.max_dir_bytes)}",
         ]
     )
     for category in _EXCLUSION_CATEGORIES:
@@ -716,10 +561,8 @@ def summary_data(plan: SyncPlan) -> dict[str, object]:
     thresholds: dict[str, object] = {
         "max_total_bytes": plan.thresholds.max_total_bytes,
         "max_file_bytes": plan.thresholds.max_file_bytes,
-        "max_dir_bytes": plan.thresholds.max_dir_bytes,
         "human_max_total": _format_size(plan.thresholds.max_total_bytes),
         "human_max_file": _format_size(plan.thresholds.max_file_bytes),
-        "human_max_dir": _format_size(plan.thresholds.max_dir_bytes),
     }
     data: dict[str, object] = {
         "schema_version": SUMMARY_JSON_SCHEMA_VERSION,

@@ -15,13 +15,14 @@ committed to version control and trims large content automatically.
 
 For each repository, `private-sync`:
 
-1. Recursively scans files and computes directory sizes.
-2. Excludes oversized directories (leaf directories only).
-3. Excludes oversized files.
-4. If still over total threshold, excludes additional files until the included set fits.
-   When per-file and per-directory limits are left implicit, the planner also tries to
-   recover soft exclusions so the final included size lands closer to the configured
-   maximum.
+1. Scans the files, skipping anything matched by the ignore rules.
+2. Excludes files larger than the per-file limit (Oversized).
+3. If the rest is still over `--max-total-mb`, excludes the largest remaining files one
+   by one until it fits (Trimmed). Many small files are kept in preference to a few
+   large ones.
+4. If you didn't set `--max-file-mb`, the per-file limit is only a starting point: the
+   Oversized files are added back, smallest first, for as long as each one still fits.
+   A limit you set with `--max-file-mb` is never exceeded.
 5. Writes metadata under `.private-sync/` in the source repository.
 6. Runs `rsync` with generated excludes.
 
@@ -41,8 +42,8 @@ separate sections:
   `file:` prefix and trailing `/` removed). Ignored paths are
   never measured, so their size shows as `-` in `summary.txt` and `null` in
   `summary.json`.
-- **Oversized**: larger than the per-file limit (or, for now, a directory larger than the
-  per-directory limit).
+- **Oversized**: a file larger than the per-file limit. Directories are never excluded by
+  size; only the files in them are.
 - **Trimmed**: left out to bring the repository's included total within `--max-total-mb`.
 
 `summary.txt` has `[ignored]`, `[oversized]` and `[trimmed]` sections and an
@@ -195,9 +196,10 @@ private-sync /path/to/repo /path/to/target -vv --summary-json
 ## Threshold Options
 
 - `--max-total-mb` (default: `50`): Maximum included bytes per repository.
-- `--max-file-mb` (optional): Max file size before file exclusion.
-- `--max-dir-mb` (optional): Max directory size before exclusion.
-- `--no-size-exclusions` (optional): Skip file/directory size-based exclusion and
+- `--max-file-mb` (optional): Per-file limit that is never exceeded. Without it, the
+  per-file limit is 10% of `--max-total-mb` (at least 5MB), and Oversized files are added
+  back afterwards while they fit.
+- `--no-size-exclusions` (optional): Skip size-based exclusion and
   trimming. Everything surviving pattern-based ignores (`.git`, `node_modules`,
   `.private-sync-ignore`, etc.) is synced as-is if it fits under `--max-total-mb`. If it
   does not fit, private-sync prints a report of the largest files/directories — plus a
@@ -210,9 +212,6 @@ heuristic guess at the size if the tree were gzipped, based on each file's exten
 like `.txt`/`.csv`/`.json` are assumed to compress well; anything else gets a middling
 estimate). This is a rough planning aid, not a substitute for actually compressing the
 data.
-
-If file and directory thresholds are omitted, dynamic defaults are derived from the total
-threshold.
 
 ## rsync Behavior
 

@@ -95,7 +95,7 @@ def test_summary_json_validates_against_schema(tmp_path: Path) -> None:
     for index in range(3):
         _write_bytes(repo / f"part{index}.bin", 600 * 1024)
 
-    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1, max_dir_mb=10)
+    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1)
     payload = json.loads(json.dumps(summary_data(plan)))
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 

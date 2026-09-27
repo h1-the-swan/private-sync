@@ -45,9 +45,7 @@ def test_main_print_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
 
     plan = SyncPlan(
         repo_path=repo,
-        thresholds=Thresholds(
-            max_total_bytes=1000, max_file_bytes=1000, max_dir_bytes=1000
-        ),
+        thresholds=Thresholds(max_total_bytes=1000, max_file_bytes=1000),
         total_scanned_bytes=5,
         included_bytes=5,
         exclusions=[],
@@ -85,9 +83,7 @@ def test_main_writes_json_summary_when_enabled(
 
     plan = SyncPlan(
         repo_path=repo,
-        thresholds=Thresholds(
-            max_total_bytes=1000, max_file_bytes=1000, max_dir_bytes=1000
-        ),
+        thresholds=Thresholds(max_total_bytes=1000, max_file_bytes=1000),
         total_scanned_bytes=5,
         included_bytes=5,
         exclusions=[],
@@ -138,9 +134,7 @@ def test_main_aborts_when_bypass_and_oversized(
 
     plan = SyncPlan(
         repo_path=repo,
-        thresholds=Thresholds(
-            max_total_bytes=1000, max_file_bytes=1000, max_dir_bytes=1000
-        ),
+        thresholds=Thresholds(max_total_bytes=1000, max_file_bytes=1000),
         total_scanned_bytes=5000,
         included_bytes=5000,
         exclusions=[],
@@ -184,18 +178,14 @@ def test_main_multi_repo_aborts_on_first_oversized_repo(
 
     oversized_plan = SyncPlan(
         repo_path=repo1,
-        thresholds=Thresholds(
-            max_total_bytes=1000, max_file_bytes=1000, max_dir_bytes=1000
-        ),
+        thresholds=Thresholds(max_total_bytes=1000, max_file_bytes=1000),
         total_scanned_bytes=5000,
         included_bytes=5000,
         exclusions=[],
     )
     normal_plan = SyncPlan(
         repo_path=repo2,
-        thresholds=Thresholds(
-            max_total_bytes=1000, max_file_bytes=1000, max_dir_bytes=1000
-        ),
+        thresholds=Thresholds(max_total_bytes=1000, max_file_bytes=1000),
         total_scanned_bytes=5,
         included_bytes=5,
         exclusions=[],
@@ -238,9 +228,7 @@ def test_main_bypass_fits_under_budget_proceeds_normally(
 
     plan = SyncPlan(
         repo_path=repo,
-        thresholds=Thresholds(
-            max_total_bytes=1000, max_file_bytes=1000, max_dir_bytes=1000
-        ),
+        thresholds=Thresholds(max_total_bytes=1000, max_file_bytes=1000),
         total_scanned_bytes=5,
         included_bytes=5,
         exclusions=[],
@@ -294,3 +282,10 @@ def test_init_ignore_creates_template(tmp_path: Path) -> None:
     content = ignore_file.read_text(encoding="utf-8")
     assert "dir:.venv*" in content
     assert ".private-sync" not in content
+
+
+@pytest.mark.parametrize("option", ["--max-total-mb", "--max-file-mb"])
+@pytest.mark.parametrize("value", ["-1", "nan"])
+def test_size_options_reject_negative_values(option: str, value: str) -> None:
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["src", "dst", option, value])

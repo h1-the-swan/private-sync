@@ -21,10 +21,20 @@ from private_sync.syncer import build_rsync_command, run_sync
 logger = logging.getLogger(__name__)
 
 
+def _non_negative_mb(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if not number >= 0:
+        raise argparse.ArgumentTypeError(f"must be zero or more: {value!r}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="private-sync",
-        description="Sync repositories while excluding large files and directories.",
+        description="Sync repositories while excluding large files.",
     )
     parser.add_argument(
         "source",
@@ -40,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-total-mb",
-        type=float,
+        type=_non_negative_mb,
         default=DEFAULT_MAX_TOTAL_MB,
         help=(
             "Maximum total size to include per repository "
@@ -49,24 +59,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-file-mb",
-        type=float,
-        default=None,
-        help="Maximum file size before excluding. Defaults dynamically from max total.",
-    )
-    parser.add_argument(
-        "--max-dir-mb",
-        type=float,
+        type=_non_negative_mb,
         default=None,
         help=(
-            "Maximum directory size before excluding. "
-            "Defaults dynamically from max total."
+            "Hard Limit on file size; larger files are never synced. Without it, a "
+            "Soft Limit is derived from --max-total-mb."
         ),
     )
     parser.add_argument(
         "--no-size-exclusions",
         action="store_true",
         help=(
-            "Skip file/directory size-based exclusion and trimming entirely. "
+            "Skip size-based exclusion and trimming entirely. "
             "If the pattern-ignored total exceeds --max-total-mb, abort instead "
             "of syncing a partial/trimmed tree."
         ),
@@ -178,12 +182,8 @@ def main(argv: list[str] | None = None) -> int:
 
     logger.info(f"Resolved {len(repos)} repository/repositories")
 
-    if args.no_size_exclusions and (
-        args.max_file_mb is not None or args.max_dir_mb is not None
-    ):
-        logger.warning(
-            "--max-file-mb/--max-dir-mb are ignored with --no-size-exclusions"
-        )
+    if args.no_size_exclusions and args.max_file_mb is not None:
+        logger.warning("--max-file-mb is ignored with --no-size-exclusions")
 
     code = 0
     for repo in repos:
@@ -192,7 +192,6 @@ def main(argv: list[str] | None = None) -> int:
             repo_path=repo,
             max_total_mb=args.max_total_mb,
             max_file_mb=args.max_file_mb,
-            max_dir_mb=args.max_dir_mb,
             bypass_size_exclusions=args.no_size_exclusions,
         )
         if args.no_size_exclusions and plan.over_budget:

@@ -17,7 +17,6 @@ def test_build_rsync_command_writes_excludes_file(tmp_path: Path) -> None:
         thresholds=Thresholds(
             max_total_bytes=1000,
             max_file_bytes=500,
-            max_dir_bytes=700,
         ),
         total_scanned_bytes=0,
         included_bytes=0,
@@ -40,7 +39,6 @@ def _plan(repo: Path, exclusions: list[Exclusion]) -> SyncPlan:
         thresholds=Thresholds(
             max_total_bytes=1000,
             max_file_bytes=500,
-            max_dir_bytes=700,
         ),
         total_scanned_bytes=0,
         included_bytes=0,

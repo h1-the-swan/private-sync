@@ -1,9 +1,11 @@
 import json
+import random
 from pathlib import Path
 
 import pytest
 
 from private_sync.planner import (
+    SyncPlan,
     build_sync_plan,
     discover_repos,
     oversized_report_text,
@@ -32,32 +34,152 @@ def test_build_sync_plan_excludes_large_file(tmp_path: Path) -> None:
     assert plan.included_bytes <= plan.thresholds.max_total_bytes
 
 
-def test_build_sync_plan_excludes_large_directory(tmp_path: Path) -> None:
+def test_directories_are_never_excluded_by_size(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
-    _write_bytes(repo / "bigdir" / "a.bin", 2 * 1024 * 1024)
-    _write_bytes(repo / "small.txt", 200)
+    for index in range(20):
+        _write_bytes(repo / "many" / f"f{index}.txt", 100 * 1024)
+    _write_bytes(repo / "mixed" / "big.bin", 3 * 1024 * 1024)
+    _write_bytes(repo / "mixed" / "small.txt", 100)
 
-    plan = build_sync_plan(repo, max_total_mb=10, max_dir_mb=1)
+    plan = build_sync_plan(repo, max_total_mb=2, max_file_mb=1)
 
-    assert any(
-        item.path_type == "directory" and item.path == "bigdir"
-        for item in plan.exclusions
-    )
+    assert all(item.path_type == "file" for item in plan.exclusions_in("oversized"))
+    assert all(item.path_type == "file" for item in plan.exclusions_in("trimmed"))
+    excluded = {item.path for item in plan.exclusions}
+    assert "mixed/big.bin" in excluded
+    assert "mixed/small.txt" not in excluded
+    assert not any(path.startswith("many/") for path in excluded)
 
 
-def test_build_sync_plan_considers_only_leaf_directories(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    _write_bytes(repo / "parent" / "leaf" / "a.bin", 2 * 1024 * 1024)
-
-    plan = build_sync_plan(repo, max_total_mb=10, max_dir_mb=1)
-
-    excluded_dirs = {
-        item.path for item in plan.exclusions if item.path_type == "directory"
+def _assert_largest_first(repo: Path, plan: SyncPlan, hard_limit: bool) -> None:
+    sizes = {
+        path.relative_to(repo).as_posix(): path.stat().st_size
+        for path in repo.rglob("*")
+        if path.is_file() and ".git" not in path.parts
     }
-    assert "parent/leaf" in excluded_dirs
-    assert "parent" not in excluded_dirs
+    limit = plan.thresholds.max_file_bytes
+    budget = plan.thresholds.max_total_bytes
+    excluded = {item.path for item in plan.exclusions}
+    trimmed = [item.size_bytes for item in plan.exclusions_in("trimmed")]
+    oversized = [item.size_bytes for item in plan.exclusions_in("oversized")]
+    included = {path: size for path, size in sizes.items() if path not in excluded}
+    below_limit = [size for size in included.values() if size <= limit]
+
+    assert plan.included_bytes == sum(included.values())
+    assert plan.included_bytes <= budget
+    assert all(size > limit for size in oversized)
+    if trimmed:
+        # Trimming stops as soon as the rest fits, and never passes over a larger file.
+        assert plan.included_bytes + min(trimmed) > budget
+        assert max(below_limit, default=0) <= min(trimmed)
+    if hard_limit:
+        assert all(size <= limit for size in included.values())
+    elif oversized:
+        # Soft Limit recovery stops only when the next Oversized file doesn't fit.
+        assert plan.included_bytes + min(oversized) > budget
+
+
+def _sparse_file(path: Path, size: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        handle.truncate(size)
+
+
+@pytest.mark.parametrize("hard_limit", [False, True])
+def test_every_included_file_is_no_larger_than_every_trimmed_file(
+    tmp_path: Path, hard_limit: bool
+) -> None:
+    # A 20MB Size Budget gives a 5MB Soft Limit; files go up to 8MB so some are
+    # Oversized. Sparse files keep this fast.
+    trimmed_runs = 0
+    recovered_runs = 0
+    for seed in range(40):
+        rng = random.Random(seed)
+        repo = tmp_path / f"repo{seed}"
+        (repo / ".git").mkdir(parents=True)
+        for index in range(rng.randint(2, 25)):
+            folder = rng.choice(["", "a/", "a/b/", "c/"])
+            _sparse_file(
+                repo / f"{folder}f{index}.bin", rng.randint(0, 8 * 1024) * 1024
+            )
+
+        plan = build_sync_plan(
+            repo, max_total_mb=20, max_file_mb=5 if hard_limit else None
+        )
+
+        _assert_largest_first(repo, plan, hard_limit)
+        excluded = {item.path for item in plan.exclusions}
+        trimmed_runs += bool(plan.exclusions_in("trimmed"))
+        recovered_runs += any(
+            path.stat().st_size > plan.thresholds.max_file_bytes
+            for path in repo.rglob("*.bin")
+            if path.relative_to(repo).as_posix() not in excluded
+        )
+
+    assert trimmed_runs >= 5
+    if not hard_limit:
+        assert recovered_runs >= 5
+
+
+def test_hard_limit_of_zero_is_honoured(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "a.txt", 10)
+    (repo / "empty.txt").write_bytes(b"")
+
+    plan = build_sync_plan(repo, max_total_mb=10, max_file_mb=0)
+
+    assert plan.thresholds.max_file_bytes == 0
+    assert [item.path for item in plan.exclusions_in("oversized")] == ["a.txt"]
+    assert plan.included_bytes == 0
+
+
+def test_soft_limit_recovers_oversized_files_smallest_first(tmp_path: Path) -> None:
+    # A 10MB Size Budget gives a 5MB Soft Limit.
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "small.txt", 1024 * 1024)
+    _write_bytes(repo / "medium.bin", 5 * 1024 * 1024 + 512 * 1024)
+    _write_bytes(repo / "large.bin", 8 * 1024 * 1024 + 512 * 1024)
+
+    plan = build_sync_plan(repo, max_total_mb=10)
+
+    # large.bin alone would fill the budget more tightly, but recovery goes smallest
+    # first and medium.bin leaves no room for it.
+    assert [item.path for item in plan.exclusions_in("oversized")] == ["large.bin"]
+    assert "Soft Limit" in plan.exclusions_in("oversized")[0].reason
+    assert plan.included_bytes == 1024 * 1024 + 5 * 1024 * 1024 + 512 * 1024
+
+
+def test_soft_limit_recovery_stops_at_first_file_that_does_not_fit(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "a.bin", 6 * 1024 * 1024)
+    _write_bytes(repo / "b.bin", 4 * 1024 * 1024)
+    _write_bytes(repo / "c.bin", 4 * 1024 * 1024)
+
+    plan = build_sync_plan(repo, max_total_mb=10)
+
+    assert [item.path for item in plan.exclusions_in("oversized")] == ["a.bin"]
+    assert plan.exclusions_in("trimmed") == []
+    assert plan.included_bytes == 8 * 1024 * 1024
+
+
+def test_hard_limit_is_never_recovered(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _write_bytes(repo / "big.bin", 2 * 1024 * 1024)
+    _write_bytes(repo / "small.txt", 100)
+
+    plan = build_sync_plan(repo, max_total_mb=10, max_file_mb=1)
+
+    oversized = plan.exclusions_in("oversized")
+    assert [item.path for item in oversized] == ["big.bin"]
+    assert "Hard Limit" in oversized[0].reason
+    assert plan.included_bytes == 100
 
 
 def test_write_summary_creates_file(tmp_path: Path) -> None:
@@ -159,7 +281,7 @@ def test_summary_has_ignored_oversized_and_trimmed_sections(tmp_path: Path) -> N
     for index in range(3):
         _write_bytes(repo / f"part{index}.bin", 600 * 1024)
 
-    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1, max_dir_mb=10)
+    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1)
     text = summary_text(plan)
 
     ignored = _section(text, "ignored")
@@ -236,21 +358,6 @@ def test_summary_data_always_includes_human_fields(tmp_path: Path) -> None:
     assert "human_max_total" in data["thresholds"]
 
 
-def test_dynamic_thresholds_recover_soft_exclusions_to_fit_closer(
-    tmp_path: Path,
-) -> None:
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    _write_bytes(repo / "a.bin", 6 * 1024 * 1024)
-    _write_bytes(repo / "b.bin", 4 * 1024 * 1024)
-    _write_bytes(repo / "c.bin", 4 * 1024 * 1024)
-
-    plan = build_sync_plan(repo, max_total_mb=10)
-
-    assert plan.included_bytes == 10 * 1024 * 1024
-    assert not any(item.path == "a.bin" for item in plan.exclusions)
-
-
 def test_build_sync_plan_bypass_includes_everything_when_under_budget(
     tmp_path: Path,
 ) -> None:
@@ -263,7 +370,6 @@ def test_build_sync_plan_bypass_includes_everything_when_under_budget(
         repo,
         max_total_mb=10,
         max_file_mb=1,
-        max_dir_mb=1,
         bypass_size_exclusions=True,
     )
 
