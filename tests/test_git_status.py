@@ -292,7 +292,7 @@ def test_missing_git_makes_everything_uncommitted_with_warning(
 
     content = find_uncommitted_content(repo)
     plan = build_sync_plan(repo, max_total_mb=1)
-    data = summary_data(plan)
+    data = summary_data(plan, "laptop", tmp_path / "target")
 
     assert content.everything
     assert content.warning and "git" in content.warning
@@ -304,7 +304,11 @@ def test_summary_records_content_of_size_exclusions(tmp_path: Path) -> None:
     _write_bytes(repo / "local.bin", 900 * 1024)
     _write_bytes(repo / "node_modules" / "x.js", 10)
 
-    data = summary_data(build_sync_plan(repo, max_total_mb=0.5, max_file_mb=1))
+    data = summary_data(
+        build_sync_plan(repo, max_total_mb=0.5, max_file_mb=1),
+        "laptop",
+        tmp_path / "target",
+    )
 
     assert [(e["path"], e["content"]) for e in data["oversized"]] == [
         ("committed.bin", "committed")

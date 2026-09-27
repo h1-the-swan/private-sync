@@ -112,13 +112,13 @@ def _run_cli(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> dict[Path, Pat
     folders: dict[Path, Path] = {}
 
     def fake_build_rsync_command(
-        plan: SyncPlan, target_repo: Path, human_readable: bool
+        plan: SyncPlan, target_repo: Path, human_readable: bool, print_only: bool
     ) -> SyncCommand:
         folders[plan.repo_path] = target_repo
         return SyncCommand(command=["rsync"], excludes_file=target_repo / "x")
 
     monkeypatch.setattr(cli, "build_rsync_command", fake_build_rsync_command)
-    monkeypatch.setattr(cli, "write_summary", lambda _plan: None)
+    monkeypatch.setattr(cli, "write_summary", lambda _plan, *_: None)
     monkeypatch.setattr(cli, "run_sync", lambda _command, print_only: 0)
     assert cli.main(argv) == 0
     return folders

@@ -25,12 +25,35 @@ def test_build_rsync_command_writes_excludes_file(tmp_path: Path) -> None:
 
     command = build_rsync_command(plan, target / "repo")
 
-    assert command.excludes_file == repo / ".private-sync" / "rsync-excludes.txt"
+    assert (
+        command.excludes_file
+        == target / "repo" / ".private-sync" / "rsync-excludes.txt"
+    )
     assert command.excludes_file.exists()
+    assert not (repo / ".private-sync").exists()
 
     content = command.excludes_file.read_text(encoding="utf-8")
-    assert content == "/.git\n"
+    assert content == "/.git\n/.private-sync\n"
     assert "--protect-args" not in command.command
+    assert "--delete-excluded" in command.command
+    assert "--filter=P /.private-sync/" in command.command
+
+
+def test_print_only_writes_excludes_to_a_temporary_file(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = tmp_path / "target"
+
+    command = build_rsync_command(_plan(repo, []), target / "repo", print_only=True)
+
+    try:
+        assert not target.exists()
+        assert not command.excludes_file.is_relative_to(tmp_path)
+        assert command.excludes_file.read_text(encoding="utf-8") == (
+            "/.git\n/.private-sync\n"
+        )
+    finally:
+        command.excludes_file.unlink()
 
 
 def _plan(repo: Path, exclusions: list[Exclusion]) -> SyncPlan:
@@ -74,7 +97,7 @@ def test_excludes_are_anchored_at_repo_root(tmp_path: Path) -> None:
         ],
     )
 
-    assert lines == ["/.git", "/notes.txt", "/data/big.csv"]
+    assert lines == ["/.git", "/.private-sync", "/notes.txt", "/data/big.csv"]
 
 
 def test_directory_excludes_get_trailing_slash(tmp_path: Path) -> None:
@@ -105,7 +128,13 @@ def test_directory_excludes_get_trailing_slash(tmp_path: Path) -> None:
         ],
     )
 
-    assert lines == ["/.git", "/build/", "/sub/node_modules/", "/sub/.git/"]
+    assert lines == [
+        "/.git",
+        "/.private-sync",
+        "/build/",
+        "/sub/node_modules/",
+        "/sub/.git/",
+    ]
 
 
 def test_wildcard_characters_are_escaped(tmp_path: Path) -> None:
@@ -136,7 +165,13 @@ def test_wildcard_characters_are_escaped(tmp_path: Path) -> None:
         ],
     )
 
-    assert lines == ["/.git", "/a\\[1].txt", "/what\\?", "/x\\*y\\\\z"]
+    assert lines == [
+        "/.git",
+        "/.private-sync",
+        "/a\\[1].txt",
+        "/what\\?",
+        "/x\\*y\\\\z",
+    ]
 
 
 def test_backslash_without_wildcard_is_left_literal(tmp_path: Path) -> None:
@@ -154,7 +189,7 @@ def test_backslash_without_wildcard_is_left_literal(tmp_path: Path) -> None:
         ],
     )
 
-    assert lines == ["/.git", "/a\\b.txt"]
+    assert lines == ["/.git", "/.private-sync", "/a\\b.txt"]
 
 
 def test_top_level_git_is_written_once(tmp_path: Path) -> None:
@@ -171,7 +206,7 @@ def test_top_level_git_is_written_once(tmp_path: Path) -> None:
         ],
     )
 
-    assert lines == ["/.git"]
+    assert lines == ["/.git", "/.private-sync"]
 
 
 @pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync not installed")

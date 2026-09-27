@@ -188,7 +188,7 @@ def test_write_summary_creates_file(tmp_path: Path) -> None:
     _write_bytes(repo / "a.txt", 100)
 
     plan = build_sync_plan(repo)
-    summary_path = write_summary(plan)
+    summary_path = write_summary(plan, "laptop", tmp_path / "target")
 
     assert summary_path.exists()
     assert summary_path.parent.name == ".private-sync"
@@ -255,7 +255,7 @@ def test_write_summary_json_creates_valid_structure(tmp_path: Path) -> None:
     _write_bytes(repo / "a.txt", 128)
 
     plan = build_sync_plan(repo)
-    summary_json_path = write_summary_json(plan)
+    summary_json_path = write_summary_json(plan, "laptop", tmp_path / "target")
 
     assert summary_json_path.exists()
     payload = json.loads(summary_json_path.read_text(encoding="utf-8"))
@@ -282,7 +282,7 @@ def test_summary_has_ignored_oversized_and_trimmed_sections(tmp_path: Path) -> N
         _write_bytes(repo / f"part{index}.bin", 600 * 1024)
 
     plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1)
-    text = summary_text(plan)
+    text = summary_text(plan, "laptop", tmp_path / "target")
 
     ignored = _section(text, "ignored")
     oversized = _section(text, "oversized")
@@ -322,7 +322,7 @@ def test_private_sync_ignore_entries_are_ignored_with_rule_source(
         assert item.rule_source == ".private-sync-ignore"
         assert item.size_bytes is None
 
-    payload = summary_data(plan)
+    payload = summary_data(plan, "laptop", tmp_path / "target")
     assert [entry["path"] for entry in payload["ignored"]] == ["cache", "debug.log"]
     assert all(
         entry["rule_source"] == ".private-sync-ignore"
@@ -340,7 +340,7 @@ def test_summary_text_always_includes_human_fields(tmp_path: Path) -> None:
     _write_bytes(repo / "a.txt", 128)
 
     plan = build_sync_plan(repo)
-    text = summary_text(plan)
+    text = summary_text(plan, "laptop", tmp_path / "target")
 
     assert "human_total_scanned=128B" in text
     assert "human_included=128B" in text
@@ -352,7 +352,7 @@ def test_summary_data_always_includes_human_fields(tmp_path: Path) -> None:
     _write_bytes(repo / "a.txt", 128)
 
     plan = build_sync_plan(repo)
-    data = summary_data(plan)
+    data = summary_data(plan, "laptop", tmp_path / "target")
 
     assert data["totals"]["human_total_scanned"] == "128B"
     assert "human_max_total" in data["thresholds"]

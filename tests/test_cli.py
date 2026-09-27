@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -55,7 +56,7 @@ def test_main_print_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setattr(
         cli,
         "write_summary",
-        lambda _plan: repo / ".private-sync" / "summary.txt",
+        lambda _plan, *_: target / ".private-sync" / "summary.txt",
     )
     monkeypatch.setattr(
         cli,
@@ -95,12 +96,12 @@ def test_main_writes_json_summary_when_enabled(
     monkeypatch.setattr(
         cli,
         "write_summary",
-        lambda _plan: repo / ".private-sync" / "summary.txt",
+        lambda _plan, *_: target / ".private-sync" / "summary.txt",
     )
 
-    def _fake_write_summary_json(_plan):
+    def _fake_write_summary_json(_plan, *_):
         called["json"] = True
-        return repo / ".private-sync" / "summary.json"
+        return target / ".private-sync" / "summary.json"
 
     monkeypatch.setattr(cli, "write_summary_json", _fake_write_summary_json)
     monkeypatch.setattr(
@@ -116,7 +117,6 @@ def test_main_writes_json_summary_when_enabled(
         [
             str(repo),
             str(target),
-            "--print-rsync-command",
             "--summary-json",
         ]
     )
@@ -200,7 +200,7 @@ def test_main_multi_repo_aborts_on_first_oversized_repo(
     monkeypatch.setattr(
         cli,
         "write_summary",
-        lambda _plan: processed.append(_plan.repo_path),
+        lambda _plan, *_: processed.append(_plan.repo_path),
     )
     monkeypatch.setattr(
         cli,
@@ -289,3 +289,98 @@ def test_init_ignore_creates_template(tmp_path: Path) -> None:
 def test_size_options_reject_negative_values(option: str, value: str) -> None:
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["src", "dst", option, value])
+
+
+needs_rsync = pytest.mark.skipif(shutil.which("rsync") is None, reason="needs rsync")
+
+
+@pytest.fixture
+def mirror_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "home"
+    repo = home / "code" / "repo"
+    repo.mkdir(parents=True)
+    (repo / "big.txt").write_bytes(b"x" * 1000)
+    (repo / "small.txt").write_bytes(b"x" * 100)
+    monkeypatch.setenv("HOME", str(home))
+    target = tmp_path / "target"
+    return repo, target, target / "m" / "code" / "repo"
+
+
+def _mirror(repo: Path, target: Path, *extra: str) -> int:
+    return cli.main([str(repo), str(target), "--machine", "m", *extra])
+
+
+def _files(folder: Path) -> set[str]:
+    return {
+        path.relative_to(folder).as_posix()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+@needs_rsync
+def test_newly_trimmed_file_is_removed_from_the_target(mirror_setup) -> None:
+    repo, target, folder = mirror_setup
+
+    assert _mirror(repo, target, "--summary-json") == 0
+    assert {"big.txt", "small.txt"} <= _files(folder)
+
+    # 0.0005MB is 524 bytes: big.txt no longer fits and is Trimmed.
+    assert _mirror(repo, target, "--max-total-mb", "0.0005") == 0
+
+    # summary.json from run 1 would describe run 1, so it is removed.
+    assert _files(folder) == {
+        "small.txt",
+        ".private-sync/summary.txt",
+        ".private-sync/rsync-excludes.txt",
+    }
+    summary = (folder / ".private-sync" / "summary.txt").read_text(encoding="utf-8")
+    assert "trimmed_count=1" in summary
+    assert "machine=m" in summary
+    assert f"repo_folder={folder}" in summary
+    excludes = (folder / ".private-sync" / "rsync-excludes.txt").read_text(
+        encoding="utf-8"
+    )
+    assert "/big.txt" in excludes.splitlines()
+    assert not (repo / ".private-sync").exists()
+
+
+@needs_rsync
+def test_stale_source_metadata_is_not_synced(mirror_setup) -> None:
+    repo, target, folder = mirror_setup
+    (repo / ".private-sync").mkdir()
+    (repo / ".private-sync" / "summary.txt").write_text("stale", encoding="utf-8")
+    (repo / ".private-sync" / "old.txt").write_text("stale", encoding="utf-8")
+
+    assert _mirror(repo, target) == 0
+
+    assert not (folder / ".private-sync" / "old.txt").exists()
+    summary = (folder / ".private-sync" / "summary.txt").read_text(encoding="utf-8")
+    assert summary.startswith("private-sync summary")
+    assert "total_scanned_bytes=1100" in summary
+
+
+@needs_rsync
+def test_print_rsync_command_leaves_the_target_untouched(
+    mirror_setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, target, folder = mirror_setup
+
+    assert _mirror(repo, target, "--print-rsync-command") == 0
+
+    assert not target.exists()
+    assert not (repo / ".private-sync").exists()
+    out = capsys.readouterr().out
+    excludes = Path(out.split("temporary file ")[1].split(";")[0])
+    assert excludes.read_text(encoding="utf-8").startswith("/.git\n")
+    excludes.unlink()
+    assert f"mkdir -p {folder}\n" in out
+
+    assert _mirror(repo, target) == 0
+    before = {path: path.stat().st_mtime_ns for path in folder.rglob("*")}
+
+    assert _mirror(repo, target, "--print-rsync-command", "--max-total-mb", "0") == 0
+
+    assert {path: path.stat().st_mtime_ns for path in folder.rglob("*")} == before
+    out = capsys.readouterr().out
+    Path(out.split("temporary file ")[1].split(";")[0]).unlink()

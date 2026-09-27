@@ -96,7 +96,7 @@ def test_summary_json_validates_against_schema(tmp_path: Path) -> None:
         _write_bytes(repo / f"part{index}.bin", 600 * 1024)
 
     plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1)
-    payload = json.loads(json.dumps(summary_data(plan)))
+    payload = json.loads(json.dumps(summary_data(plan, "laptop", tmp_path / "target")))
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
     assert payload["ignored"] and payload["oversized"] and payload["trimmed"]

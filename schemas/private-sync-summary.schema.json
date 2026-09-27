@@ -7,6 +7,8 @@
     "schema_version",
     "generated_at_utc",
     "repo",
+    "machine",
+    "repo_folder",
     "ignore_rules",
     "totals",
     "thresholds",
@@ -25,6 +27,12 @@
       "type": "string"
     },
     "repo": {
+      "type": "string"
+    },
+    "machine": {
+      "type": "string"
+    },
+    "repo_folder": {
       "type": "string"
     },
     "ignore_rules": {

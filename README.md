@@ -34,9 +34,12 @@ For each repository, `private-sync`:
    Oversized Uncommitted Content is added back, smallest first, for as long as each file
    still fits, and then Oversized Committed Content the same way. A limit you set with
    `--max-file-mb` is never exceeded.
-6. Writes metadata under `.private-sync/` in the source repository.
-7. Runs `rsync` with generated excludes, into the repository's folder on the target
-   (see [Target Layout](#target-layout)).
+6. Writes the summary and the generated excludes to `.private-sync/` in the
+   repository's folder on the target (see [Target Layout](#target-layout)). Nothing is
+   written into the source repository.
+7. Runs `rsync` to make that folder an exact mirror of what the summary says is
+   included. Files excluded in this run are removed from the target, even if an earlier
+   run copied them.
 
 ## Target Layout
 
@@ -73,11 +76,20 @@ updated. Once the new layout has synced, delete the old folders from the target 
 
 ## Metadata Output
 
-Each source repository gets a `.private-sync/` directory containing:
+Each repository's folder on the target gets a `.private-sync/` directory containing:
 
 - `summary.txt`: Scan results, thresholds, totals, and all exclusions with reasons.
 - `rsync-excludes.txt`: Excludes passed to `rsync` for that run.
 - `summary.json` (optional): JSON summary for tooling when `--summary-json` is used.
+
+Each run replaces these files, so they always describe the latest run. A run without
+`--summary-json` removes any `summary.json` left by an earlier one. Both summaries
+record the source repository (`repo`), the machine name (`machine`) and the folder on the
+target (`repo_folder`).
+
+Earlier versions wrote `.private-sync/` into the source repository. private-sync now
+leaves such a leftover directory alone: it isn't scanned or synced, and you can delete
+it.
 
 Every exclusion falls into one of three categories, and both summaries list them in
 separate sections:
@@ -109,8 +121,6 @@ entries, `rule_source` and `pattern`. Fields that don't apply are `null`. The to
 By default, scan planning skips common dependency/build/cache directories and junk files.
 Skipped entries are still recorded in the summary as Ignored exclusions, with the rule
 that matched.
-
-`.private-sync/` is not part of the default ignore list.
 
 Current default ignore rules are defined in:
 
@@ -207,7 +217,12 @@ private-sync /path/to/repo /path/to/target --machine work-laptop
 
 ### Print rsync Command Only
 
-Use this mode to preview what would run without performing sync.
+Use this mode to preview what would run without performing sync. Nothing is written to
+the target or the source repository: the excludes go to a temporary file, whose path is
+printed alongside the command, and no summary is written. The output includes a
+`mkdir -p` for the repository's folder, since `rsync` won't create missing parent
+folders. If you run the printed commands yourself, the summary on the target still
+describes the previous run.
 
 ```bash
 private-sync /path/to/repo /path/to/target --print-rsync-command
@@ -275,9 +290,14 @@ data.
 The generated command uses broadly compatible options:
 
 - `-a`
-- `--delete`
+- `--delete --delete-excluded`: the repository's folder on the target becomes a strict
+  mirror. Anything not in the source, or excluded in this run, is deleted from it.
 - `--stats`
-- `--exclude-from=<repo>/.private-sync/rsync-excludes.txt`
+- `--filter='P /.private-sync/'`: keeps the folder's own `.private-sync/` from being
+  deleted.
+- `--exclude-from=<repository folder>/.private-sync/rsync-excludes.txt`. It always
+  excludes `/.git` and `/.private-sync`, then each exclusion as a path anchored at the
+  repository root.
 
 `--protect-args` is intentionally not used to maintain compatibility with default macOS
 `rsync` versions that do not support it.

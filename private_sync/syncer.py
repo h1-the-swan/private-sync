@@ -3,10 +3,11 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from private_sync.planner import Exclusion, SyncPlan
+from private_sync.planner import METADATA_DIR_NAME, Exclusion, SyncPlan
 
 logger = logging.getLogger(__name__)
 
@@ -44,47 +45,66 @@ def exclude_pattern(exclusion: Exclusion, repo_path: Path) -> str:
 
 def build_rsync_command(
     plan: SyncPlan,
-    target_repo: Path,
+    repo_folder: Path,
     human_readable: bool = False,
-    metadata_dir_name: str = ".private-sync",
-    excludes_filename: str = "rsync-excludes.txt",
+    print_only: bool = False,
 ) -> SyncCommand:
-    """Prepare the rsync run that mirrors a Repo into its Repo Folder."""
+    """Prepare the rsync run that mirrors a Repo into its Repo Folder.
+
+    The Repo Folder is a strict mirror: `--delete-excluded` removes anything that has
+    become an Exclusion since the last run, and the protect rule keeps the Repo
+    Folder's own `.private-sync/` from being deleted. The excludes file is written into
+    that directory, or, with `print_only`, into a temporary file so nothing on the
+    Target changes.
+    """
     rsync_path = shutil.which("rsync")
     if not rsync_path:
         raise RuntimeError("rsync is not installed or not available on PATH")
 
-    target_repo.mkdir(parents=True, exist_ok=True)
-
-    metadata_dir = plan.repo_path / metadata_dir_name
-    metadata_dir.mkdir(parents=True, exist_ok=True)
-    excludes_file = metadata_dir / excludes_filename
     # "/.git" with no trailing slash also covers a worktree or submodule's .git file.
-    patterns = ["/.git"]
-    seen = {".git"}
+    # A source Repo may still hold a .private-sync/ from before the Summary moved to
+    # the Target; it must never be synced over the Repo Folder's own.
+    patterns = ["/.git", f"/{METADATA_DIR_NAME}"]
+    seen = {".git", METADATA_DIR_NAME}
     for exclusion in plan.exclusions:
         if exclusion.path in seen:
             continue
         seen.add(exclusion.path)
         patterns.append(exclude_pattern(exclusion, plan.repo_path))
-    with excludes_file.open("w", encoding="utf-8") as file_handle:
-        for pattern in patterns:
-            file_handle.write(f"{pattern}\n")
+    content = "".join(f"{pattern}\n" for pattern in patterns)
+
+    if print_only:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            prefix="private-sync-excludes-",
+            suffix=".txt",
+            delete=False,
+        ) as file_handle:
+            file_handle.write(content)
+        excludes_file = Path(file_handle.name)
+    else:
+        metadata_dir = repo_folder / METADATA_DIR_NAME
+        metadata_dir.mkdir(parents=True, exist_ok=True)
+        excludes_file = metadata_dir / "rsync-excludes.txt"
+        excludes_file.write_text(content, encoding="utf-8")
 
     source = f"{plan.repo_path.as_posix().rstrip('/')}/"
-    destination = f"{target_repo.as_posix().rstrip('/')}/"
+    destination = f"{repo_folder.as_posix().rstrip('/')}/"
 
     command = [
         rsync_path,
         "-a",
         "--delete",
+        "--delete-excluded",
         "--stats",
+        f"--filter=P /{METADATA_DIR_NAME}/",
         f"--exclude-from={excludes_file}",
         source,
         destination,
     ]
     if human_readable:
-        command.insert(3, "--human-readable")
+        command.insert(4, "--human-readable")
 
     logger.debug(f"Prepared rsync command for {plan.repo_path}")
 

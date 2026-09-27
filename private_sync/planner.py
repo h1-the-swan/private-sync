@@ -22,6 +22,7 @@ BYTES_PER_MB = 1024 * 1024
 DEFAULT_MAX_TOTAL_MB = 50
 DEFAULT_PER_FILE_RATIO = 0.10
 SUMMARY_JSON_SCHEMA_VERSION = "2.0"
+METADATA_DIR_NAME = ".private-sync"
 _OVERSIZED_TOP_FILES = 20
 _OVERSIZED_TOP_DIRS = 10
 
@@ -222,6 +223,11 @@ def _collect_scan_data(
     for root, dir_names, file_names in os.walk(repo_path, topdown=True):
         root_path = Path(root)
         rel_root = root_path.relative_to(repo_path)
+        if rel_root == Path("."):
+            # Versions before the Summary moved to the Target left a .private-sync/
+            # in the source Repo. rsync always excludes it, so it isn't scanned.
+            dir_names[:] = [name for name in dir_names if name != METADATA_DIR_NAME]
+            file_names = [name for name in file_names if name != METADATA_DIR_NAME]
 
         kept_dirs: list[str] = []
         for directory_name in dir_names:
@@ -516,12 +522,14 @@ def _format_optional_size(value: int | None) -> str:
     return "-" if value is None else _format_size(value)
 
 
-def summary_text(plan: SyncPlan) -> str:
+def summary_text(plan: SyncPlan, machine: str, repo_folder: Path) -> str:
     now = datetime.now(timezone.utc).isoformat()
     lines = [
         "private-sync summary",
         f"timestamp_utc={now}",
         f"repo={plan.repo_path}",
+        f"machine={machine}",
+        f"repo_folder={repo_folder}",
         f"total_scanned_bytes={plan.total_scanned_bytes}",
         f"included_bytes={plan.included_bytes}",
         f"excluded_count={len(plan.exclusions)}",
@@ -584,7 +592,7 @@ def _exclusion_data(item: Exclusion) -> dict[str, object]:
     }
 
 
-def summary_data(plan: SyncPlan) -> dict[str, object]:
+def summary_data(plan: SyncPlan, machine: str, repo_folder: Path) -> dict[str, object]:
     timestamp = datetime.now(timezone.utc).isoformat()
     totals: dict[str, object] = {
         "total_scanned_bytes": plan.total_scanned_bytes,
@@ -605,6 +613,8 @@ def summary_data(plan: SyncPlan) -> dict[str, object]:
         "schema_version": SUMMARY_JSON_SCHEMA_VERSION,
         "generated_at_utc": timestamp,
         "repo": str(plan.repo_path),
+        "machine": machine,
+        "repo_folder": str(repo_folder),
         "ignore_rules": {
             "source": plan.ignore_source,
             "ignore_file_name": plan.ignore_file_name,
@@ -673,28 +683,20 @@ def oversized_report_text(plan: SyncPlan) -> str:
     return "\n".join(lines)
 
 
-def write_summary(
-    plan: SyncPlan,
-    summary_dir_name: str = ".private-sync",
-    summary_filename: str = "summary.txt",
-) -> Path:
-    summary_dir = plan.repo_path / summary_dir_name
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    output_path = summary_dir / summary_filename
-    output_path.write_text(summary_text(plan), encoding="utf-8")
+def write_summary(plan: SyncPlan, machine: str, repo_folder: Path) -> Path:
+    """Write summary.txt into the Repo Folder's metadata directory on the Target."""
+    output_path = repo_folder / METADATA_DIR_NAME / "summary.txt"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(summary_text(plan, machine, repo_folder), encoding="utf-8")
     return output_path
 
 
-def write_summary_json(
-    plan: SyncPlan,
-    summary_dir_name: str = ".private-sync",
-    summary_filename: str = "summary.json",
-) -> Path:
-    summary_dir = plan.repo_path / summary_dir_name
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    output_path = summary_dir / summary_filename
+def write_summary_json(plan: SyncPlan, machine: str, repo_folder: Path) -> Path:
+    """Write summary.json into the Repo Folder's metadata directory on the Target."""
+    output_path = repo_folder / METADATA_DIR_NAME / "summary.json"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
-        json.dumps(summary_data(plan), indent=2) + "\n",
+        json.dumps(summary_data(plan, machine, repo_folder), indent=2) + "\n",
         encoding="utf-8",
     )
     return output_path

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import shlex
 from pathlib import Path
 
 from private_sync.defaults import (
@@ -10,6 +11,7 @@ from private_sync.defaults import (
 )
 from private_sync.planner import (
     DEFAULT_MAX_TOTAL_MB,
+    METADATA_DIR_NAME,
     build_sync_plan,
     discover_repos,
     oversized_report_text,
@@ -100,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--summary-json",
         action="store_true",
-        help="Also write .private-sync/summary.json for tooling.",
+        help="Also write summary.json to the Repo Folder's .private-sync/ for tooling.",
     )
     parser.add_argument(
         "-v",
@@ -179,7 +181,6 @@ def main(argv: list[str] | None = None) -> int:
 
     source = args.source.resolve()
     target = args.target.resolve()
-    target.mkdir(parents=True, exist_ok=True)
 
     if not source.exists() or not source.is_dir():
         parser.error(f"Source path does not exist or is not a directory: {source}")
@@ -216,14 +217,27 @@ def main(argv: list[str] | None = None) -> int:
                 "disabled; aborting run"
             )
             return 1
-        write_summary(plan)
-        if args.summary_json:
-            write_summary_json(plan)
+        folder = repo_folders[repo]
         sync_command = build_rsync_command(
             plan,
-            repo_folders[repo],
+            folder,
             human_readable=args.human_readable,
+            print_only=args.print_rsync_command,
         )
+        if args.print_rsync_command:
+            print(
+                f"# excludes written to temporary file {sync_command.excludes_file}; "
+                "nothing written to the Target"
+            )
+            # rsync creates only the last level of the destination.
+            print(f"mkdir -p {shlex.quote(str(folder))}")
+        else:
+            write_summary(plan, machine, folder)
+            if args.summary_json:
+                write_summary_json(plan, machine, folder)
+            else:
+                # rsync protects .private-sync/, so an earlier run's JSON would linger.
+                (folder / METADATA_DIR_NAME / "summary.json").unlink(missing_ok=True)
         rc = run_sync(sync_command, print_only=args.print_rsync_command)
         if rc != 0:
             code = rc
