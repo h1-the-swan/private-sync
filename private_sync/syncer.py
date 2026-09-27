@@ -44,22 +44,16 @@ def exclude_pattern(exclusion: Exclusion, repo_path: Path) -> str:
 
 def build_rsync_command(
     plan: SyncPlan,
-    target_root: Path,
+    target_repo: Path,
     human_readable: bool = False,
     metadata_dir_name: str = ".private-sync",
     excludes_filename: str = "rsync-excludes.txt",
-    source_root: Path | None = None,
 ) -> SyncCommand:
+    """Prepare the rsync run that mirrors a Repo into its Repo Folder."""
     rsync_path = shutil.which("rsync")
     if not rsync_path:
         raise RuntimeError("rsync is not installed or not available on PATH")
 
-    # Preserve directory structure if source_root is provided
-    if source_root:
-        rel_path = plan.repo_path.relative_to(source_root)
-        target_repo = target_root / rel_path
-    else:
-        target_repo = target_root / plan.repo_path.name
     target_repo.mkdir(parents=True, exist_ok=True)
 
     metadata_dir = plan.repo_path / metadata_dir_name

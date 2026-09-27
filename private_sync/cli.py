@@ -16,6 +16,7 @@ from private_sync.planner import (
     write_summary,
     write_summary_json,
 )
+from private_sync.repo_folder import check_machine, default_machine, repo_folder
 from private_sync.syncer import build_rsync_command, run_sync
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--multi-repo",
         action="store_true",
         help="Treat source as a parent directory that contains multiple repositories.",
+    )
+    parser.add_argument(
+        "--machine",
+        default=None,
+        help=(
+            "Machine name for the top folder level on the Target "
+            "(default: the short hostname)."
+        ),
     )
     parser.add_argument(
         "--max-total-mb",
@@ -182,6 +191,12 @@ def main(argv: list[str] | None = None) -> int:
 
     logger.info(f"Resolved {len(repos)} repository/repositories")
 
+    try:
+        machine = check_machine(args.machine or default_machine())
+        repo_folders = {repo: repo_folder(target, repo, machine) for repo in repos}
+    except ValueError as exc:
+        parser.error(str(exc))
+
     if args.no_size_exclusions and args.max_file_mb is not None:
         logger.warning("--max-file-mb is ignored with --no-size-exclusions")
 
@@ -204,12 +219,10 @@ def main(argv: list[str] | None = None) -> int:
         write_summary(plan)
         if args.summary_json:
             write_summary_json(plan)
-        # In multi-repo mode, preserve directory structure by passing source root
         sync_command = build_rsync_command(
             plan,
-            target,
+            repo_folders[repo],
             human_readable=args.human_readable,
-            source_root=source if args.multi_repo else None,
         )
         rc = run_sync(sync_command, print_only=args.print_rsync_command)
         if rc != 0:

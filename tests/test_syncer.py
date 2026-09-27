@@ -23,7 +23,7 @@ def test_build_rsync_command_writes_excludes_file(tmp_path: Path) -> None:
         exclusions=[],
     )
 
-    command = build_rsync_command(plan, target)
+    command = build_rsync_command(plan, target / "repo")
 
     assert command.excludes_file == repo / ".private-sync" / "rsync-excludes.txt"
     assert command.excludes_file.exists()
@@ -205,7 +205,7 @@ def test_rsync_applies_only_the_listed_exclusions(tmp_path: Path) -> None:
             for rel in ["notes.txt", "a[1].txt", "x*y", "back\\slash", "data/big.csv"]
         ],
     )
-    command = build_rsync_command(plan, target)
+    command = build_rsync_command(plan, target / "repo")
     assert run_sync(command) == 0
 
     synced = {
@@ -240,7 +240,7 @@ def test_rsync_honours_planned_directory_and_git_exclusions(tmp_path: Path) -> N
     (repo / "node_modules").symlink_to(outside, target_is_directory=True)
 
     plan = build_sync_plan(repo, max_total_mb=10)
-    command = build_rsync_command(plan, target)
+    command = build_rsync_command(plan, target / "repo")
     assert run_sync(command) == 0
 
     synced = {

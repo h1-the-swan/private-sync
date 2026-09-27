@@ -35,7 +35,41 @@ For each repository, `private-sync`:
    still fits, and then Oversized Committed Content the same way. A limit you set with
    `--max-file-mb` is never exceeded.
 6. Writes metadata under `.private-sync/` in the source repository.
-7. Runs `rsync` with generated excludes.
+7. Runs `rsync` with generated excludes, into the repository's folder on the target
+   (see [Target Layout](#target-layout)).
+
+## Target Layout
+
+Each repository is copied to its own folder on the target, named after the machine and
+the repository's location:
+
+- A repository under your home directory goes to `<target>/<machine>/<path under home>`.
+  For example, `~/code/acme/api` synced from `laptop` lands in
+  `<target>/laptop/code/acme/api/`.
+- A repository anywhere else goes to `<target>/<machine>/_root/<absolute path>`, so
+  `/mnt/data/project` lands in `<target>/laptop/_root/mnt/data/project/`.
+
+Symlinks are resolved first, so the same repository always lands in the same folder,
+whether you sync it on its own or as part of `--multi-repo`. Two repositories with the
+same name in different parents get different folders, and several machines can share one
+target.
+
+`<machine>` is the short hostname (`laptop` for `laptop.example.com`). Use
+`--machine NAME` to choose another; the name can't contain `/` or be `.` or `..`.
+
+Your home directory itself can't be synced as a repository, and neither can the
+filesystem root or a repository under `~/_root` (in any letter case), because their
+folders would overlap other repositories' folders. If your home directory is a git
+repository, a `--multi-repo` run on it finds only that repository and stops with an
+error; run it on a subdirectory instead.
+
+The folder names don't include your user name. If several users on one machine sync to
+the same target, or you sometimes run private-sync as another user (for example with
+`sudo`), give each user its own `--machine` name so their folders don't overlap.
+
+Versions before this layout wrote each repository to `<target>/<repository name>/` (or,
+with `--multi-repo`, to its path under the source directory). Those folders are no longer
+updated. Once the new layout has synced, delete the old folders from the target by hand.
 
 ## Metadata Output
 
@@ -163,6 +197,12 @@ with an error; sync it without `--multi-repo` instead.
 
 ```bash
 private-sync /path/to/repos-root /path/to/target --multi-repo
+```
+
+### Choosing the Machine Name
+
+```bash
+private-sync /path/to/repo /path/to/target --machine work-laptop
 ```
 
 ### Print rsync Command Only
