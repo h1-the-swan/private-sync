@@ -58,10 +58,6 @@ class SyncPlan:
     estimated_compressed_bytes: int | None = None
 
     @property
-    def excluded_paths(self) -> list[str]:
-        return [item.path for item in self.exclusions]
-
-    @property
     def oversized(self) -> bool:
         return self.total_scanned_bytes > self.thresholds.max_total_bytes
 

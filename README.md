@@ -60,6 +60,7 @@ Directory patterns include:
 
 File patterns include:
 
+- `.git` (the gitlink file in a worktree or submodule)
 - `*.pyc`, `*.pyo`, `*.pyd`
 - `*.so`, `*.dylib`
 - `.DS_Store`, `Thumbs.db`

@@ -23,6 +23,7 @@ DEFAULT_IGNORE_DIR_PATTERNS: tuple[str, ...] = (
 
 # These file patterns are ignored by default during scanning.
 DEFAULT_IGNORE_FILE_PATTERNS: tuple[str, ...] = (
+    ".git",
     "*.pyc",
     "*.pyo",
     "*.pyd",
