@@ -1,10 +1,16 @@
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from private_sync.planner import Exclusion, SyncPlan, Thresholds, build_sync_plan
 from private_sync.syncer import build_rsync_command, run_sync
+
+# build_rsync_command looks rsync up on PATH, so every test here needs it.
+pytestmark = pytest.mark.skipif(
+    shutil.which("rsync") is None, reason="rsync not installed"
+)
 
 
 def test_build_rsync_command_writes_excludes_file(tmp_path: Path) -> None:
@@ -209,7 +215,6 @@ def test_top_level_git_is_written_once(tmp_path: Path) -> None:
     assert lines == ["/.git", "/.private-sync"]
 
 
-@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync not installed")
 def test_rsync_applies_only_the_listed_exclusions(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     target = tmp_path / "target"
@@ -258,7 +263,6 @@ def test_rsync_applies_only_the_listed_exclusions(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync not installed")
 def test_rsync_honours_planned_directory_and_git_exclusions(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     target = tmp_path / "target"
@@ -289,3 +293,27 @@ def test_rsync_honours_planned_directory_and_git_exclusions(tmp_path: Path) -> N
         "other/build",
         ".private-sync/rsync-excludes.txt",
     }
+
+
+def test_printed_command_is_shell_safe(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "it's $x"
+    repo.mkdir()
+    command = build_rsync_command(
+        _plan(repo, []), tmp_path / "target" / "a b", print_only=True
+    )
+    try:
+        assert run_sync(command, print_only=True) == 0
+        printed = capsys.readouterr().out.strip()
+        # Let a real shell parse it, so variable expansion is caught too.
+        echoed = subprocess.run(
+            ["sh", "-c", f"printf '%s\\n' {printed}"],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"x": "EXPANDED"},
+        ).stdout
+        assert echoed.splitlines() == command.command
+    finally:
+        command.excludes_file.unlink()

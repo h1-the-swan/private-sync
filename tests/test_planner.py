@@ -545,3 +545,18 @@ def test_discover_repos_returns_symlinked_repo_once(tmp_path: Path) -> None:
     (tmp_path / "b" / "link").symlink_to(repo, target_is_directory=True)
 
     assert discover_repos(tmp_path) == [repo]
+
+
+def test_root_git_does_not_count_when_the_ignore_file_omits_it(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write_bytes(repo / ".git" / "objects" / "pack", 3 * 1024 * 1024)
+    _write_bytes(repo / "sub" / ".git" / "HEAD", 10)
+    _write_bytes(repo / "notes.txt", 100)
+    (repo / ".private-sync-ignore").write_text("cache/\n", encoding="utf-8")
+
+    plan = build_sync_plan(repo, max_total_mb=1, bypass_size_exclusions=True)
+
+    # rsync always excludes the root .git, but a nested one is only ignored by rule.
+    assert not plan.over_budget
+    assert plan.total_scanned_bytes == 100 + 10 + len("cache/\n")
+    assert not any(item.path.startswith(".git") for item in plan.exclusions)

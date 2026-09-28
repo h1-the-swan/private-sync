@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -112,7 +113,7 @@ def build_rsync_command(
 
 
 def run_sync(command: SyncCommand, print_only: bool = False) -> int:
-    rendered = " ".join(subprocess.list2cmdline([part]) for part in command.command)
+    rendered = shlex.join(command.command)
     print(f"{rendered}")
     logger.info(f"rsync command: {rendered}")
 

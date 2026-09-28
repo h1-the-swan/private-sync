@@ -252,7 +252,9 @@ def _collect_scan_data(
                         pattern=matched,
                     )
                 )
-            else:
+            elif rel_dir != ".git":
+                # rsync always excludes the Repo's own .git, so a custom ignore file
+                # that omits it must not let it use up the Size Budget.
                 kept_dirs.append(directory_name)
         dir_names[:] = kept_dirs
 
@@ -279,6 +281,8 @@ def _collect_scan_data(
                     )
                 )
                 continue
+            if rel_file == ".git":
+                continue  # A worktree's gitlink file, which rsync always excludes.
 
             file_path = root_path / file_name
             try:
