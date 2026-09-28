@@ -133,31 +133,6 @@ def discover_repos(source: Path) -> list[Path]:
     return sorted(unique.values())
 
 
-def _iter_file_sizes(repo_path: Path) -> Iterable[tuple[Path, int]]:
-    for file_path in repo_path.rglob("*"):
-        if not file_path.is_file():
-            continue
-        if ".git" in file_path.parts:
-            continue
-        try:
-            size = file_path.stat().st_size
-        except OSError:
-            continue
-        yield file_path, size
-
-
-def _compute_directory_sizes(repo_path: Path) -> dict[Path, int]:
-    sizes: dict[Path, int] = {repo_path: 0}
-    for file_path, size in _iter_file_sizes(repo_path):
-        sizes[repo_path] += size
-        relative_parts = file_path.relative_to(repo_path).parts[:-1]
-        current = repo_path
-        for part in relative_parts:
-            current = current / part
-            sizes[current] = sizes.get(current, 0) + size
-    return sizes
-
-
 @dataclass(frozen=True)
 class IgnoreRules:
     source: str

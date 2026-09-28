@@ -11,7 +11,8 @@ committed to version control and trims large content automatically.
 - Keep synced data under a target size (default 50MB per repo). When something has to
   go, files already on your git remote go first.
 - Track excluded files/directories for transparency and repeatability.
-- Re-run safely into existing destination directories.
+- Re-run whenever you like. Each run makes the repository's folder on the target match
+  the current sync plan exactly.
 
 ## How It Works
 
@@ -24,7 +25,9 @@ For each repository, `private-sync`:
    upstream, or HEAD is detached, every file in the history counts. Everything else is
    Committed Content. A directory without `.git` is all Uncommitted Content. If `git`
    fails, everything is treated as Uncommitted Content and the summary records a
-   warning.
+   warning. private-sync doesn't fetch, so it compares against the upstream as of your
+   last fetch or push. If the remote branch was force-pushed backwards since then,
+   files from the dropped commits may be counted as Committed Content.
 3. Excludes files larger than the per-file limit (Oversized).
 4. If the rest is still over `--max-total-mb`, excludes files one by one until it fits
    (Trimmed): Committed Content first, largest first, and only then Uncommitted
@@ -36,7 +39,8 @@ For each repository, `private-sync`:
    `--max-file-mb` is never exceeded.
 6. Writes the summary and the generated excludes to `.private-sync/` in the
    repository's folder on the target (see [Target Layout](#target-layout)). Nothing is
-   written into the source repository.
+   written into the source repository. The summary is written before `rsync` starts,
+   so if `rsync` fails it describes what the run meant to copy.
 7. Runs `rsync` to make that folder an exact mirror of what the summary says is
    included. Files excluded in this run are removed from the target, even if an earlier
    run copied them.
@@ -58,21 +62,32 @@ same name in different parents get different folders, and several machines can s
 target.
 
 `<machine>` is the short hostname (`laptop` for `laptop.example.com`). Use
-`--machine NAME` to choose another; the name can't contain `/` or be `.` or `..`.
+`--machine NAME` to choose another. The name can't be empty, start or end with
+whitespace, contain `/`, or be `.` or `..`.
+
+private-sync treats each repository's folder as its own. Anything you add to it by hand
+is deleted on the next run, apart from the `.private-sync/` directory.
+
+Sync each repository either on its own or as part of `--multi-repo`, but don't also sync
+a directory that contains it as a single repository. If you sync `~/code` and
+`~/code/api` as separate single-repository runs, the second folder sits inside the
+first. The two runs then keep overwriting each other's copy of `~/code/api`.
+
+Many targets (USB sticks formatted as exFAT, macOS drives, cloud folders) ignore letter
+case. On those, `~/Code/api` and `~/code/api` share a folder, and so do machine names
+`Laptop` and `laptop`. On macOS, type repository paths with the same case as on disk:
+`/users/me/api` doesn't match a home directory of `/Users/me`, so it lands under
+`_root`.
 
 Your home directory itself can't be synced as a repository, and neither can the
 filesystem root or a repository under `~/_root` (in any letter case), because their
 folders would overlap other repositories' folders. If your home directory is a git
-repository, a `--multi-repo` run on it finds only that repository and stops with an
-error; run it on a subdirectory instead.
+repository, a `--multi-repo` run on it is refused too, because the source is itself a
+repository. Run it on a subdirectory instead.
 
 The folder names don't include your user name. If several users on one machine sync to
 the same target, or you sometimes run private-sync as another user (for example with
 `sudo`), give each user its own `--machine` name so their folders don't overlap.
-
-Versions before this layout wrote each repository to `<target>/<repository name>/` (or,
-with `--multi-repo`, to its path under the source directory). Those folders are no longer
-updated. Once the new layout has synced, delete the old folders from the target by hand.
 
 ## Metadata Output
 
@@ -87,16 +102,12 @@ Each run replaces these files, so they always describe the latest run. A run wit
 record the source repository (`repo`), the machine name (`machine`) and the folder on the
 target (`repo_folder`).
 
-Earlier versions wrote `.private-sync/` into the source repository. private-sync now
-leaves such a leftover directory alone: it isn't scanned or synced, and you can delete
-it.
-
 Every exclusion falls into one of three categories, and both summaries list them in
 separate sections:
 
 - **Ignored**: matched an ignore rule. The entry records whether the rule came from the
   defaults or from `.private-sync-ignore`, and which pattern matched (with any `dir:` or
-  `file:` prefix and trailing `/` removed). Ignored paths are
+  `file:` prefix removed). Ignored paths are
   never measured, so their size shows as `-` in `summary.txt` and `null` in
   `summary.json`.
 - **Oversized**: a file larger than the per-file limit. Directories are never excluded by
@@ -159,6 +170,15 @@ Supported line formats:
 - `<pattern>/` shorthand for a directory pattern
 - `<pattern>` applies to both directory and file matching
 
+A pattern is a shell-style wildcard (`*`, `?`, `[...]`) matched against each file or
+directory name, and against its path relative to the repo root. Lines starting with `#`
+are comments.
+
+The repository's own `.git` is never synced or counted towards `--max-total-mb`,
+whatever the file says. The `.git` directories and files of repositories nested inside
+this one are left out only by the `.git` rule in the defaults. Keep a bare `.git` line
+in your file (or both `dir:.git` and `file:.git`) unless you want them synced.
+
 Example:
 
 ```text
@@ -181,6 +201,11 @@ If no source path is provided, `--init-ignore` uses the current working director
 
 ## Installation (Editable)
 
+private-sync needs Python 3.10 or later and `rsync` on your `PATH`. It also runs `git`
+for repositories that contain `.git`. If `git` is missing, those repositories are
+treated as all Uncommitted Content and the summary records a warning. There are no
+Python dependencies.
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
@@ -197,13 +222,13 @@ private-sync /path/to/repo /path/to/target
 
 ### Multiple Repositories
 
-`--multi-repo` treats source as a Repos Root and searches it for repositories
-(directories containing `.git`) at any depth. The search stops at the first `.git` on
-each path, so a repository nested inside another is synced only as part of the outer one.
-It also skips the default ignored directories (`node_modules`, `.venv`, `build` and so
-on), so vendored repositories there are not picked up. A repository whose own name matches
-one of those patterns is still found. If source itself contains `.git`, the run stops
-with an error; sync it without `--multi-repo` instead.
+`--multi-repo` treats source as a directory of repositories and searches it at any
+depth for repositories (directories containing `.git`). The search stops at the first
+`.git` on each path, so a repository nested inside another is synced only as part of the
+outer one. It also skips the default ignored directories (`node_modules`, `.venv`,
+`build` and so on), so vendored repositories there are not picked up. A repository whose
+own name matches one of those patterns is still found. If source itself contains `.git`,
+the run stops with an error; sync it without `--multi-repo` instead.
 
 ```bash
 private-sync /path/to/repos-root /path/to/target --multi-repo
@@ -219,9 +244,10 @@ private-sync /path/to/repo /path/to/target --machine work-laptop
 
 Use this mode to preview what would run without performing sync. Nothing is written to
 the target or the source repository: the excludes go to a temporary file, whose path is
-printed alongside the command, and no summary is written. The output includes a
-`mkdir -p` for the repository's folder, since `rsync` won't create missing parent
-folders. If you run the printed commands yourself, the summary on the target still
+printed alongside the command, and no summary is written. The temporary file is left in
+place for the printed command to use, so delete it when you're done. The output
+includes a `mkdir -p` for the repository's folder, since `rsync` won't create missing
+parent folders. If you run the printed commands yourself, the summary on the target still
 describes the previous run.
 
 ```bash
@@ -256,8 +282,7 @@ Schema location:
 Use verbosity flags to control logging detail:
 
 - `-v`: info-level logs
-- `-vv`: debug-level logs
-- `-vvv`: debug-level logs (same level, more call sites visible)
+- `-vv` (or more): debug-level logs
 
 Example:
 
@@ -272,8 +297,9 @@ private-sync /path/to/repo /path/to/target -vv --summary-json
   per-file limit is 10% of `--max-total-mb` (at least 5MB), and Oversized files are added
   back afterwards while they fit.
 - `--no-size-exclusions` (optional): All-or-Nothing Mode. Nothing is Oversized or
-  Trimmed. Everything surviving pattern-based ignores (`.git`, `node_modules`,
-  `.private-sync-ignore`, etc.) is synced as-is if it fits under `--max-total-mb`. If a
+  Trimmed, and `--max-file-mb` is ignored with a warning. Everything the ignore rules
+  (the defaults or `.private-sync-ignore`) don't exclude is synced as-is if it fits
+  under `--max-total-mb`. If a
   repository does not fit, private-sync prints a report of its largest files and
   directories, plus a rough estimated compressed size (see below), and skips it:
   nothing of it is synced, and its folder on the target is left as it was. The run
@@ -307,9 +333,46 @@ The generated command uses broadly compatible options:
 `--protect-args` is intentionally not used to maintain compatibility with default macOS
 `rsync` versions that do not support it.
 
+## Upgrading From Earlier Versions
+
+This version changes where and how repositories are synced:
+
+- Repositories used to go to `<target>/<repository name>/` (or, with `--multi-repo`, to
+  their path under the source directory). Those folders are no longer updated. Once the
+  new layout has synced, delete the old folders from the target by hand.
+- Earlier versions wrote `.private-sync/` into the source repository. private-sync now
+  leaves such a leftover directory alone: it isn't scanned or synced, and you can delete
+  it.
+- The target is now a strict mirror. A file that an earlier run copied and a later run
+  excludes is removed from the target. Earlier versions left it there.
+- `--max-dir-mb` has been removed, and passing it is an error. Directories are no longer
+  excluded by size.
+- `--multi-repo` no longer syncs a source that is itself a repository; that's now an
+  error. The search also stops at the first `.git` on each path and skips the default
+  ignored directories. Repositories nested inside another one used to be synced
+  separately and now travel only as part of the outer repository. Repositories inside
+  `node_modules`, `.venv` and the like are no longer found.
+- `summary.json` is schema version `2.0`:
+  - The `default_ignored_exclusions` and `other_exclusions` arrays are replaced by
+    `ignored`, `oversized` and `trimmed`. The flat `exclusions` array remains.
+  - In each entry, `kind` is replaced by `category` and `path_type`, and `content`,
+    `rule_source` and `pattern` are new. `human_size` is `null` for Ignored entries.
+  - In `totals`, `default_ignored_count` and `other_excluded_count` are replaced by
+    `ignored_count`, `oversized_count` and `trimmed_count`.
+  - The directory-limit fields are gone. `machine`, `repo_folder` and `git_warning` are
+    new.
+- `summary.txt` changed the same way. The `[default_ignored]` and `[other_exclusions]`
+  sections are replaced by `[ignored]`, `[oversized]` and `[trimmed]`, with the matching
+  count lines. Each entry line now starts with the path type and `uncommitted` or
+  `committed`. The directory-limit lines are gone, and `machine`, `repo_folder` and
+  `git_warning` lines are new.
+- In All-or-Nothing Mode, a repository over `--max-total-mb` is skipped and the run
+  continues with the others. It used to stop the whole run.
+
 ## Development
 
 ```bash
+python -m pip install -e '.[dev]'
 python -m black .
 python -m ruff check .
 python -m pytest
