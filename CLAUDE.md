@@ -55,6 +55,13 @@ Checks, from the repo root: `python -m pytest`, `python -m ruff check .`,
   `--filter=P /.private-sync/` protecting the metadata directory. rsync never removes
   stale files in a protected directory, so the CLI deletes an old `summary.json` itself
   when `--summary-json` is off.
+- openrsync ignores every filter rule when deleting with `--delete-excluded` (see the
+  `del_excl` checks in its `flist.c` and `uploader.c`), so it deletes `.private-sync/`
+  anyway. `run_sync` therefore keeps the directory's files in memory and restores any
+  that are missing after rsync exits. If private-sync is killed in between, they stay
+  missing until the next run.
+- `scripts/check_rsync_compat.py` checks all of this against the local rsync. Run it on
+  a Mac after changing the rsync command or the excludes.
 - rsync creates only the last level of the destination, so the CLI's print-only output
   includes a `mkdir -p` for the Repo Folder.
 

@@ -54,7 +54,8 @@ def build_rsync_command(
 
     The Repo Folder is a strict mirror: `--delete-excluded` removes anything that has
     become an Exclusion since the last run, and the protect rule keeps the Repo
-    Folder's own `.private-sync/` from being deleted. The excludes file is written into
+    Folder's own `.private-sync/` from being deleted. openrsync ignores that rule, so
+    `run_sync` also restores the directory. The excludes file is written into
     that directory, or, with `print_only`, into a temporary file so nothing on the
     Target changes.
     """
@@ -112,6 +113,17 @@ def build_rsync_command(
     return SyncCommand(command=command, excludes_file=excludes_file)
 
 
+def _restore_metadata(metadata_dir: Path, saved: dict[Path, bytes]) -> None:
+    # A missing Repo Folder means the Target itself went away, such as an unplugged
+    # disk, so don't recreate the path.
+    if not metadata_dir.parent.is_dir():
+        return
+    for path, content in saved.items():
+        if not path.exists():
+            metadata_dir.mkdir(exist_ok=True)
+            path.write_bytes(content)
+
+
 def run_sync(command: SyncCommand, print_only: bool = False) -> int:
     rendered = shlex.join(command.command)
     print(f"{rendered}")
@@ -121,6 +133,15 @@ def run_sync(command: SyncCommand, print_only: bool = False) -> int:
         logger.info("Print-only mode enabled; skipping rsync execution")
         return 0
 
-    proc = subprocess.run(command.command, check=False)
+    # openrsync, the rsync on newer macOS, ignores filter rules when deleting with
+    # --delete-excluded, so it deletes .private-sync/ despite the protect rule.
+    metadata_dir = command.excludes_file.parent
+    saved = {
+        path: path.read_bytes() for path in metadata_dir.iterdir() if path.is_file()
+    }
+    try:
+        proc = subprocess.run(command.command, check=False)
+    finally:
+        _restore_metadata(metadata_dir, saved)
     logger.info(f"rsync exited with code {proc.returncode}")
     return proc.returncode

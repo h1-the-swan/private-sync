@@ -325,7 +325,10 @@ The generated command uses broadly compatible options:
   mirror. Anything not in the source, or excluded in this run, is deleted from it.
 - `--stats`
 - `--filter='P /.private-sync/'`: keeps the folder's own `.private-sync/` from being
-  deleted.
+  deleted. openrsync, the `rsync` on newer macOS versions, ignores this rule, so
+  private-sync puts the directory's files back after `rsync` finishes. If you run a
+  command from `--print-rsync-command` yourself with openrsync, `.private-sync/` is
+  deleted from the target until the next normal run.
 - `--exclude-from=<repository folder>/.private-sync/rsync-excludes.txt`. It always
   excludes `/.git` and `/.private-sync`, then each exclusion as a path anchored at the
   repository root.

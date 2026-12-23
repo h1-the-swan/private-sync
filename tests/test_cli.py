@@ -405,3 +405,43 @@ def test_print_rsync_command_leaves_the_target_untouched(
     assert {path: path.stat().st_mtime_ns for path in folder.rglob("*")} == before
     out = capsys.readouterr().out
     Path(out.split("temporary file ")[1].split(";")[0]).unlink()
+
+
+@needs_rsync
+@pytest.mark.parametrize("rsync_exit", [0, 23])
+def test_metadata_survives_an_rsync_that_ignores_the_protect_rule(
+    mirror_setup,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rsync_exit: int,
+) -> None:
+    # openrsync skips filter rules when deleting with --delete-excluded, so dropping
+    # the option from a real rsync run has the same effect.
+    repo, target, folder = mirror_setup
+    fake = tmp_path / "bin" / "rsync"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/bin/sh\n"
+        "for arg do\n"
+        "  shift\n"
+        '  case "$arg" in --filter=*) ;; *) set -- "$@" "$arg" ;; esac\n'
+        "done\n"
+        f'"{shutil.which("rsync")}" "$@"\n'
+        f"exit {rsync_exit}\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake.parent), prepend=":")
+
+    assert _mirror(repo, target, "--summary-json") == rsync_exit
+    metadata = {
+        ".private-sync/summary.txt",
+        ".private-sync/summary.json",
+        ".private-sync/rsync-excludes.txt",
+    }
+    assert _files(folder) == {"big.txt", "small.txt"} | metadata
+
+    assert _mirror(repo, target, "--max-total-mb", "0.0005") == rsync_exit
+    assert _files(folder) == {"small.txt"} | metadata - {".private-sync/summary.json"}
+    summary = (folder / ".private-sync" / "summary.txt").read_text(encoding="utf-8")
+    assert "trimmed_count=1" in summary

@@ -14,6 +14,7 @@ earlier runs, which was never intended.
 ## Consequences
 
 - The Summary is accurate for the Target, and so it is written there, in
-  `<Repo Folder>/.private-sync/`, which rsync is told not to delete.
+  `<Repo Folder>/.private-sync/`, which rsync is told not to delete. openrsync
+  deletes it anyway, so private-sync restores it after each run.
 - A file that becomes an Exclusion is lost from the Target on the next run. Keeping older
   copies would need a separate snapshot or versioning feature.
