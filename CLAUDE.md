@@ -42,13 +42,20 @@ binary in `tmp_path` and skip if it's missing.
 10. **Keep runtime dependencies minimal.** Prefer the standard library, and ask before adding
     a dependency. Dev dependencies stay pytest, black and ruff.
 11. **JSON output validates** against its schema in `schemas/`. There is no `jsonschema`
-    dependency, so `tests/test_summary_schema.py` carries a small validator that fails on any
-    keyword it doesn't know. Adding a new schema keyword means extending that validator.
+    dependency, so tests use the small validator in `tests/json_schema.py`, which fails on
+    any keyword it doesn't know. Adding a new schema keyword means extending that validator.
     Output never includes file contents, or credentials from remote URLs.
+
+### Command line (`cli.py`)
+
+- `replacement_message` in `old_usage.py` runs before argparse. It recognises the version 0.1
+  form and removed options, also after a subcommand, and says what replaces them. Don't
+  reuse a removed option's name.
+- Commands are added in `main`, and the help lists a command only once it exists.
 
 ### Discovery and Repo Folders
 
-- `discover_repos` in `planner.py` checks a child for `.git` before applying
+- `discover_repos` in `discovery.py` checks a child for `.git` before applying
   `DEFAULT_IGNORE_DIR_PATTERNS`, so a repository named `build` or `env` is still found. It
   stops at the first `.git` on each path and never descends into symlinked directories.
   A symlink to a repository counts, deduplicated on its resolved path.
@@ -62,12 +69,13 @@ binary in `tmp_path` and skip if it's missing.
 
 ### Running git (`git_status.py`)
 
-- A directory counts as a git repository only when `<directory>/.git` exists. A plain
-  directory inside some parent repository (a dotfiles repo at `$HOME`, say) is treated as a
-  plain directory, with no warning. A `.git` that git rejects gives a warning.
-- git runs with `--no-optional-locks` so `git status` doesn't write the index, and with
-  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR` removed so running
-  from a git hook queries the right repo.
+- A directory counts as a git repository only when `<directory>/.git` exists (`is_repo` in
+  `discovery.py`). A plain directory inside some parent repository (a dotfiles repo at
+  `$HOME`, say) is treated as a plain directory, with no warning. A `.git` that git rejects
+  makes `run_git` raise `GitError`, which must be reported as a problem.
+- Run git through `run_git`. It passes `--no-optional-locks` so `git status` doesn't write
+  the index, and removes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR`
+  from the environment so running from a git hook queries the right repo.
 - private-sync never fetches, so what it knows about a remote comes from the local
   remote-tracking refs. After a force-push that moved the remote backwards, commits can be
   wrongly counted as being on the remote.

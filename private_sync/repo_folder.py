@@ -25,36 +25,37 @@ def check_machine(name: str) -> str:
     return name
 
 
-def repo_folder(target: Path, repo_path: Path, machine: str) -> Path:
-    """Where a Repo is mirrored on the Target.
+def repo_folder(target: Path, project_path: Path, machine: str) -> Path:
+    """The folder on the Target that holds a Project's Archives.
 
-    A Repo under the home directory goes to `<Target>/<machine>/<path under home>`,
-    and any other Repo to `<Target>/<machine>/_root/<absolute path>`. Both paths are
-    resolved first, so a Repo reached through a symlink lands in the same place.
+    A Project under the home directory goes to `<Target>/<machine>/<path under home>`,
+    and any other Project to `<Target>/<machine>/_root/<absolute path>`. Both paths are
+    resolved first, so a Project reached through a symlink lands in the same place.
     """
     check_machine(machine)
-    repo = repo_path.resolve()
+    project = project_path.resolve()
     home = Path.home().resolve()
     if home == Path(home.anchor):
         raise ValueError(
             "the home directory is the filesystem root; set HOME to a real home "
             "directory"
         )
-    if repo == home:
+    if project == home:
         raise ValueError(
-            f"cannot sync the home directory itself as a Repo: {repo}. Its Repo Folder "
-            "would be the whole Machine folder on the Target."
+            f"cannot back up the home directory itself as a Project: {project}. Its "
+            "Repo Folder would be the whole Machine folder on the Target."
         )
-    if repo.is_relative_to(home):
-        relative = repo.relative_to(home)
+    if project.is_relative_to(home):
+        relative = project.relative_to(home)
         # Many Targets (USB sticks, macOS, cloud folders) ignore case.
         if relative.parts[0].casefold() == OUTSIDE_HOME_MARKER:
             raise ValueError(
-                f"cannot sync a Repo under ~/{OUTSIDE_HOME_MARKER}: {repo}. Its Repo "
-                f"Folder would clash with those of Repos outside the home directory."
+                f"cannot back up a Project under ~/{OUTSIDE_HOME_MARKER}: {project}. "
+                "Its Repo Folder would clash with those of Projects outside the home "
+                "directory."
             )
     else:
-        relative = Path(OUTSIDE_HOME_MARKER, *repo.parts[1:])
+        relative = Path(OUTSIDE_HOME_MARKER, *project.parts[1:])
     if relative == Path(OUTSIDE_HOME_MARKER):
-        raise ValueError("cannot sync the filesystem root as a Repo")
+        raise ValueError("cannot back up the filesystem root as a Project")
     return target / machine / relative

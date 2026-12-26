@@ -1,5 +1,9 @@
 # private-sync
 
+> **This version is being rebuilt.** It will save a whole Project as dated, encrypted
+> Archives, but it isn't finished. Apart from [Installation](#installation-editable),
+> [Usage](#usage) and [Development](#development), this page still describes version 0.1.0.
+
 `private-sync` is a command-line tool for syncing repository data to external drives or
 cloud-backed folders while keeping sync payloads small. It includes files that are not
 committed to version control and trims large content automatically.
@@ -201,10 +205,8 @@ If no source path is provided, `--init-ignore` uses the current working director
 
 ## Installation (Editable)
 
-private-sync needs Python 3.10 or later and `rsync` on your `PATH`. It also runs `git`
-for repositories that contain `.git`. If `git` is missing, those repositories are
-treated as all Uncommitted Content and the summary records a warning. There are no
-Python dependencies.
+private-sync needs Python 3.11 or later, and `git` for Projects that are git
+repositories. There are no Python dependencies.
 
 ```bash
 python -m venv .venv
@@ -214,81 +216,9 @@ pip install -e .
 
 ## Usage
 
-### Single Repository
-
-```bash
-private-sync /path/to/repo /path/to/target
-```
-
-### Multiple Repositories
-
-`--multi-repo` treats source as a directory of repositories and searches it at any
-depth for repositories (directories containing `.git`). The search stops at the first
-`.git` on each path, so a repository nested inside another is synced only as part of the
-outer one. It also skips the default ignored directories (`node_modules`, `.venv`,
-`build` and so on), so vendored repositories there are not picked up. A repository whose
-own name matches one of those patterns is still found. If source itself contains `.git`,
-the run stops with an error; sync it without `--multi-repo` instead.
-
-```bash
-private-sync /path/to/repos-root /path/to/target --multi-repo
-```
-
-### Choosing the Machine Name
-
-```bash
-private-sync /path/to/repo /path/to/target --machine work-laptop
-```
-
-### Print rsync Command Only
-
-Use this mode to preview what would run without performing sync. Nothing is written to
-the target or the source repository: the excludes go to a temporary file, whose path is
-printed alongside the command, and no summary is written. The temporary file is left in
-place for the printed command to use, so delete it when you're done. The output
-includes a `mkdir -p` for the repository's folder, since `rsync` won't create missing
-parent folders. If you run the printed commands yourself, the summary on the target still
-describes the previous run.
-
-```bash
-private-sync /path/to/repo /path/to/target --print-rsync-command
-```
-
-### Human-Readable Output
-
-Summary output (`summary.txt` and `summary.json`) always includes human-readable size
-fields (e.g. `human_total_scanned`) alongside the raw byte counts. `--human-readable`
-additionally passes `--human-readable` to `rsync` itself, for human-readable stats
-output.
-
-```bash
-private-sync /path/to/repo /path/to/target --human-readable
-```
-
-### JSON Summary Export
-
-Write an additional machine-readable summary file:
-
-```bash
-private-sync /path/to/repo /path/to/target --summary-json
-```
-
-Schema location:
-
-- `schemas/private-sync-summary.schema.json`
-
-### Verbose Logging
-
-Use verbosity flags to control logging detail:
-
-- `-v`: info-level logs
-- `-vv` (or more): debug-level logs
-
-Example:
-
-```bash
-private-sync /path/to/repo /path/to/target -vv --summary-json
-```
+private-sync now has subcommands. `private-sync --help` lists the ones available so far.
+The version 0.1.0 form, `private-sync <source> <target>`, and the options that were removed
+print what replaces them and exit with code 2.
 
 ## Threshold Options
 
