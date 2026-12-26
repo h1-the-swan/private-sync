@@ -1,0 +1,25 @@
+"""Write file names that may hold any byte as text."""
+
+from __future__ import annotations
+
+import os
+
+_ESCAPES = {ord('"'): '\\"', ord("\\"): "\\\\", ord("\n"): "\\n", ord("\t"): "\\t"}
+
+
+def quote_path(path: str) -> str:
+    """Quote a path the way git does, as printable ASCII on one line."""
+    return '"' + "".join(map(_escape_byte, os.fsencode(path))) + '"'
+
+
+def display_path(path: str) -> str:
+    """The path itself if it is plain printable text, and otherwise quoted."""
+    if path.isprintable() and path == path.strip() and '"' not in path:
+        return path
+    return quote_path(path)
+
+
+def _escape_byte(byte: int) -> str:
+    if byte in _ESCAPES:
+        return _ESCAPES[byte]
+    return chr(byte) if 32 <= byte < 127 else f"\\{byte:03o}"

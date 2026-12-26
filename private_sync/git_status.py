@@ -1,56 +1,165 @@
+"""Ask git about a Checkout without changing it."""
+
 from __future__ import annotations
 
+import hashlib
 import os
+import stat
 import subprocess
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
+
+from private_sync.paths import quote_path
 
 # Set when running inside a git hook or `git rebase -x`, and would override `-C`.
 _GIT_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+_SETTINGS = (
+    # Either kind of file system monitor can write into `.git`.
+    "core.fsmonitor=false",
+    # Trust neither cached directory listings nor a shortened comparison of file times.
+    "core.untrackedCache=false",
+    "core.trustctime=true",
+    "core.checkStat=default",
+)
 
 
 class GitError(Exception):
     """git couldn't be run, or failed."""
 
 
-def run_git(repo_path: Path, *args: str) -> str:
+def run_git(repo_path: Path, *args: str, stdin: bytes = b"") -> str:
     """Run git in a repository without changing it, and return what it printed."""
     # --no-optional-locks keeps `git status` from refreshing the index.
-    command = ["git", "--no-optional-locks", "-C", str(repo_path), *args]
+    command = ["git", "--no-optional-locks"]
+    for setting in _SETTINGS:
+        command += ["-c", setting]
+    command += ["-C", str(repo_path), *args]
     env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
+    # Without this, git may fetch objects that a partial clone doesn't have.
+    env["GIT_ALLOW_PROTOCOL"] = "none"
     try:
-        proc = subprocess.run(command, capture_output=True, check=False, env=env)
+        proc = subprocess.run(
+            command, input=stdin, capture_output=True, check=False, env=env
+        )
     except OSError as exc:
         raise GitError(f"could not run git: {exc}") from exc
     if proc.returncode != 0:
         stderr = proc.stderr.decode(errors="replace").strip()
         raise GitError(f"`git {' '.join(args)}` failed: {stderr}")
-    return proc.stdout.decode(errors="surrogateescape")
+    return os.fsdecode(proc.stdout)
+
+
+def check_checkout(root: Path) -> None:
+    """Raise GitError unless git accepts `root` as the top of a Checkout.
+
+    git ignores a damaged `.git` directory and looks for a repository further up, so a
+    later command could otherwise describe a parent repository.
+    """
+    answer = run_git(root, "rev-parse", "--is-inside-work-tree", "--show-prefix")
+    if answer != "true\n\n":
+        raise GitError("git doesn't accept its `.git` as the repository of this path")
 
 
 def git_status(repo_path: Path) -> dict[str, str]:
     """Map each path `git status` reports to its two-letter status code.
 
     Paths are relative to the repository, with "/" separators. One ending in "/" stands
-    for a whole directory that git reports as one entry: an ignored directory or a
-    nested repository. A submodule is also one entry, but has no trailing "/".
+    for a whole directory that git reports as one entry: a gitignored directory or a
+    nested repository. Changes in submodules aren't reported. A rename is reported as a
+    deletion and an addition, because git may need missing objects to detect one. A file
+    removed only from the index has the status of an untracked or gitignored file.
     """
     output = run_git(
         repo_path,
         "status",
         "--porcelain=v1",
         "-z",
+        "--no-renames",
         "--untracked-files=all",
         "--ignored=matching",
+        # A damaged submodule makes `git status` fail for the outer repository.
+        "--ignore-submodules=all",
     )
-    fields = iter(output.split("\0"))
-    statuses: dict[str, str] = {}
-    for entry in fields:
-        if not entry:
+    return {entry[3:]: entry[:2] for entry in output.split("\0") if entry}
+
+
+@dataclass(frozen=True, slots=True)
+class IndexEntry:
+    """A path in git's index. `hides_edits` means `git status` doesn't check it."""
+
+    path: str
+    mode: str
+    object_id: str
+    hides_edits: bool
+
+    @property
+    def is_submodule(self) -> bool:
+        return self.mode == "160000"
+
+
+def index_entries(repo_path: Path) -> list[IndexEntry]:
+    entries: list[IndexEntry] = []
+    for record in run_git(repo_path, "ls-files", "-v", "--stage", "-z").split("\0"):
+        if not record:
             continue
-        status, path = entry[:2], entry[3:]
-        if "R" in status or "C" in status:
-            # A rename or copy is followed by its source path, which is gone from the
-            # working tree (rename) or unchanged (copy).
-            next(fields)
-        statuses[path] = status
-    return statuses
+        details, _, path = record.partition("\t")
+        tag, mode, object_id, _stage = details.split(" ")
+        # Lower case means `assume-unchanged`, and S means `skip-worktree`.
+        hides_edits = tag.islower() or tag == "S"
+        entries.append(IndexEntry(path, mode, object_id, hides_edits))
+    return entries
+
+
+def hidden_edits(repo_path: Path, entries: Iterable[IndexEntry]) -> set[str]:
+    """Paths whose edits an index flag hides from `git status`.
+
+    A file that can't be read counts as edited, because nothing shows that it isn't.
+    """
+    edited: set[str] = set()
+    to_hash: list[IndexEntry] = []
+    mode_changed: set[str] = set()
+    for entry in entries:
+        if not entry.hides_edits or entry.is_submodule:
+            continue
+        path = os.path.join(repo_path, entry.path)
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            continue  # Not on disk, as in a sparse checkout.
+        if stat.S_ISLNK(mode) and entry.mode == "120000":
+            if _blob_id(os.fsencode(os.readlink(path)), entry) != entry.object_id:
+                edited.add(entry.path)
+        elif not stat.S_ISREG(mode):
+            if stat.S_ISLNK(mode):
+                edited.add(entry.path)
+        elif entry.mode == "120000" or not os.access(path, os.R_OK):
+            edited.add(entry.path)
+        else:
+            to_hash.append(entry)
+            if bool(mode & stat.S_IXUSR) != (entry.mode == "100755"):
+                mode_changed.add(entry.path)
+
+    if to_hash:
+        # git applies line ending conversion and filters before hashing.
+        names = "".join(f"{quote_path(entry.path)}\n" for entry in to_hash)
+        output = run_git(
+            repo_path, "hash-object", "--stdin-paths", stdin=names.encode()
+        )
+        for entry, object_id in zip(to_hash, output.split(), strict=True):
+            if object_id != entry.object_id:
+                edited.add(entry.path)
+    if mode_changed:
+        file_mode = run_git(
+            repo_path, "config", "--type=bool", "--default=true", "core.fileMode"
+        )
+        if file_mode.strip() == "true":
+            edited |= mode_changed
+    return edited
+
+
+def _blob_id(content: bytes, like: IndexEntry) -> str:
+    """The object id of a blob, in the hash algorithm of another entry's id."""
+    algorithm = hashlib.sha1 if len(like.object_id) == 40 else hashlib.sha256
+    return algorithm(b"blob %d\0" % len(content) + content).hexdigest()
