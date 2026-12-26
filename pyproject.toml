@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "private-sync"
 version = "0.1.0"
-description = "Sync repositories while excluding large files/directories and recording decisions."
+description = "Back up whole Projects, including what isn't on a remote, as encrypted Archives."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "h1-the-swan" }]
 dependencies = []
 
@@ -19,11 +19,11 @@ private-sync = "private_sync.cli:main"
 
 [tool.black]
 line-length = 88
-target-version = ["py310"]
+target-version = ["py311"]
 
 [tool.ruff]
 line-length = 88
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
