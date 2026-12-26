@@ -263,15 +263,20 @@ def test_what_is_not_saved_of_git_is_listed(
     repo = make_repo(home / "repo", {"a.txt": "a"})
     write(repo / "a.txt", "stashed")
     git(repo, "stash")
+    words = ("stashes", "staged content", "merge, rebase", "hooks, `info/exclude`")
 
-    run = backups.run(repo)
+    everything = backups.run(repo).unpack(tmp_path / "everything")
+    early = backups.run(repo, "--through", "unsaved").unpack(tmp_path / "early")
 
-    assert "Not saved yet: stashes, staged content" in run.out
-    unpacked = run.unpack(tmp_path / "unpacked")
-    names = [ref["name"] for ref in unpacked.manifest["git"]["refs"]]
+    assert "such as those that only a reflog has" in everything.not_included
+    for word in words:
+        assert word not in everything.not_included
+        assert word in early.not_included
+    names = [ref["name"] for ref in everything.manifest["git"]["refs"]]
     assert names == ["refs/heads/main"]
-    for words in ("stashes", "staged content", "merge or rebase", "hooks", "reflog"):
-        assert words in unpacked.not_included
+    assert len(everything.manifest["git"]["stashes"]) == 1
+    assert early.manifest["git"]["stashes"] == early.manifest["git"]["files"] == []
+    assert not (early.root / "git").exists()
 
 
 # Repositories that can't be saved in full yet.

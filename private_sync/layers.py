@@ -20,7 +20,9 @@ class Layer:
 
 
 UNSAVED = Layer("unsaved", "modified files, and untracked files not gitignored")
-HISTORY = Layer("history", "commits, refs, stashes and staged content")
+HISTORY = Layer(
+    "history", "commits, refs, stashes, staged content and related git data"
+)
 SMALL_PRIVATE = Layer("small-private", "other small files, such as gitignored ones")
 EVERYTHING_ELSE = Layer("everything-else", "any other file in the main checkout")
 EXTRAS = Layer("extras", "any other file in a linked worktree, or moved by a Rule")

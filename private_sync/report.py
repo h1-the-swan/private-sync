@@ -446,11 +446,6 @@ def render_backup(backup: Backup) -> str:
     ignored = [path for scan in plan.checkouts for path in scan.ignored]
     if ignored:
         lines.append(_ignored_by_rule(ignored))
-    if project.is_repository:
-        lines.append(
-            "Not saved yet: stashes, staged content and other git state, as listed in "
-            "NOT-INCLUDED.md in the Archive"
-        )
     lines += _databases_left_out(backup.databases)
     # Problems come last, where they are seen first.
     document = f"{NOT_INCLUDED} in the Archive"

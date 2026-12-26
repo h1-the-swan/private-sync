@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
 from private_sync.archive import VANISHED, ArchiveName, ArchiveWriter, writing_archive
 from private_sync.archive_documents import not_included_document, restore_document
 from private_sync.backup_record import (
-    GIT_DIRECTORY,
     MANIFEST,
     NOT_INCLUDED,
     RESTORE,
@@ -23,8 +23,14 @@ from private_sync.config import Target, load_target
 from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
 from private_sync.exclusive_run import AlreadyRunning, exclusive_run
-from private_sync.git_history import GitRecord, create_bundle, read_git_record
+from private_sync.git_history import (
+    GitRecord,
+    create_borrowing_repository,
+    create_bundle,
+    read_git_record,
+)
 from private_sync.git_status import GitError, filtered_files
+from private_sync.history import directory_size
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.manifest import manifest_document
 from private_sync.paths import display_path
@@ -32,6 +38,8 @@ from private_sync.plan import Plan, plan_project
 from private_sync.project import resolve_project
 from private_sync.repo_folder import repo_folder
 from private_sync.report import format_size
+from private_sync.saved_state import BUNDLE, GIT_DIRECTORY
+from private_sync.state_saver import save_git_state
 
 FILTERED_FILES = "filtered-files"
 MISSING_CHECKOUT = "missing-checkout"
@@ -87,8 +95,8 @@ def create_backup(
         with exclusive_run(root, outside_of=sources) as run:
             plan = plan_project(project, include_worktrees=include_worktrees)
             _check_size(plan, cut_off, max_size)
-            git, bundle = _save_history(plan, cut_off, run.directory)
-            _check_size(plan, cut_off, max_size, bundle)
+            git, git_files = _save_history(plan, cut_off, run.directory)
+            _check_size(plan, cut_off, max_size, git_files)
             databases = databases_left_out(plan, cut_off)
             _check_directory(target)  # All this can take long enough to unmount it.
             with writing_archive(
@@ -108,7 +116,7 @@ def create_backup(
                     databases,
                     git,
                 )
-                _write_content(backup, writer, bundle)
+                _write_content(backup, writer, git_files)
         backup.size = writer.size
     except AlreadyRunning as exc:
         raise BackupError(str(exc)) from exc
@@ -126,9 +134,9 @@ def _check_directory(target: Target) -> None:
 
 
 def _check_size(
-    plan: Plan, cut_off: Layer, max_size: int | None, bundle: Path | None = None
+    plan: Plan, cut_off: Layer, max_size: int | None, git_files: Path | None = None
 ) -> None:
-    """Stop if the content is too large. Before there is a bundle, only files count.
+    """Stop if the content is too large, with that of `git_files` once it is known.
 
     The estimated size of the history isn't used, because loose objects can take many
     times the space that they need in a bundle.
@@ -137,8 +145,8 @@ def _check_size(
         return
     size = files_size(plan, cut_off)
     includes = ""
-    if bundle is not None:
-        history = bundle.stat().st_size
+    if git_files is not None:
+        history = directory_size(git_files)
         size += history
         includes = f", of which the history takes {format_size(history)}"
     elif plan.project.is_repository and HISTORY in layers_through(cut_off):
@@ -155,6 +163,7 @@ def _check_size(
 def _save_history(
     plan: Plan, cut_off: Layer, temporary: Path
 ) -> tuple[GitRecord | None, Path | None]:
+    """What git knows, and a directory with the files that hold it."""
     if not plan.project.is_repository:
         return None, None
     includes_history = HISTORY in layers_through(cut_off)
@@ -162,19 +171,28 @@ def _save_history(
         record = read_git_record(plan.project)
         if not includes_history:
             return record, None
-        return record, create_bundle(plan.project, record, temporary)
+        repository, git_files = temporary / "history.git", temporary / GIT_DIRECTORY
+        written = temporary / "written.git"
+        create_borrowing_repository(plan.project, record, repository, written)
+        git_files.mkdir()
+        save_git_state(plan, record, repository, written, git_files)
+        create_bundle(repository, record, temporary / BUNDLE)
+        return record, git_files
     except GitError as exc:
         if not includes_history:
             return None, None  # The record would only add details to the documents.
         raise BackupError(f"can't save the git history: {exc}") from exc
 
 
-def _write_content(backup: Backup, writer: ArchiveWriter, bundle: Path | None) -> None:
-    if bundle is not None:
-        result = writer.copy(bundle.parent, bundle.name, GIT_DIRECTORY)
-        if result.notice is not None:
-            raise BackupError(f"the bundle of the history {result.notice.message}")
-        backup.bundle = result.saved
+def _write_content(
+    backup: Backup, writer: ArchiveWriter, git_files: Path | None
+) -> None:
+    if git_files is not None:
+        for name in _files_below(git_files):
+            result = writer.copy(git_files, name, GIT_DIRECTORY)
+            if result.notice is not None or result.saved is None:
+                raise BackupError(f"the copy of {name} {result.notice.message}")
+            backup.git_files[f"{GIT_DIRECTORY}/{name}"] = result.saved
     writer.add_document(RESTORE, restore_document(backup))
     for scan in backup.plan.checkouts:
         directory = checkout_directory(scan.worktree)
@@ -192,6 +210,15 @@ def _write_content(backup: Backup, writer: ArchiveWriter, bundle: Path | None) -
         _add_notices(backup, scan)
     writer.add_document(NOT_INCLUDED, not_included_document(backup))
     writer.add_document(MANIFEST, manifest_document(backup))
+
+
+def _files_below(directory: Path) -> list[str]:
+    """The relative paths of all files and symlinks in a directory, sorted."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(directory):
+        links = [name for name in dirnames if os.path.islink(f"{dirpath}/{name}")]
+        found += [f"{dirpath}/{name}" for name in (*links, *filenames)]
+    return sorted(os.path.relpath(path, directory) for path in found)
 
 
 def _add_notices(backup: Backup, scan: CheckoutScan) -> None:

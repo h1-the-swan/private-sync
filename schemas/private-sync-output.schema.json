@@ -629,7 +629,7 @@
         },
         {
           "const": "history",
-          "description": "Commits, refs, stashes and staged content"
+          "description": "Commits, refs, stashes, staged content and related git data"
         },
         {
           "const": "small-private",
@@ -1731,6 +1731,10 @@
         {
           "const": "filtered-files",
           "description": "Files go through a git filter, such as Git LFS. Only what git stores in their place is saved"
+        },
+        {
+          "const": "git-state-not-saved",
+          "description": "Staged content, an operation in progress, git's config or a hook couldn't be saved. The message says which"
         },
         {
           "const": "missing-checkout",

@@ -1,0 +1,344 @@
+"""Put back what an Archive holds of git beside the history.
+
+The Archive may come from anyone. Only settings that `git_settings.py` knows to be
+harmless take effect. The others, and hooks, go into a directory that git doesn't look
+at. State files are put back, because an operation in progress needs them, and git uses
+them only when the user continues it.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from private_sync.git_history import GitRecord, Head, Stash
+from private_sync.git_settings import (
+    Setting,
+    SortedSettings,
+    is_harmless_url,
+    may_name_programs,
+    read_settings,
+    sort_settings,
+    sort_worktree_settings,
+    write_settings,
+)
+from private_sync.git_status import GitError, IndexEntry, index_entries, run_git
+from private_sync.paths import display_path
+from private_sync.saved_state import (
+    ASSUME_UNCHANGED,
+    ATTRIBUTES,
+    CONFIG,
+    EXCLUDE,
+    HOOKS,
+    INDEX_CHANGES,
+    INTENT_TO_ADD,
+    NOT_ON_DISK,
+    SKIP_WORKTREE,
+    SPARSE_CHECKOUT,
+    STATE,
+)
+
+HOW_TO_TURN_ON = "HOW-TO-TURN-ON.txt"
+
+
+@dataclass
+class SetAside:
+    """What isn't in effect in a restored repository, because it can run programs.
+
+    `settings` are those for the whole repository. `worktree_settings` maps the git
+    directory of a Checkout to its own, with the name of the file that has them.
+    """
+
+    settings: list[Setting] = field(default_factory=list)
+    worktree_settings: dict[Path, tuple[str, list[Setting]]] = field(
+        default_factory=dict
+    )
+    hooks: list[str] = field(default_factory=list)
+    has_attributes: bool = False
+    directory: Path | None = None
+    commands: list[str] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(
+            self.settings or self.worktree_settings or self.hooks or self.has_attributes
+        )
+
+
+# The repository as a whole.
+
+
+def restore_settings(
+    files: Path, record: GitRecord, directory: Path
+) -> tuple[SetAside, list[str]]:
+    """Apply what is harmless of the config and of `info/` in an Archive.
+
+    `files` is the directory `git/` of the unpacked Archive, and `directory` the new
+    repository. Also returns the problems. Raises GitError.
+    """
+    config = files / CONFIG
+    settings = read_settings(config, isolated=True) if config.exists() else []
+    found = sort_settings(settings)
+    problems = _restore_remotes(found, record, directory)
+    if found.harmless:
+        write_settings(directory / "config", found.harmless)
+    set_aside = SetAside(settings=found.others)
+    (directory / "info").mkdir(exist_ok=True)
+    if (files / EXCLUDE).exists():
+        shutil.copyfile(files / EXCLUDE, directory / EXCLUDE)
+    if (files / ATTRIBUTES).exists():
+        if may_name_programs((files / ATTRIBUTES).read_bytes()):
+            set_aside.has_attributes = True
+        else:
+            shutil.copyfile(files / ATTRIBUTES, directory / ATTRIBUTES)
+    set_aside.hooks = sorted(_hooks(files))
+    return set_aside, problems
+
+
+def _restore_remotes(
+    found: SortedSettings, record: GitRecord, directory: Path
+) -> list[str]:
+    """Let git check the name of each remote. One it refuses loses its settings here."""
+    problems = []
+    refused = {
+        setting.parts[1]
+        for setting in found.others
+        if setting.parts[0] == "remote" and setting.parts[2].endswith("url")
+    }
+    for name, url in sorted(record.remotes.items()):
+        if name in refused:
+            continue
+        own = [item for item in found.harmless if item.parts[:2] == ("remote", name)]
+        try:
+            if not is_harmless_url(url):
+                raise GitError("its URL isn't of a kind that git handles by itself")
+            run_git(directory, "remote", "add", "--", name, url, isolated=True)
+            if own:  # They take the place of what this has set.
+                section = f"remote.{name}"
+                run_git(directory, "config", "--remove-section", section, isolated=True)
+        except GitError as exc:
+            what = f"the remote {display_path(name)} isn't set up"
+            problems.append(f"{what}: {exc}")
+            found.harmless = [item for item in found.harmless if item not in own]
+            found.others += own
+    return problems
+
+
+def _hooks(files: Path) -> Iterator[str]:
+    root = files / HOOKS
+    if root.is_symlink():
+        yield f"a symlink to {os.readlink(root)}"
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        links = [name for name in dirnames if os.path.islink(f"{dirpath}/{name}")]
+        for name in (*links, *filenames):
+            yield os.path.relpath(f"{dirpath}/{name}", root)
+
+
+def restore_stashes(directory: Path, stashes: list[Stash]) -> None:
+    """Make the stash list of a new repository. Raises GitError."""
+    if not stashes:
+        return
+    run_git(directory, "update-ref", "refs/stash", stashes[0].commit, isolated=True)
+    lines = []
+    before = "0" * len(stashes[0].commit)
+    for stash in reversed(stashes):
+        who = f"{stash.name} <{stash.email}> {stash.date}"
+        lines.append(f"{before} {stash.commit} {who}\t{stash.message}\n")
+        before = stash.commit
+    # git would drop an entry for the same commit as the one before.
+    log = directory / "logs" / "refs" / "stash"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_bytes(os.fsencode("".join(lines)))
+
+
+# A single Checkout. `files` is its directory in `git/` of the unpacked Archive, which
+# doesn't exist if nothing could be saved.
+
+
+def load_index(directory: Path, head: Head, files: Path) -> list[IndexEntry]:
+    """Fill the index of a Checkout, or of a bare repository to try it out.
+
+    Raises GitError if git refuses it, or if content is missing.
+    """
+    run_git(directory, "read-tree", head.commit or "--empty", isolated=True)
+    changes = _read(files / INDEX_CHANGES)
+    if changes:
+        run_git(
+            directory, "update-index", "-z", "--index-info", stdin=changes,
+            isolated=True,
+        )  # fmt: skip
+    entries = index_entries(directory, isolated=True)
+    listed = {
+        path
+        for name in (INTENT_TO_ADD, SKIP_WORKTREE, ASSUME_UNCHANGED, NOT_ON_DISK)
+        for path in _paths(files / name)
+    }
+    if not listed <= {entry.path for entry in entries}:
+        raise GitError("the lists of staged files in the Archive don't agree")
+    intended = set(_paths(files / INTENT_TO_ADD))
+    blobs = sorted(
+        {
+            entry.object_id
+            for entry in entries
+            if not entry.is_submodule and entry.path not in intended
+        }
+    )
+    answers = run_git(
+        directory,
+        "cat-file",
+        "--batch-check=%(objecttype)",
+        stdin="".join(f"{blob}\n" for blob in blobs).encode(),
+        isolated=True,
+    )
+    if any(answer != "blob" for answer in answers.splitlines()):
+        raise GitError("the history lacks some of the staged content")
+    return entries
+
+
+def check_out(place: Path, head: Head, files: Path, saved: Collection[str]) -> None:
+    """Fill the index and the empty directory of a Checkout.
+
+    `saved` are the paths of files that the Archive has a copy of. Those are left out
+    here, as are files that weren't there when the Archive was made.
+    """
+    entries = load_index(place, head, files)
+    left_out = {*saved, *_paths(files / NOT_ON_DISK), *_paths(files / INTENT_TO_ADD)}
+    _change_index(
+        place,
+        [
+            entry.path
+            for entry in entries
+            if not entry.stage and entry.path not in left_out
+        ],
+        "checkout-index", "--force", "--index", "--quiet", "-z", "--stdin",
+    )  # fmt: skip
+    empty_tree = run_git(place, "hash-object", "-t", "tree", "--stdin", isolated=True)
+    _change_index(
+        place, _paths(files / INTENT_TO_ADD),
+        "--literal-pathspecs", "reset", "--quiet", "--intent-to-add",
+        "--pathspec-from-file=-", "--pathspec-file-nul", empty_tree.strip(),
+    )  # fmt: skip
+    for name in (SKIP_WORKTREE, ASSUME_UNCHANGED):
+        _change_index(
+            place, _paths(files / name), "update-index", "-z", f"--{name}", "--stdin"
+        )
+
+
+def _change_index(place: Path, paths: list[str], *command: str) -> None:
+    if paths:
+        content = os.fsencode("".join(f"{path}\0" for path in paths))
+        run_git(place, *command, stdin=content, isolated=True)
+
+
+def restore_state_files(git_directory: Path, files: Path) -> None:
+    """Move the files of an operation in progress to the Checkout's git directory.
+
+    `parse_manifest` has made sure of their names.
+    """
+    for dirpath, _, filenames in os.walk(files / STATE):
+        into = git_directory / os.path.relpath(dirpath, files / STATE)
+        into.mkdir(exist_ok=True)
+        for name in filenames:
+            os.replace(os.path.join(dirpath, name), into / name)
+    if (files / SPARSE_CHECKOUT).exists():
+        (git_directory / "info").mkdir(exist_ok=True)
+        os.replace(files / SPARSE_CHECKOUT, git_directory / "info/sparse-checkout")
+
+
+def restore_worktree_settings(
+    git_directory: Path, repository: Path, file: Path, name: str, set_aside: SetAside
+) -> None:
+    """Apply the settings of a sparse checkout, and set the others aside.
+
+    `file` has the settings of one Checkout, and `name` is what to call it there.
+    """
+    if not file.exists():
+        return
+    found = sort_worktree_settings(read_settings(file, isolated=True))
+    if found.others:
+        set_aside.worktree_settings[git_directory] = (name, found.others)
+    if found.harmless:
+        _use_worktree_settings(repository)
+        write_settings(git_directory / "config.worktree", found.harmless)
+
+
+def _use_worktree_settings(repository: Path) -> None:
+    """Make git read the `config.worktree` of each Checkout. See git-worktree(1)."""
+    config = repository / "config"
+    settings = read_settings(config, isolated=True)
+    if any(setting.key == "extensions.worktreeconfig" for setting in settings):
+        return
+    if Setting("core.bare", "true") in settings:
+        # Otherwise it would now apply to linked worktrees too.
+        run_git(repository, "config", "--unset", "core.bare", isolated=True)
+        write_settings(repository / "config.worktree", [Setting("core.bare", "true")])
+    write_settings(config, [Setting("extensions.worktreeconfig", "true")])
+
+
+def _read(file: Path) -> bytes:
+    return file.read_bytes() if file.exists() else b""
+
+
+def _paths(file: Path) -> list[str]:
+    return list(filter(None, os.fsdecode(_read(file)).split("\0")))
+
+
+# What isn't in effect.
+
+
+def write_set_aside(
+    set_aside: SetAside, files: Path, repository: Path, directory: Path
+) -> None:
+    """Put everything that isn't in effect into a new directory, with instructions."""
+    directory.mkdir()
+    set_aside.directory = directory
+    commands = set_aside.commands
+    if set_aside.settings:
+        write_settings(directory / CONFIG, set_aside.settings)
+        commands.append(_append(directory / CONFIG, repository / "config"))
+    if set_aside.worktree_settings:
+        commands.append(
+            f"git -C {_quoted(repository)} config extensions.worktreeConfig true"
+        )
+    for git_directory, (name, settings) in set_aside.worktree_settings.items():
+        (directory / name).parent.mkdir(parents=True, exist_ok=True)
+        write_settings(directory / name, settings)
+        commands.append(_append(directory / name, git_directory / "config.worktree"))
+    if set_aside.hooks:
+        os.replace(files / HOOKS, directory / HOOKS)
+        old, new = _quoted(directory / HOOKS), _quoted(repository / "hooks")
+        if (directory / HOOKS).is_symlink():
+            commands.append(f"cp -P {old} {new}")
+        else:
+            commands.append(f"mkdir -p {new} && cp -RP {old}/. {new}/")
+    if set_aside.has_attributes:
+        (directory / ATTRIBUTES).parent.mkdir()
+        os.replace(files / ATTRIBUTES, directory / ATTRIBUTES)
+        commands.append(
+            f"cp {_quoted(directory / ATTRIBUTES)} {_quoted(repository / ATTRIBUTES)}"
+        )
+    text = _INSTRUCTIONS + "".join(f"    {command}\n" for command in commands)
+    (directory / HOW_TO_TURN_ON).write_bytes(os.fsencode(text))
+
+
+_INSTRUCTIONS = """\
+private-sync restored a repository, and left out what is in this directory. It can make
+git run programs, or change what a git command does. An Archive can't show who made it,
+so read these files before you turn them on.
+
+To use only some of the settings or hooks, copy just those. These commands turn on
+everything of one kind:
+
+"""
+
+
+def _append(source: Path, target: Path) -> str:
+    return f"cat {_quoted(source)} >> {_quoted(target)}"
+
+
+def _quoted(path: Path) -> str:
+    return shlex.quote(str(path))

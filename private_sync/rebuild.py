@@ -16,6 +16,8 @@ from private_sync.checked_archive import CheckedArchive
 from private_sync.git_history import GitRecord, Head, read_refs
 from private_sync.git_status import GitError, run_git
 from private_sync.paths import display_path
+from private_sync.saved_state import GIT_DIRECTORY
+from private_sync.state_restorer import SetAside, restore_settings, restore_stashes
 
 # What `git fsck` prints about an object that is all there, but breaks a rule of git's
 # format. Old programs made such objects, and they are in the history of some projects.
@@ -27,18 +29,20 @@ _BAD_OBJECTS = 1 | 4
 
 @dataclass
 class RebuiltRepository:
-    """A repository made from an Archive. `problems` are parts that git refused."""
+    """A repository made from an Archive. `problems` are parts that git refused, and
+    `set_aside` are settings and hooks that have no effect in it."""
 
     directory: Path
     record: GitRecord
+    set_aside: SetAside
     problems: list[str] = field(default_factory=list)
 
 
 def rebuild_repository(archive: CheckedArchive, directory: Path) -> RebuiltRepository:
-    """Make a bare repository with the whole history of an Archive.
+    """Make a bare repository with the history, stashes and settings of an Archive.
 
-    `directory` must not exist, but the one above it must. The commit of a detached HEAD
-    stays under the ref in `Head.saved_as`. Removes the bundle from the unpacked Archive
+    `directory` must not exist, but the one above it must. The refs in
+    `GitRecord.extra_refs` stay. Removes the bundle from the unpacked Archive
     to save space. Raises GitError, also if the refs aren't those in the manifest.
     """
     manifest = archive.manifest
@@ -61,18 +65,15 @@ def rebuild_repository(archive: CheckedArchive, directory: Path) -> RebuiltRepos
         run_git(directory, "config", "--remove-section", "remote.origin", isolated=True)
         bundle.unlink()
 
-    repository = RebuiltRepository(directory, record)
     set_head(directory, record.head)
     for name, target in sorted(record.symbolic_refs.items()):
         run_git(directory, "symbolic-ref", name, target, isolated=True)
     _check_refs(directory, record)
-    for name, url in sorted(record.remotes.items()):
-        try:
-            run_git(directory, "remote", "add", "--", name, url, isolated=True)
-        except GitError as exc:
-            what = f"the remote {display_path(name)} isn't set up"
-            repository.problems.append(f"{what}: {exc}")
-    return repository
+    restore_stashes(directory, record.stashes)
+    set_aside, problems = restore_settings(
+        archive.root / GIT_DIRECTORY, record, directory
+    )
+    return RebuiltRepository(directory, record, set_aside, problems)
 
 
 def set_head(directory: Path, head: Head) -> None:
@@ -102,7 +103,8 @@ def _check_refs(directory: Path, record: GitRecord) -> None:
             + more
         )
     heads = [record.head, *record.worktree_heads.values()]
-    commits = sorted({head.commit for head in heads if head.commit is not None})
+    needed = {head.commit for head in heads if head.commit is not None}
+    commits = sorted(needed | {stash.commit for stash in record.stashes})
     answers = run_git(
         directory,
         "cat-file",
@@ -112,7 +114,9 @@ def _check_refs(directory: Path, record: GitRecord) -> None:
     )
     for commit, answer in zip(commits, answers.splitlines(), strict=True):
         if answer != "commit":
-            raise GitError(f"the history lacks {commit}, which was checked out")
+            raise GitError(
+                f"the history lacks {commit}, which was checked out or stashed"
+            )
 
 
 def check_objects(directory: Path) -> str | None:
@@ -150,9 +154,3 @@ def link_worktree(repository: Path, name: str, place: Path, head: Head) -> None:
         (place / ".git", f"gitdir: {record}"),
     ):
         path.write_bytes(os.fsencode(line) + b"\n")
-
-
-def check_out(place: Path, head: Head) -> None:
-    """Fill the index and the empty directory of a Checkout from its commit."""
-    if head.commit is not None:
-        run_git(place, "read-tree", "--reset", "-u", "HEAD", isolated=True)

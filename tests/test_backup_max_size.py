@@ -63,7 +63,7 @@ def test_unclear_size_is_a_usage_error(
     assert on_target(backups) == []
 
 
-def test_history_counts_with_the_size_of_its_bundle(
+def test_history_counts_with_the_size_of_the_git_directory(
     home: Path, tmp_path: Path, backups: Backups
 ) -> None:
     repo = make_repo(home / "repo", {"a.bin": random_bytes(100 * KB)})
@@ -73,7 +73,8 @@ def test_history_counts_with_the_size_of_its_bundle(
     assert on_target(backups) == []
 
     unpacked = backups.run(repo, "--max-size", "110KB").unpack(tmp_path / "unpacked")
-    size = unpacked.manifest["git"]["bundle"]["size"]
+    in_archive = (unpacked.root / "git").rglob("*")
+    size = sum(path.stat().st_size for path in in_archive if path.is_file())
     assert backups.run(repo, "--max-size", f"{size}B").code == 0
     assert f"({size:,} bytes)" in backups.fail(repo, "--max-size", f"{size - 1}B")
     # Without the history, the changed files are all there is.

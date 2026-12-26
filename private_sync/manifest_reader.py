@@ -13,9 +13,22 @@ from dataclasses import dataclass, field
 from private_sync.archive import SavedFile
 from private_sync.archive_reader import ArchiveError, is_git_name
 from private_sync.backup_record import checkout_directory
-from private_sync.git_history import GitRecord, Head
+from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.manifest import SCHEMA_VERSION
+from private_sync.saved_state import (
+    ATTRIBUTES,
+    CONFIG,
+    EXCLUDE,
+    FILES_OF_CHECKOUT,
+    GIT_DIRECTORY,
+    HOOKS,
+    REFS_OF_CHECKOUT,
+    STATE,
+    STATE_DIRECTORIES,
+    STATE_FILES,
+    git_files_directory,
+)
 
 _OBJECT_ID_LENGTHS = {"sha1": 40, "sha256": 64}
 _KINDS = ("repository", "bare-repository", "directory")
@@ -38,6 +51,7 @@ class SavedCheckout:
     path: str | None
     state: str
     head: Head | None
+    extra_refs: list[ExtraRef] = field(default_factory=list)
 
     @property
     def is_included(self) -> bool:
@@ -59,7 +73,8 @@ class Manifest:
 
     `git` is None for a plain directory, and if git's state isn't known. `bundle` is the
     path of the git bundle in the Archive, and is None without a history or commits.
-    `files` holds what was copied from Checkouts, by path in the Archive.
+    `files` holds what was copied from Checkouts, by path in the Archive. `git_files`
+    holds the other files of git, as `saved_state` describes them.
     """
 
     created: str
@@ -75,6 +90,7 @@ class Manifest:
     bundle: str | None
     saved_bundle: SavedFile | None
     files: dict[str, SavedFile]
+    git_files: dict[str, SavedFile] = field(default_factory=dict)
     problems: list[SavedNotice] = field(default_factory=list)
     notes: list[SavedNotice] = field(default_factory=list)
 
@@ -132,12 +148,6 @@ def _manifest(data: dict) -> Manifest:
         length = _OBJECT_ID_LENGTHS[_one_of(git["object_format"], _OBJECT_ID_LENGTHS)]
     checkouts = [_checkout(item, length) for item in _list(data["checkouts"])]
     bundle = git["bundle"] if git is not None else None
-    files: dict[str, SavedFile] = {}
-    for item in _list(data["files"]):
-        path = _text(item["path"])
-        if path in files:
-            raise _Invalid("it lists a file twice")
-        files[path] = _saved_file(item)
     return Manifest(
         created=_text(data["created"]),
         machine=_text(data["machine"]),
@@ -154,10 +164,21 @@ def _manifest(data: dict) -> Manifest:
         git=None if git is None else _git(git, checkouts, length),
         bundle=None if bundle is None else _text(bundle["path"]),
         saved_bundle=None if bundle is None else _saved_file(bundle),
-        files=files,
+        files=_files(data["files"]),
+        git_files={} if git is None else _files(git["files"]),
         problems=[_notice(item) for item in _list(data["problems"])],
         notes=[_notice(item) for item in _list(data["notes"])],
     )
+
+
+def _files(data: object) -> dict[str, SavedFile]:
+    files: dict[str, SavedFile] = {}
+    for item in _list(data):
+        path = _text(item["path"])
+        if path in files:
+            raise _Invalid("it lists a file twice")
+        files[path] = _saved_file(item)
+    return files
 
 
 def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
@@ -183,7 +204,34 @@ def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
         remotes={
             _text(item["name"]): _text(item["url"]) for item in _list(data["remotes"])
         },
+        stashes=[_stash(item, length) for item in _list(data["stashes"])],
+        checkout_refs={item.worktree: item.extra_refs for item in checkouts},
+        without_secrets=list(map(_text, _list(data["settings_without_secrets"]))),
     )
+
+
+def _stash(data: dict, length: int) -> Stash:
+    texts = [_text(data[key]) for key in ("message", "name", "email", "date")]
+    message, name, email, date = texts
+    # These become a line of a reflog.
+    if (
+        any(re.search(r"[\n\0]", text) for text in texts)
+        or re.search(r"[<>]", name + email)
+        or not re.fullmatch(r"\d{1,12} [+-]\d{4}", date, re.ASCII)
+    ):
+        raise _Invalid("a stash has an invalid description")
+    commit = _object_id(data["commit"], length)
+    return Stash(commit, _ref(data["saved_as"]), message, name, email, date)
+
+
+def _extra_ref(data: dict, length: int) -> ExtraRef:
+    stands_for = _optional(_text, data["stands_for"])
+    if stands_for not in (None, INDEX) and not _ref(stands_for).startswith(
+        tuple(f"{name}/" for name in REFS_OF_CHECKOUT)
+    ):
+        raise _Invalid("a Checkout has a ref that it can't have for itself")
+    object_id = _object_id(data["object"], length)
+    return ExtraRef(_ref(data["saved_as"]), object_id, stands_for)
 
 
 def _head(data: dict, length: int) -> Head:
@@ -208,6 +256,7 @@ def _checkout(data: dict, length: int) -> SavedCheckout:
         _optional(_absolute_path, data["path"]),
         _one_of(data["state"], _STATES),
         _optional(_head, data["head"], length),
+        [_extra_ref(item, length) for item in _list(data["extra_refs"])],
     )
 
 
@@ -231,9 +280,50 @@ def _check_consistency(manifest: Manifest) -> None:
             raise _Invalid("its refs and its history don't agree")
     elif manifest.bundle is not None:
         raise _Invalid("it has a history that the Cut-off leaves out")
+    if manifest.git is not None:
+        _check_extra_refs(manifest.git)
+        if manifest.git_files and HISTORY.name not in manifest.layers:
+            raise _Invalid("it has files of git that the Cut-off leaves out")
+        for path, saved in manifest.git_files.items():
+            if not _is_git_file(path, saved, manifest.checkouts):
+                raise _Invalid("a file of git has the wrong name")
     directories = tuple(f"{item.directory}/" for item in included)
     if any(_checkout_of(path) not in directories for path in manifest.files):
         raise _Invalid("a file belongs to no Checkout")
+
+
+def _check_extra_refs(git: GitRecord) -> None:
+    """These get deleted, so they mustn't be refs that the Project had."""
+    heads = [git.head, *git.worktree_heads.values()]
+    names = [head.saved_as for head in heads if head.saved_as is not None]
+    names += [stash.saved_as for stash in git.stashes]
+    names += [ref.saved_as for refs in git.checkout_refs.values() for ref in refs]
+    others = git.refs.keys() | git.symbolic_refs.keys()
+    if len(set(names)) != len(names) or not others.isdisjoint(names):
+        raise _Invalid("two refs have the same name")
+
+
+def _is_git_file(path: str, saved: SavedFile, checkouts: list[SavedCheckout]) -> bool:
+    """Whether a file has one of the names that `saved_state` describes."""
+    hooks = f"{GIT_DIRECTORY}/{HOOKS}"
+    if path == hooks or path.startswith(f"{hooks}/"):
+        return True
+    if saved.target is not None:
+        return False
+    if path in (f"{GIT_DIRECTORY}/{name}" for name in (CONFIG, EXCLUDE, ATTRIBUTES)):
+        return True
+    for checkout in checkouts:
+        directory = f"{git_files_directory(checkout.directory)}/"
+        if path.startswith(directory):
+            name = path.removeprefix(directory)
+            if name in FILES_OF_CHECKOUT:
+                return True
+            parts = name.split("/")
+            return parts[0] == STATE and (
+                (len(parts) == 2 and parts[1] in STATE_FILES)
+                or (len(parts) == 3 and parts[1] in STATE_DIRECTORIES)
+            )
+    return False
 
 
 def _checkout_of(path: str) -> str:

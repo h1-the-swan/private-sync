@@ -177,7 +177,8 @@
         "worktree",
         "path",
         "state",
-        "head"
+        "head",
+        "extra_refs"
       ],
       "properties": {
         "directory": {
@@ -207,6 +208,13 @@
         },
         "head": {
           "$ref": "#/$defs/head"
+        },
+        "extra_refs": {
+          "title": "Refs in the bundle for what only this Checkout has, beside its HEAD",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/extra_ref"
+          }
         }
       }
     },
@@ -223,7 +231,10 @@
         "refs",
         "symbolic_refs",
         "remotes",
-        "bundle"
+        "stashes",
+        "settings_without_secrets",
+        "bundle",
+        "files"
       ],
       "properties": {
         "object_format": {
@@ -236,7 +247,7 @@
           "$ref": "#/$defs/head"
         },
         "refs": {
-          "title": "All refs apart from symbolic ones and stashes",
+          "title": "All refs apart from symbolic ones, stashes and those that only the bundle has",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ref"
@@ -254,8 +265,29 @@
             "$ref": "#/$defs/remote"
           }
         },
+        "stashes": {
+          "title": "The stash list, starting with the newest entry",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stash"
+          }
+        },
+        "settings_without_secrets": {
+          "title": "Names of git settings that were saved without a password or token, or left out because they are one",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "bundle": {
           "$ref": "#/$defs/bundle"
+        },
+        "files": {
+          "title": "The other files of git in the Archive. Empty if the Cut-off leaves the history out",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/git_file"
+          }
         }
       }
     },
@@ -307,6 +339,67 @@
         },
         "url": {
           "type": "string"
+        }
+      }
+    },
+    "stash": {
+      "title": "An entry of the stash list",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commit",
+        "saved_as",
+        "message",
+        "name",
+        "email",
+        "date"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "saved_as": {
+          "title": "The ref in the bundle that holds the commit",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "date": {
+          "title": "Seconds since 1970 and the time zone, as in 1700000000 +0100",
+          "type": "string"
+        }
+      }
+    },
+    "extra_ref": {
+      "title": "A ref that is only in the bundle",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "saved_as",
+        "object",
+        "stands_for"
+      ],
+      "properties": {
+        "saved_as": {
+          "title": "Its name in the bundle",
+          "type": "string"
+        },
+        "object": {
+          "type": "string"
+        },
+        "stands_for": {
+          "title": "index for a tree with the staged content, the name of a ref that only this Checkout has, or null for an object that a file about an operation in progress names",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -372,6 +465,41 @@
             "integer",
             "null"
           ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "title": "Checksum of the content in the Archive, or null for a symlink",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link_target": {
+          "title": "Where a symlink leads, or null for a file",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "git_file": {
+      "title": "A file or symlink below git/",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "size",
+        "sha256",
+        "link_target"
+      ],
+      "properties": {
+        "path": {
+          "title": "Path in the Archive",
+          "type": "string"
         },
         "size": {
           "type": "integer",

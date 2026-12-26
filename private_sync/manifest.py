@@ -8,19 +8,19 @@ from __future__ import annotations
 import json
 
 from private_sync import __version__
+from private_sync.archive import SavedFile
 from private_sync.backup_record import (
-    GIT_DIRECTORY,
     BackedUpFile,
     Backup,
     checkout_directory,
 )
 from private_sync.checkout import Notice
-from private_sync.git_history import GitRecord, Head
+from private_sync.git_history import ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import ASSIGNMENT_RULES_VERSION
+from private_sync.saved_state import BUNDLE
 
 # Raise the first number for a change that readers of older manifests can't handle.
 SCHEMA_VERSION = "1.0"
-BUNDLE = f"{GIT_DIRECTORY}/history.bundle"
 
 
 def manifest_document(backup: Backup) -> str:
@@ -79,7 +79,9 @@ def _checkouts(backup: Backup) -> list[dict]:
         if state == "included" and worktree not in included:
             state = "left-out"
         head = None
+        refs: list[ExtraRef] = []
         if backup.git is not None:
+            refs = backup.git.checkout_refs.get(worktree, [])
             heads = backup.git.worktree_heads
             head = backup.git.head if worktree is None else heads.get(worktree)
         checkouts.append(
@@ -89,6 +91,14 @@ def _checkouts(backup: Backup) -> list[dict]:
                 "path": None if path is None else str(path),
                 "state": state,
                 "head": None if head is None else _head(head),
+                "extra_refs": [
+                    {
+                        "saved_as": ref.saved_as,
+                        "object": ref.object_id,
+                        "stands_for": ref.stands_for,
+                    }
+                    for ref in refs
+                ],
             }
         )
     return checkouts
@@ -107,8 +117,26 @@ def _git(backup: Backup, git: GitRecord) -> dict:
         "remotes": [
             {"name": name, "url": url} for name, url in sorted(git.remotes.items())
         ],
+        "stashes": [_stash(stash) for stash in git.stashes],
+        "settings_without_secrets": git.without_secrets,
         "bundle": bundle
         and {"path": BUNDLE, "size": bundle.size, "sha256": bundle.sha256},
+        "files": [
+            {"path": path, **_saved(saved)}
+            for path, saved in sorted(backup.git_files.items())
+            if path != BUNDLE
+        ],
+    }
+
+
+def _stash(stash: Stash) -> dict:
+    return {
+        "commit": stash.commit,
+        "saved_as": stash.saved_as,
+        "message": stash.message,
+        "name": stash.name,
+        "email": stash.email,
+        "date": stash.date,
     }
 
 
@@ -125,9 +153,15 @@ def _file(file: BackedUpFile) -> dict:
         "reason": assignment.reason,
         "rule": assignment.rule,
         "rule_line": assignment.rule_line,
-        "size": saved.size,
-        "sha256": saved.sha256,
-        "link_target": saved.target,
+        **_saved(saved),
+    }
+
+
+def _saved(file: SavedFile) -> dict:
+    return {
+        "size": file.size,
+        "sha256": file.sha256,
+        "link_target": file.target,
     }
 
 

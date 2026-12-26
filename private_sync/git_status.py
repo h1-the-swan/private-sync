@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import signal
 import stat
 import subprocess
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,11 +40,18 @@ _SETTINGS = (
 )
 
 
+# The exit code of git for an option it doesn't know.
+_USAGE = 129
+_DIRECTORY = "040000"
+
 # For repositories made from an Archive, whose content may come from anyone.
 _ISOLATED_SETTINGS = (
     "core.hooksPath=/dev/null",
     # The file system they are on may not record who owns them.
     "safe.directory=*",
+    # Refuse names that some file system takes for `.git`.
+    "core.protectHFS=true",
+    "core.protectNTFS=true",
 )
 _ISOLATED_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -104,19 +113,37 @@ def run_git(
     if fatal_warning is not None:
         env["LC_ALL"] = "C"
     try:
-        proc = subprocess.run(
-            command, input=stdin, capture_output=True, check=False, env=env
-        )
+        exit_code, stdout, stderr = _run(command, stdin, env)
     except OSError as exc:
         raise GitError(f"could not run git: {exc}") from exc
-    stderr = proc.stderr.decode(errors="replace").strip()
-    if proc.returncode != 0 or (fatal_warning and fatal_warning in stderr):
+    errors = stderr.decode(errors="replace").strip()
+    if exit_code != 0 or (fatal_warning and fatal_warning in errors):
         # `git fsck` reports missing objects on its standard output.
-        reason = stderr or proc.stdout.decode(errors="replace").strip()
+        reason = errors or stdout.decode(errors="replace").strip()
         message = f"`git {' '.join(args)}` failed: {reason}"
         output = hide_credentials(reason)
-        raise GitError(hide_credentials(message), proc.returncode, output)
-    return os.fsdecode(proc.stdout)
+        raise GitError(hide_credentials(message), exit_code, output)
+    return os.fsdecode(stdout)
+
+
+def _run(
+    command: list[str], stdin: bytes, env: dict[str, str]
+) -> tuple[int, bytes, bytes]:
+    """Run git in a process group, so that being interrupted also ends its children.
+
+    One that goes on would write into a directory that is being removed.
+    """
+    pipe = subprocess.PIPE
+    with subprocess.Popen(
+        command, stdin=pipe, stdout=pipe, stderr=pipe, env=env, process_group=0
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(stdin)
+        except BaseException:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+        return process.returncode, stdout, stderr
 
 
 def check_checkout(root: Path) -> None:
@@ -155,28 +182,66 @@ def git_status(repo_path: Path) -> dict[str, str]:
 
 @dataclass(frozen=True, slots=True)
 class IndexEntry:
-    """A path in git's index. `hides_edits` means `git status` doesn't check it."""
+    """A path in git's index. `stage` is 0, or from 1 to 3 for a side of a conflict."""
 
     path: str
     mode: str
     object_id: str
-    hides_edits: bool
+    stage: int = 0
+    skip_worktree: bool = False
+    assume_unchanged: bool = False
+
+    @property
+    def hides_edits(self) -> bool:
+        """Whether `git status` doesn't check the file."""
+        return self.skip_worktree or self.assume_unchanged
 
     @property
     def is_submodule(self) -> bool:
         return self.mode == "160000"
 
 
-def index_entries(repo_path: Path) -> list[IndexEntry]:
+def index_entries(repo_path: Path, *, isolated: bool = False) -> list[IndexEntry]:
+    """The index of a Checkout, which can also be named by its own git directory."""
     entries: list[IndexEntry] = []
-    for record in run_git(repo_path, "ls-files", "-v", "--stage", "-z").split("\0"):
-        if not record:
-            continue
+    options = ("-v", "--stage", "-z")
+    try:
+        # Without this, git writes tree objects into the repository to expand an index
+        # that has whole directories as entries.
+        output = run_git(repo_path, "ls-files", "--sparse", *options, isolated=isolated)
+    except GitError as exc:
+        if exc.exit_code != _USAGE:  # git before 2.35 doesn't have it.
+            raise
+        output = run_git(repo_path, "ls-files", *options, isolated=isolated)
+    for record in filter(None, output.split("\0")):
         details, _, path = record.partition("\t")
-        tag, mode, object_id, _stage = details.split(" ")
+        tag, mode, object_id, stage = details.split(" ")
+        if mode == _DIRECTORY:
+            entries += _entries_of_tree(repo_path, path, object_id, isolated)
+            continue
         # Lower case means `assume-unchanged`, and S means `skip-worktree`.
-        hides_edits = tag.islower() or tag == "S"
-        entries.append(IndexEntry(path, mode, object_id, hides_edits))
+        entries.append(
+            IndexEntry(
+                path, mode, object_id, int(stage), tag in ("S", "s"), tag.islower()
+            )
+        )
+    return entries
+
+
+def _entries_of_tree(
+    repo_path: Path, directory: str, tree: str, isolated: bool
+) -> list[IndexEntry]:
+    """The entries for a directory outside of a sparse checkout. It ends in "/"."""
+    output = run_git(
+        repo_path, "ls-tree", "-r", "-z", "--full-tree", tree, isolated=isolated
+    )
+    entries = []
+    for record in filter(None, output.split("\0")):
+        details, _, path = record.partition("\t")
+        mode, _, object_id = details.split(" ")
+        entries.append(
+            IndexEntry(directory + path, mode, object_id, skip_worktree=True)
+        )
     return entries
 
 

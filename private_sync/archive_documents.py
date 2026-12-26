@@ -7,10 +7,26 @@ from collections.abc import Iterable, Iterator
 
 from private_sync.backup_record import Backup, checkout_directory
 from private_sync.checkout import CheckoutScan, Notice
-from private_sync.git_history import GitRecord, Head
+from private_sync.git_history import INDEX, GitRecord, Head
 from private_sync.layers import HISTORY, Assignment, Layer
 from private_sync.paths import display_path
 from private_sync.report import format_size
+from private_sync.saved_state import (
+    ASSUME_UNCHANGED,
+    ATTRIBUTES,
+    CONFIG,
+    EXCLUDE,
+    GIT_DIRECTORY,
+    HOOKS,
+    INDEX_CHANGES,
+    INTENT_TO_ADD,
+    NOT_ON_DISK,
+    SKIP_WORKTREE,
+    SPARSE_CHECKOUT,
+    STATE,
+    WORKTREE_CONFIG,
+    git_files_directory,
+)
 
 # Where the commands in RESTORE.md put the repository and its linked worktrees.
 _RESTORED = "restored"
@@ -96,21 +112,35 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
         commands.append(_command("git", "symbolic-ref", name, target))
     for name, url in sorted(git.remotes.items()):
         commands.append(_command("git", "remote", "add", "--", name, url))
-    if git.head.saved_as is not None:
-        commands.append(_command("git", "update-ref", "-d", git.head.saved_as))
+    for stash in reversed(git.stashes):
+        message = ["-m", stash.message] if stash.message else []
+        update = ["update-ref", "--create-reflog", *message, "refs/stash", stash.commit]
+        date = shlex.quote(f"@{stash.date}")
+        commands.append(f"GIT_COMMITTER_DATE={date} {_command('git', *update)}")
+    kept = _kept_refs(backup, git)
+    unused = sorted(git.extra_refs.keys() - kept.keys())
+    if unused:
+        commands += [
+            "# These only made git save what they lead to.",
+            f"printf 'delete %s\\n' {shlex.join(unused)} | git update-ref --stdin",
+        ]
     if not is_bare:
         commands.append("git config core.bare false")
-        if git.head.commit is not None:
-            commands.append("git reset --quiet --hard")
     commands.append("cd ..")
+    if f"{GIT_DIRECTORY}/{EXCLUDE}" in backup.git_files:
+        commands += [
+            f"mkdir -p {_RESTORED}/.git/info",
+            f"cp {GIT_DIRECTORY}/{EXCLUDE} {_RESTORED}/.git/{EXCLUDE}",
+        ]
     if any(scan.worktree is None for scan in backup.plan.checkouts):
+        commands += _fill_checkout(backup, None, git.head, _RESTORED)
         commands += _copy_files("main", _RESTORED)
 
     lines = [
         f"## The history and the {what}",
         "",
         (
-            "`git/history.bundle` has all branches and tags."
+            "`git/history.bundle` has all branches, tags and stashes."
             if backup.bundle is not None
             else "The repository has no commits."
         ),
@@ -120,16 +150,111 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
         "",
         *_commands(commands),
         "",
-        "Files that were deleted but not committed come back, because the Archive "
-        "doesn't record them yet.",
     ]
     if git.remotes:
         lines += [
-            "",
             "The URLs of the remotes have no passwords or tokens. git asks for them "
             "when it needs them.",
+            "",
         ]
-    return [*lines, ""]
+    return [*lines, *_left_to_do(backup)]
+
+
+def _fill_checkout(
+    backup: Backup, worktree: str | None, head: Head, place: str
+) -> list[str]:
+    """Commands that restore the index of a Checkout, and its files from the history."""
+    files = git_files_directory(checkout_directory(worktree))
+    place = shlex.quote(place)
+    git = f"git -C {place}"
+    commands = []
+
+    def saved(name: str) -> str | None:
+        path = f"{files}/{name}"
+        return shlex.quote(path) if path in backup.git_files else None
+
+    if head.commit is not None:
+        commands.append(f"{git} read-tree HEAD")
+    if path := saved(INDEX_CHANGES):
+        commands.append(f"{git} update-index -z --index-info <{path}")
+    if commands:
+        commands.append(f"{git} checkout-index --all --force --index --quiet")
+    if path := saved(INTENT_TO_ADD):
+        commands.append(
+            f"{git} --literal-pathspecs reset --quiet --intent-to-add "
+            "--pathspec-from-file=- --pathspec-file-nul "
+            f"$({git} hash-object -t tree /dev/null) <{path}"
+        )
+    if path := saved(NOT_ON_DISK):
+        commands += [
+            "# Files that were deleted, or not there for another reason.",
+            f"(cd {place} && xargs -0 rm -rf --) <{path}",
+        ]
+    for name in (SKIP_WORKTREE, ASSUME_UNCHANGED):
+        if path := saved(name):
+            commands.append(f"{git} update-index -z --{name} --stdin <{path}")
+    if any(name.startswith(f"{files}/{STATE}/") for name in backup.git_files):
+        commands += [
+            "# A merge, rebase or similar that was in progress.",
+            f"cp -R {shlex.quote(f'{files}/{STATE}')}/. "
+            f'"$({git} rev-parse --absolute-git-dir)/"',
+        ]
+    return commands
+
+
+def _left_to_do(backup: Backup) -> list[str]:
+    """What the commands don't restore, though the Archive has it."""
+    found = [
+        (CONFIG, "git's config, such as the upstream of each branch"),
+        (HOOKS, "hooks"),
+        (ATTRIBUTES, "attributes for this repository alone"),
+    ]
+    names = backup.git_files
+    items = [
+        f"- `{GIT_DIRECTORY}/{name}`: {what}"
+        for name, what in found
+        if any(f"{path}/".startswith(f"{GIT_DIRECTORY}/{name}/") for path in names)
+    ]
+    items += [
+        f"- {display_path(name)}: {what}"
+        for name in sorted(names)
+        for ending, what in (
+            (f"/{WORKTREE_CONFIG}", "config of one checkout"),
+            (f"/{SPARSE_CHECKOUT}", "the patterns of a sparse checkout, for `info/`"),
+        )
+        if name.endswith(ending) and not name.startswith(f"{GIT_DIRECTORY}/{HOOKS}/")
+    ]
+    refs = backup.git.checkout_refs if backup.git is not None else {}
+    if any(
+        ref.stands_for not in (None, INDEX) for items in refs.values() for ref in items
+    ):
+        items.append("- the marks of a `git bisect` in a linked worktree")
+    if not items:
+        return []
+    return [
+        "These commands don't restore the following. Some of it can run programs, so "
+        f"look at it before you copy what you need to `{_RESTORED}/.git/`:",
+        "",
+        *items,
+        "",
+    ]
+
+
+def _kept_refs(backup: Backup, git: GitRecord) -> dict[str, str]:
+    """The refs for worktrees that aren't in the Archive, with what they are."""
+    included = {scan.worktree for scan in backup.plan.checkouts}
+    kept = {
+        head.saved_as: display_path(name)
+        for name, head in git.worktree_heads.items()
+        if head.saved_as is not None and name not in included
+    }
+    for worktree, refs in git.checkout_refs.items():
+        name = display_path(worktree or "main checkout")
+        if worktree not in included:
+            for ref in refs:
+                what = "staged content" if ref.stands_for == INDEX else "in progress"
+                kept[ref.saved_as] = f"{name}, {what}"
+    return kept
 
 
 def _worktrees(backup: Backup, git: GitRecord) -> list[str]:
@@ -146,14 +271,12 @@ def _worktrees(backup: Backup, git: GitRecord) -> list[str]:
                 _command(*add, "--orphan", "-b", branch, f"../{place}"),
             ]
         elif head.branch is None:
-            commands.append(_command(*add, "--detach", f"../{place}", head.commit))
-            if head.saved_as is not None:  # The new HEAD takes its place.
-                commands.append(
-                    _command("git", "-C", _RESTORED, "update-ref", "-d", head.saved_as)
-                )
+            add += ["--no-checkout", "--detach"]
+            commands.append(_command(*add, f"../{place}", head.commit))
         else:
             branch = head.branch.removeprefix("refs/heads/")
-            commands.append(_command(*add, f"../{place}", branch))
+            commands.append(_command(*add, "--no-checkout", f"../{place}", branch))
+        commands += _fill_checkout(backup, scan.worktree, head, place)
         commands += _copy_files(checkout_directory(scan.worktree), place)
     lines: list[str] = []
     if scans:
@@ -165,16 +288,14 @@ def _worktrees(backup: Backup, git: GitRecord) -> list[str]:
         ]
         lines += ["", f"This makes them in `{_RESTORED_WORKTREES}/`:", ""]
         lines += [*_commands(commands), ""]
-    others = set(git.worktree_heads) - {scan.worktree for scan in scans}
-    kept = [
-        f"- {git.worktree_heads[name].saved_as}: {display_path(name)}"
-        for name in sorted(others)
-        if git.worktree_heads[name].saved_as is not None
-    ]
+    kept = _kept_refs(backup, git)
     if kept:
-        lines += ["## Commits of worktrees that aren't here", ""]
-        lines += ["These worktrees had no branch. The history has their commits as:"]
-        lines += ["", *kept]
+        lines += ["## Work in worktrees that aren't here", ""]
+        lines += [
+            "The history has these refs for commits without a branch, for staged "
+            "content as a tree, and for what an operation in progress needs:"
+        ]
+        lines += ["", *(f"- {ref}: {what}" for ref, what in sorted(kept.items()))]
     return lines
 
 
@@ -215,17 +336,7 @@ def not_included_document(backup: Backup) -> str:
         lines += ["", f"## Layer left out: {layer.name}", "", *_left_out(backup, layer)]
     if project.is_repository:
         lines += ["", "## Git state that isn't saved", ""]
-        if not backup.includes_history:
-            lines.append("- the git history, with all branches and tags")
-        lines += [
-            "- stashes",
-            "- staged content that differs from the file on disk, and which files were "
-            "staged or deleted",
-            "- a merge or rebase in progress",
-            "- git's config, hooks, `info/exclude` and `info/attributes`",
-            "- commits that no branch, tag or HEAD leads to, such as those that only a "
-            "reflog has",
-        ]
+        lines += _git_state_left_out(backup)
     left_out = {scan.worktree for scan in backup.plan.checkouts}
     worktrees = [item for item in project.worktrees if item.worktree not in left_out]
     if worktrees:
@@ -252,6 +363,30 @@ def not_included_document(backup: Backup) -> str:
     lines += _notices("Problems", backup.plan.problems, backup.problems)
     lines += _notices("Notes", project.notes, backup.notes)
     return _document(lines)
+
+
+def _git_state_left_out(backup: Backup) -> list[str]:
+    if not backup.includes_history:
+        return [
+            "- the git history, with all branches and tags",
+            "- stashes",
+            "- staged content that differs from the file on disk, and which files were "
+            "staged or deleted",
+            "- a merge, rebase or similar in progress",
+            "- git's config, hooks, `info/exclude` and `info/attributes`",
+        ]
+    lines = [
+        "- commits that no branch, tag, stash or HEAD leads to, such as those that "
+        "only a reflog has. The reflogs aren't saved either",
+        "- settings from files other than the repository's own config, and hooks in a "
+        "directory that `core.hooksPath` names, unless they are in a checkout",
+        "- other files in the git directory, such as recorded conflict resolutions "
+        "(`rr-cache`) and what Git LFS or another tool keeps there",
+    ]
+    if backup.git is not None and backup.git.without_secrets:
+        names = ", ".join(map(display_path, backup.git.without_secrets))
+        lines.append(f"- the passwords and tokens in these git settings: {names}")
+    return lines
 
 
 def _left_out(backup: Backup, layer: Layer) -> list[str]:

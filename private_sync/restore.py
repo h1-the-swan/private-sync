@@ -6,18 +6,35 @@ import os
 import shutil
 import stat
 import unicodedata
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from private_sync.archive_reader import ArchiveError, is_git_name, plain_name
 from private_sync.checked_archive import CheckedArchive, open_archive
+from private_sync.git_history import INDEX
 from private_sync.git_status import GitError, run_git
 from private_sync.manifest_reader import Manifest, SavedCheckout
 from private_sync.paths import display_path
-from private_sync.rebuild import check_out, link_worktree, rebuild_repository
+from private_sync.rebuild import link_worktree, rebuild_repository
 from private_sync.restored_links import RestoredLinks, restore_links
 from private_sync.rules import RULES_FILE_NAME
+from private_sync.saved_state import (
+    GIT_DIRECTORY,
+    STATE,
+    WORKTREE_CONFIG,
+    Operation,
+    git_files_directory,
+    operations,
+)
+from private_sync.state_restorer import (
+    SetAside,
+    check_out,
+    restore_state_files,
+    restore_worktree_settings,
+    write_set_aside,
+)
 
 # Exists in the destination for as long as a restore isn't complete.
 UNFINISHED = "restore-not-finished"
@@ -38,8 +55,10 @@ class Restoration:
     in the Archive, and `root` that of the Project.
 
     `kept_refs` maps refs to the worktrees whose detached commits they hold, because
-    those worktrees weren't restored. `problems` are what differs from the original in
-    ways that a user has to know of.
+    those worktrees weren't restored. `kept_work` does so for staged content and what an
+    operation in progress needs. `set_aside` is what isn't in effect, and `in_progress`
+    is by the directory of a Checkout in the Archive. `problems` are what differs from
+    the original in ways that a user has to know of.
     """
 
     manifest: Manifest
@@ -48,6 +67,9 @@ class Restoration:
     places: dict[str, Path] = field(default_factory=dict)
     links: RestoredLinks = field(default_factory=RestoredLinks)
     kept_refs: dict[str, str] = field(default_factory=dict)
+    kept_work: dict[str, str] = field(default_factory=dict)
+    set_aside: SetAside = field(default_factory=SetAside)
+    in_progress: dict[str, list[Operation]] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -56,12 +78,16 @@ class Restoration:
 
 
 def restore_archive(
-    archive: Path, destination: Path, private_key_file: Path | None
+    archive: Path,
+    destination: Path,
+    private_key_file: Path | None,
+    *,
+    before_finishing: Callable[[], None] = lambda: None,
 ) -> Restoration:
     """Rebuild a Project below `destination`, which must be empty or not exist yet.
 
-    After a failure, `destination` is as it was before. Raises ArchiveError or
-    EncryptionError.
+    After a failure, `destination` is as it was before. `before_finishing` is called
+    when everything is in its place. Raises ArchiveError or EncryptionError.
     """
     was_created = _prepare(destination)
     destination = destination.resolve()
@@ -71,6 +97,7 @@ def restore_archive(
         unfinished.mkdir(mode=0o700)
         checked = open_archive(archive, private_key_file, unfinished)
         result = _Restorer(checked, destination, created).run()
+        before_finishing()
         shutil.rmtree(unfinished)
         return result
     except BaseException as exc:
@@ -148,6 +175,15 @@ class _Restorer:
             manifest, result.places, self._moves, has_index=manifest.includes_history
         )
         self._restore_directories()
+        if result.set_aside:
+            assert self._git_directory is not None
+            directory = self._new_sibling([f"{result.root.name}-not-in-effect"])
+            write_set_aside(
+                result.set_aside,
+                self._archive.root / GIT_DIRECTORY,
+                self._git_directory,
+                directory,
+            )
         return result
 
     def _new_sibling(self, names: list[str]) -> Path:
@@ -177,9 +213,43 @@ class _Restorer:
         self._git_directory = directory
         repository = rebuild_repository(self._archive, directory)
         self._result.problems += repository.problems
+        self._result.set_aside = repository.set_aside
         if not manifest.is_bare:
             run_git(directory, "config", "core.bare", "false", isolated=True)
-            check_out(root, repository.record.head)
+            for checkout in manifest.checkouts:
+                if checkout.worktree is None:
+                    self._restore_checkout(checkout, root, directory)
+
+    def _restore_checkout(
+        self, checkout: SavedCheckout, place: Path, git_directory: Path
+    ) -> None:
+        """Restore everything of a Checkout that git knows of."""
+        assert self._git_directory is not None and checkout.head is not None
+        name = git_files_directory(checkout.directory)
+        files = self._archive.root / name
+        prefix = f"{checkout.directory}/"
+        saved = {
+            path.removeprefix(prefix)
+            for path in self._manifest.files
+            if path.startswith(prefix)
+        }
+        check_out(place, checkout.head, files, saved)
+        found = operations(files / STATE)
+        if found:
+            self._result.in_progress[checkout.directory] = found
+        restore_state_files(git_directory, files)
+        for ref in checkout.extra_refs:
+            if ref.stands_for not in (None, INDEX):
+                run_git(
+                    place, "update-ref", ref.stands_for, ref.object_id, isolated=True
+                )
+        restore_worktree_settings(
+            git_directory,
+            self._git_directory,
+            files / WORKTREE_CONFIG,
+            f"{checkout.directory}/{WORKTREE_CONFIG}",
+            self._result.set_aside,
+        )
 
     def _restore_worktree(self, checkout: SavedCheckout) -> None:
         assert checkout.worktree is not None and checkout.path is not None
@@ -192,7 +262,8 @@ class _Restorer:
         if self._git_directory is not None:
             assert checkout.head is not None
             link_worktree(self._git_directory, checkout.worktree, place, checkout.head)
-            check_out(place, checkout.head)
+            git_directory = self._git_directory / "worktrees" / checkout.worktree
+            self._restore_checkout(checkout, place, git_directory)
         self._put_files(checkout, place)
 
     def _nested_place(self, path: str) -> Path | None:
@@ -253,26 +324,32 @@ class _Restorer:
             )
 
     def _remove_extra_refs(self) -> None:
-        """Remove the refs that stand for a detached HEAD, where one is restored."""
+        """Remove the refs that only the bundle had, but keep those for worktrees that
+        aren't restored."""
         if self._git_directory is None:
             return
         git = self._manifest.git
         assert git is not None
         checkouts = self._manifest.checkouts
         restored = {item.worktree for item in checkouts if item.is_included}
-        if git.head.saved_as is not None:
-            self._delete_ref(git.head.saved_as)
+        kept_refs, kept_work = self._result.kept_refs, self._result.kept_work
         for worktree, head in sorted(git.worktree_heads.items()):
-            if head.saved_as is None:
-                continue
-            if worktree in restored:
-                self._delete_ref(head.saved_as)
-            else:
-                self._result.kept_refs[head.saved_as] = worktree
-
-    def _delete_ref(self, name: str) -> None:
-        assert self._git_directory is not None
-        run_git(self._git_directory, "update-ref", "-d", name, isolated=True)
+            if head.saved_as is not None and worktree not in restored:
+                kept_refs[head.saved_as] = worktree
+        for item in checkouts:
+            for ref in [] if item.worktree in restored else item.extra_refs:
+                what = "staged content" if ref.stands_for == INDEX else "in progress"
+                name = display_path(item.worktree or "main checkout")
+                kept_work[ref.saved_as] = f"{name}, {what}"
+        unused = git.extra_refs.keys() - kept_refs.keys() - kept_work.keys()
+        commands = "".join(f"delete {name}\n" for name in sorted(unused))
+        run_git(
+            self._git_directory,
+            "update-ref",
+            "--stdin",
+            stdin=os.fsencode(commands),
+            isolated=True,
+        )
 
     def _restore_rules(self) -> None:
         """Write the Rules of a bare repository, which aren't in any Checkout."""

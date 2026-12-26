@@ -7,9 +7,18 @@ from pathlib import Path
 
 from private_sync.archive_reader import ArchiveError, NoSpaceError
 from private_sync.checked_archive import open_archive
+from private_sync.git_settings import read_settings
 from private_sync.git_status import GitError
 from private_sync.manifest_reader import Manifest
 from private_sync.rebuild import check_objects, rebuild_repository
+from private_sync.saved_state import (
+    STATE,
+    WORKTREE_CONFIG,
+    Operation,
+    git_files_directory,
+    operations,
+)
+from private_sync.state_restorer import load_index
 from private_sync.user_directories import private_directory
 
 
@@ -18,12 +27,14 @@ class Verification:
     """An intact Archive. It is incomplete if the manifest or `problems` say so.
 
     `odd_objects` is what `git fsck` says about objects that are complete, but break a
-    rule of git's format, or None.
+    rule of git's format, or None. `in_progress` is by the directory of a Checkout in
+    the Archive.
     """
 
     manifest: Manifest
     problems: list[str] = field(default_factory=list)
     odd_objects: str | None = None
+    in_progress: dict[str, list[Operation]] = field(default_factory=dict)
 
     @property
     def has_problems(self) -> bool:
@@ -31,7 +42,8 @@ class Verification:
 
 
 def verify_archive(archive: Path, private_key_file: Path | None) -> Verification:
-    """Unpack an Archive, check every file, and rebuild and check its history.
+    """Unpack an Archive, check every file, and rebuild and check its history
+    and staged content.
 
     Raises ArchiveError or EncryptionError if anything is wrong with it, or if it can't
     be checked here.
@@ -46,6 +58,15 @@ def verify_archive(archive: Path, private_key_file: Path | None) -> Verification
                 repository = temporary / "repository.git"
                 result.problems = rebuild_repository(checked, repository).problems
                 result.odd_objects = check_objects(repository)
+                for checkout in checked.manifest.checkouts:
+                    files = root / git_files_directory(checkout.directory)
+                    if checkout.head is not None:
+                        load_index(repository, checkout.head, files)
+                    if (files / WORKTREE_CONFIG).exists():
+                        read_settings(files / WORKTREE_CONFIG, isolated=True)
+                    found = operations(files / STATE)
+                    if found:
+                        result.in_progress[checkout.directory] = found
             return result
     except NoSpaceError as exc:
         message = f"{exc}. XDG_CACHE_HOME can name a directory on another drive"

@@ -6,7 +6,7 @@ import os
 from collections.abc import Collection
 from pathlib import Path
 
-from private_sync.git_status import run_git
+from private_sync.git_status import index_entries, run_git
 
 
 def count_unpushed_commits(git_directory: Path) -> int:
@@ -40,6 +40,18 @@ def estimate_history_size(git_directory: Path, leave_out: Collection[Path] = ())
     if is_incomplete_clone(git_directory):
         return directory_size(git_directory, leave_out)
     stashes = run_git(git_directory, "rev-list", "-g", "--ignore-missing", "refs/stash")
+    indexed, staged = ["--indexed-objects"], ""
+    directories = [git_directory, *(git_directory / "worktrees").glob("*")]
+    if any(map(_has_sparse_index, directories)):
+        # git would write objects into the repository to expand such an index.
+        names = {
+            entry.object_id
+            for directory in directories
+            if (directory / "index").exists()
+            for entry in index_entries(directory)
+            if not entry.is_submodule
+        }
+        indexed, staged = [], "".join(f"{name}\n" for name in sorted(names))
     # --all and --indexed-objects cover the HEAD and index of every Checkout.
     size = run_git(
         git_directory,
@@ -48,11 +60,20 @@ def estimate_history_size(git_directory: Path, leave_out: Collection[Path] = ())
         "--objects",
         "--use-bitmap-index",
         "--all",
-        "--indexed-objects",
+        *indexed,
         "--stdin",
-        stdin=stashes.encode(),
+        stdin=(stashes + staged).encode(),
     )
     return int(size)
+
+
+def _has_sparse_index(git_directory: Path) -> bool:
+    """Whether the index of a Checkout may have whole directories as entries."""
+    try:
+        # The name of the extension that such an index has.
+        return b"sdir" in (git_directory / "index").read_bytes()
+    except OSError:
+        return False
 
 
 def is_incomplete_clone(git_directory: Path) -> bool:

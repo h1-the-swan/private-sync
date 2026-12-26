@@ -5,13 +5,15 @@ Most of it comes from the Archive, so everything is made printable first.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
 from private_sync.paths import display_path, printable
 from private_sync.report import format_size
 from private_sync.restore import Restoration
+from private_sync.saved_state import Operation
+from private_sync.state_restorer import HOW_TO_TURN_ON
 from private_sync.verify import Verification
 
 _MAX_ITEMS = 20
@@ -28,6 +30,7 @@ def render_verification(verification: Verification) -> str:
     if verification.odd_objects is not None:
         title = "Objects that are whole, but break a rule of git's format"
         lines += _section(title, verification.odd_objects.splitlines())
+    lines += _in_progress("In progress when it was saved", verification.in_progress)
     lines += _saved_notices(manifest)
     lines += _section("Problems that a restore would have", verification.problems)
     return "\n".join(lines) + "\n"
@@ -42,14 +45,18 @@ def render_restoration(restoration: Restoration) -> str:
         [_absent(item) for item in manifest.checkouts if not item.is_included],
     )
     if manifest.includes_history:
-        lines += [
-            "",
-            "Archives don't have these yet: stashes, staged content, git's config and "
-            "hooks, the",
-            "upstream of each branch, and which files were deleted without a commit. "
-            "Those files",
-            "are back.",
-        ]
+        lines += _in_progress(
+            "In progress, and ready to be continued",
+            {
+                _path(restoration.places[directory]): found
+                for directory, found in restoration.in_progress.items()
+                if directory in restoration.places
+            },
+        )
+        lines += _set_aside(restoration)
+        if manifest.git is not None:
+            title = "Settings that were saved without a password or token"
+            lines += _section(title, map(display_path, manifest.git.without_secrets))
     elif manifest.is_repository:
         title = (
             "The Archive has no git history, so these hold only the saved files. Put "
@@ -59,6 +66,10 @@ def render_restoration(restoration: Restoration) -> str:
     lines += _section(
         "Commits of worktrees that weren't restored, which had no branch",
         [f"{name}: {display_path(of)}" for name, of in restoration.kept_refs.items()],
+    )
+    lines += _section(
+        "Trees and other objects from worktrees that weren't restored",
+        [f"{name}: {of}" for name, of in restoration.kept_work.items()],
     )
     lines += _links(restoration)
     lines += _saved_notices(manifest)
@@ -78,7 +89,51 @@ def _facts(manifest: Manifest) -> list[str]:
     lines.append(f"Files: {len(manifest.files):,}, {format_size(size)}")
     if manifest.includes_history and manifest.git is not None:
         lines.append(f"Branches, tags and other refs: {len(manifest.git.refs):,}")
+        if manifest.git.stashes:
+            lines.append(f"Stashes: {len(manifest.git.stashes):,}")
     return [printable(line) for line in lines]
+
+
+def _in_progress(title: str, found: Mapping[str, list[Operation]]) -> list[str]:
+    """What git has begun, and the programs it runs if the user continues it."""
+    items = []
+    for place, begun in found.items():
+        for operation in begun:
+            item = f"{place}: {operation.name}"
+            if operation.programs:
+                item += ". Continuing it runs these programs from the Archive:"
+                shown = operation.programs[:_MAX_ITEMS]
+                item += "".join(f"\n{line}" for line in shown)
+                if len(operation.programs) > len(shown):
+                    item += f"\nand {len(operation.programs) - len(shown):,} more"
+            items.append(item)
+    return _section(title, items)
+
+
+def _set_aside(restoration: Restoration) -> list[str]:
+    set_aside = restoration.set_aside
+    if not set_aside or set_aside.directory is None:
+        return []
+    items = [
+        f"git setting {display_path(setting.key)}" for setting in set_aside.settings
+    ]
+    items += [
+        f"git setting {display_path(setting.key)}, in {display_path(name)}"
+        for name, settings in set_aside.worktree_settings.values()
+        for setting in settings
+    ]
+    items += [f"hook {display_path(name)}" for name in set_aside.hooks]
+    if set_aside.has_attributes:
+        items.append("info/attributes, which chooses programs for some files")
+    return [
+        *_section("Not in effect, because these can make git run programs", items),
+        "",
+        f"They are in {_path(set_aside.directory)}.",
+        "An Archive can't show who made it, so read them first. These commands, which "
+        "are also",
+        f"in {HOW_TO_TURN_ON} there, turn on everything of one kind:",
+        *(f"  {printable(command)}" for command in set_aside.commands),
+    ]
 
 
 def _restored_worktrees(restoration: Restoration) -> list[str]:

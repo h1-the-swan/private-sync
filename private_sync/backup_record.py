@@ -13,11 +13,11 @@ from private_sync.databases import Databases
 from private_sync.git_history import GitRecord
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.plan import Plan
+from private_sync.saved_state import BUNDLE
 
 MANIFEST = "manifest.json"
 NOT_INCLUDED = "NOT-INCLUDED.md"
 RESTORE = "RESTORE.md"
-GIT_DIRECTORY = "git"
 
 
 def checkout_directory(worktree: str | None) -> str:
@@ -39,10 +39,11 @@ class Backup:
     """One Archive. Its lists fill up while it is written.
 
     `git` is None for a plain directory, and if git failed where no history was asked
-    for. `bundle` is None if the Cut-off leaves the history out, or there are no
-    commits. `problems` and `notes` are about single Checkouts and their files, and come
-    in addition to those of the Project in `plan`. `databases` are those that the
-    Archive doesn't have, and `size` is that of the Archive.
+    for. `git_files` is what the Archive holds of git, by path in the Archive, and is
+    empty if the Cut-off leaves the history out. `problems` and `notes` are about single
+    Checkouts and their files, and come in addition to those of the Project in `plan`.
+    `databases` are those that the Archive doesn't have, and `size` is that of the
+    Archive.
     """
 
     plan: Plan
@@ -53,7 +54,7 @@ class Backup:
     created: datetime
     databases: Databases
     git: GitRecord | None = None
-    bundle: SavedFile | None = None
+    git_files: dict[str, SavedFile] = field(default_factory=dict)
     size: int = 0
     files: list[BackedUpFile] = field(default_factory=list)
     problems: list[tuple[CheckoutScan, Notice]] = field(default_factory=list)
@@ -71,7 +72,12 @@ class Backup:
     def content_size(self) -> int:
         """The bytes of the content before compression, as `--max-size` counts them."""
         files = files_size(self.plan, self.cut_off)
-        return files + (self.bundle.size if self.bundle else 0)
+        return files + sum(file.size for file in self.git_files.values())
+
+    @property
+    def bundle(self) -> SavedFile | None:
+        """The history. None if the Cut-off leaves it out, or there are no commits."""
+        return self.git_files.get(BUNDLE)
 
     @property
     def includes_history(self) -> bool:
