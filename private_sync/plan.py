@@ -122,11 +122,13 @@ def plan_project(
 
 def _missing_checkout(checkout: MissingCheckout) -> Notice:
     where = f" at {display_path(str(checkout.path))}" if checkout.path else ""
+    reason = checkout.reason
     if checkout.worktree is None:
+        reason += ". Any Rules in it aren't applied"
         code, name = MISSING_MAIN_CHECKOUT, "main checkout"
     else:
         code, name = MISSING_WORKTREE, f"worktree {display_path(checkout.worktree)}"
-    return Notice(code, "", f"missing {name}{where}: {checkout.reason}")
+    return Notice(code, "", f"missing {name}{where}: {reason}")
 
 
 def _add_history(plan: Plan, git_directory: Path, checkouts: list[Path]) -> None:

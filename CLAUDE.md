@@ -53,6 +53,7 @@ binary in `tmp_path` and skip if it's missing.
   reuse a removed option's name.
 - Commands are added in `main`, and the help lists a command only once it exists.
 - `preview` exits with 1 when the plan has a problem, because a backup of it would.
+  `explain` does so for a problem with its path, or if git fails.
 
 ### Planning (`layers.py`, `checkout.py`, `plan.py`, `report.py`)
 
@@ -71,8 +72,34 @@ binary in `tmp_path` and skip if it's missing.
 - A nested repository or submodule is a problem in the scan. Its files go to `unsaved`, or
   are split by size where they are gitignored. Built-in ignores do apply in it, because its
   own git state isn't read.
+- `explain_path` in `explain.py` runs `scan_checkout` with `within`, so that it can't disagree
+  with a plan. `within` also enters Ignored directories that a full scan skips.
 - A file name can hold any byte. Paths are `str` with surrogate escapes, as from
   `os.fsdecode`. Print them through `display_path` in `paths.py`.
+
+### Rules (`rules.py`)
+
+- `load_rules` reads the file in `Project.root`. `parse_rules` takes bytes from any source.
+  `plan_project` accepts Rules in place of the Project's own.
+- Patterns are translated from git's `wildmatch.c` and compared with bytes, including its
+  quirks, such as `foo**/bar` matching `foobar`. `tests/test_rules.py` compares the result
+  with `git check-ignore`. Matching is always case-sensitive, whatever `core.ignorecase` is,
+  so that a plan doesn't depend on the machine.
+- The last matching Rule wins, also below a directory another Rule or a built-in ignore
+  matched, where git would stop. A scan enters an Ignored directory only if
+  `Rules.may_include_below` says that a later Rule could put something in a Layer, or if it
+  matched `never` and holds clean tracked files. Searching 100,000 ignored files for an
+  unanchored Rule took 0.3 seconds.
+- An `IgnoredPath` for a directory covers everything in it except the files the scan lists.
+  Nothing else in it is listed, and nested repositories in it aren't looked at. Entering a
+  directory because of a Rule must not change anything that no Rule matches.
+- `FileFacts.rule` is the Rule that matches a file, even where it has no effect because the
+  file is clean and tracked. Only the deciding Rule is recorded, so one that later Rules
+  always override isn't found in a scan.
+- A `never` Rule also silences problems with what it leaves out, such as an unreadable file or
+  a nested repository.
+- `conversion_message` in `old_ignore_file.py` stops the run if the directory the Rules are
+  read from has a `.private-sync-ignore`.
 
 ### Finding a Project's Checkouts (`project.py`)
 

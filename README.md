@@ -2,8 +2,8 @@
 
 > **This version is being rebuilt.** It will save a whole Project as dated, encrypted
 > Archives, but it isn't finished. Apart from [Built-in Ignores](#built-in-ignores),
-> [Installation](#installation-editable), [Usage](#usage) and [Development](#development),
-> this page still describes version 0.1.0.
+> [Rules](#rules), [Installation](#installation-editable), [Usage](#usage) and
+> [Development](#development), this page still describes version 0.1.0.
 
 `private-sync` is a command-line tool for syncing repository data to external drives or
 cloud-backed folders while keeping sync payloads small. It includes files that are not
@@ -145,49 +145,66 @@ Dependencies, build output and caches are left out by default:
 
 In a git repository they apply only to gitignored files. A tracked file, or an untracked
 one that git doesn't ignore, is kept even inside a directory called `build`.
+[Rules](#rules) can bring back what a built-in ignore hides.
 
-## Per-Repo Ignore Override
+## Rules
 
-To override defaults in one repository, create a `.private-sync-ignore` file in the
-repo root.
-
-When this file exists, it replaces built-in defaults for that repo.
-
-Supported line formats:
-
-- `dir:<pattern>` for directory patterns
-- `file:<pattern>` for file patterns
-- `<pattern>/` shorthand for a directory pattern
-- `<pattern>` applies to both directory and file matching
-
-A pattern is a shell-style wildcard (`*`, `?`, `[...]`) matched against each file or
-directory name, and against its path relative to the repo root. Lines starting with `#`
-are comments.
-
-The repository's own `.git` is never synced or counted towards `--max-total-mb`,
-whatever the file says. The `.git` directories and files of repositories nested inside
-this one are left out only by the `.git` rule in the defaults. Keep a bare `.git` line
-in your file (or both `dir:.git` and `file:.git`) unless you want them synced.
-
-Example:
+To move files to another Layer, or leave them out, write a `.private-sync-rules` file in the
+main checkout. For a bare repository, put it in the repository's own directory, the one
+`preview` shows as the Project. The same file applies to every worktree. A Rules file in a
+linked worktree isn't read.
 
 ```text
-# Ignore cache directories and local export files
-cache/
-dir:tmp-*
-file:*.local.json
+# Large results that a script can rebuild
+never /results/cache/
+# Model checkpoints, only in the largest backup
+extras *.ckpt
+# Certificates, wherever they are
+small-private *.pem
 ```
 
-### Initialize an Ignore File
+Each line is a Layer (`unsaved`, `small-private`, `everything-else` or `extras`) or `never`,
+followed by a pattern. `history` can't be used, because it holds only what is in git.
+`never` leaves the content out of every backup.
 
-Generate a starter `.private-sync-ignore` file populated with the current built-in
-defaults:
+Patterns work like those in a `.gitignore` file: `/` at the start or in the middle ties a
+pattern to the top of the checkout, `/` at the end matches only directories, and `*`, `?`,
+`[...]`, `**` and `\` have the same meaning. A pattern that matches a directory covers
+everything in it. Upper and lower case always differ, on macOS too. Everything after the
+Layer is part of the pattern, so a comment needs a line of its own.
 
-```bash
-private-sync /path/to/repo --init-ignore
+**The last matching Rule wins**, also below a directory that an earlier Rule matched.
+That is different from `.gitignore`, and it replaces lines that start with `!`, which
+are an error here:
+
+```text
+never data/
+small-private data/labels/
 ```
 
-If no source path is provided, `--init-ignore` uses the current working directory.
+Rules come before everything else that decides about a file:
+
+- They apply to unsaved work too, so `never` can leave out a new or edited file.
+- They can bring back what a built-in ignore hides, as in `everything-else /dist/`.
+- They don't change tracked files without edits. Those stay in the git history.
+
+A pattern without a `/` at the start or in the middle matches at any depth, including inside
+ignored directories: `small-private *.pem` also brings back the `.pem` files of packages in
+`node_modules`. If you don't want those, put `never node_modules/` on a later line. An
+ignored directory is searched only when a Rule could match something in it.
+
+A mistake in the file stops the run with a message that names the line. Use
+[`explain`](#explain) to see which Rule decides about a path.
+
+### Converting a `.private-sync-ignore` File
+
+Version 0.1.0 used a `.private-sync-ignore` file. If there is one where the Rules file
+belongs, private-sync stops and prints the same patterns as Rules. Copy them to
+`.private-sync-rules` and delete the old file. Files with that name in linked worktrees are
+backed up like any other file and have no effect.
+
+The old file replaced the built-in ignores. Rules add to them, so there is no need to copy
+them.
 
 ## Installation (Editable)
 
@@ -229,7 +246,7 @@ preview the whole repository, name the top directory of a checkout.
 | `history` | commits, refs, stashes and staged content. The size is an estimate |
 | `small-private` | gitignored files that are text under 1 MB, or of any kind under 16 KB |
 | `everything-else` | any other file in the main checkout |
-| `extras` | any other file in a linked worktree |
+| `extras` | any other file in a linked worktree, and anything [Rules](#rules) move here |
 
 Tracked files without changes are part of `history`. In a plain directory, every file is
 treated like a gitignored one. Sizes use binary units, so 1 MB is 1,048,576 bytes.
@@ -247,6 +264,11 @@ that aren't in a worktree are listed as a note and aren't counted.
 Symlinks are counted as links and never followed. Sockets, pipes and devices are listed as
 notes, because they can't be saved.
 
+Paths that a built-in ignore or a `never` Rule leaves out are listed as Ignored. A
+listed directory is left out whole, apart from files that a Rule brings back and tracked
+files that the history covers. A `never` Rule also silences problems with what it leaves
+out, unless a later Rule may bring something back from there.
+
 The exit code is 0 if there are no problems, 1 if the preview shows a problem that would
 leave a backup incomplete, and 2 if the path can't be previewed. These are problems:
 
@@ -257,6 +279,23 @@ leave a backup incomplete, and 2 if the path can't be previewed. These are probl
   and `git worktree repair` records a new location
 - a git repository or submodule inside a checkout. Its files are counted, but its
   own git history isn't looked at yet
+
+### Explain
+
+```bash
+private-sync explain ~/code/api/data/labels.csv
+```
+
+This shows the Layer of a file, the reason or the Rule with its line number, and the
+Cut-offs that include it. For a directory it counts the files by Layer and reason. It
+changes nothing.
+
+The Project is the nearest git repository above the path. A plain directory is found if
+it has a Rules file. Otherwise, name it with `--project DIR`. Use `--project` as well to
+see how the outer repository treats a file in a repository nested inside it.
+
+A symlink is explained as a link. The exit code is 0, 1 if the path has a problem that
+would leave a backup incomplete, or 2 if there is nothing to explain.
 
 ## Threshold Options
 
