@@ -31,6 +31,10 @@ def restore_document(backup: Backup) -> str:
         "`NOT-INCLUDED.md` lists what is missing. `manifest.json` has the Layer and "
         "checksum of every file.",
         "",
+        "If private-sync is installed, `private-sync restore ARCHIVE DIRECTORY --key "
+        "PRIVATE-KEY-FILE` does all of this, and puts the worktrees in places like the "
+        "ones they had.",
+        "",
         "The commands below need `git` and `tar`. Run them in the directory that this "
         "file is in, in this order. They only add new directories to it.",
         "",

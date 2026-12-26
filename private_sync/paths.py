@@ -19,6 +19,18 @@ def display_path(path: str) -> str:
     return quote_path(path)
 
 
+def printable(text: str) -> str:
+    """Text from an Archive, without characters that could control a terminal."""
+    return "".join(
+        (
+            letter
+            if letter.isprintable() or letter == "\n"
+            else "".join(map(_escape_byte, os.fsencode(letter)))
+        )
+        for letter in text
+    )
+
+
 def _escape_byte(byte: int) -> str:
     if byte in _ESCAPES:
         return _ESCAPES[byte]

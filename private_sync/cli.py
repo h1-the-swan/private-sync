@@ -5,12 +5,15 @@ import logging
 import sys
 from pathlib import Path
 
+from private_sync.archive_reader import ArchiveError
+from private_sync.archive_report import render_restoration, render_verification
 from private_sync.backup import BackupError, create_backup
 from private_sync.config import ConfigError
 from private_sync.encryption import EncryptionError, create_key_file, without_keys
 from private_sync.explain import ExplainError, explain_path
 from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
+from private_sync.paths import printable
 from private_sync.plan import plan_project
 from private_sync.preview import preview_plan
 from private_sync.project import ProjectError
@@ -21,7 +24,9 @@ from private_sync.report import (
     render_key_pair,
     render_preview,
 )
+from private_sync.restore import restore_archive
 from private_sync.rules import RulesError, read_rules
+from private_sync.verify import verify_archive
 
 
 def _configure_logging(verbose_count: int) -> None:
@@ -101,6 +106,38 @@ def _backup(args: argparse.Namespace) -> int:
         return 2
     _print(render_backup(backup))
     return 1 if backup.has_problems else 0
+
+
+def _verify(args: argparse.Namespace) -> int:
+    try:
+        verification = verify_archive(args.archive, args.key)
+    except (ArchiveError, EncryptionError) as exc:
+        message = without_keys(printable(str(exc)))
+        print(f"private-sync: error: not verified: {message}", file=sys.stderr)
+        return 2
+    _print(render_verification(verification))
+    return 1 if verification.has_problems else 0
+
+
+def _restore(args: argparse.Namespace) -> int:
+    try:
+        restoration = restore_archive(args.archive, args.directory, args.key)
+    except (ArchiveError, EncryptionError) as exc:
+        message = without_keys(printable(str(exc)))
+        print(f"private-sync: error: nothing was restored: {message}", file=sys.stderr)
+        return 2
+    _print(render_restoration(restoration))
+    return 1 if restoration.has_problems else 0
+
+
+def _add_archive_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("archive", type=Path, help="the file of an Archive")
+    command.add_argument(
+        "--key",
+        type=Path,
+        metavar="FILE",
+        help="the file with the private key. An unencrypted Archive needs none",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -224,6 +261,34 @@ def main(argv: list[str] | None = None) -> int:
         help="the name of this Machine on the Target (default: %(default)s)",
     )
     backup.set_defaults(run=_backup)
+
+    verify = commands.add_parser(
+        "verify",
+        help="check that an Archive is intact",
+        description="Unpack an Archive to a temporary directory, compare every file "
+        "with the manifest, and rebuild and check the git history. Nothing is kept.",
+        epilog="Exit codes: 0, the Archive is intact; 1, it is intact, but a problem "
+        "when it was saved leaves it incomplete; 2, it is damaged or can't be checked.",
+    )
+    _add_archive_arguments(verify)
+    verify.set_defaults(run=_verify)
+
+    restore = commands.add_parser(
+        "restore",
+        help="rebuild a Project from an Archive",
+        description="Rebuild the Project in an Archive in an empty directory: its main "
+        "checkout, linked worktrees and private files.",
+        epilog="Exit codes: 0, everything in the Archive was restored; 1, the Project "
+        "was restored, but a problem when it was saved leaves the Archive incomplete, "
+        "or something couldn't be put back as it was; 2, nothing was restored.",
+    )
+    _add_archive_arguments(restore)
+    restore.add_argument(
+        "directory",
+        type=Path,
+        help="an empty directory, or a new one, for the Project's directories",
+    )
+    restore.set_defaults(run=_restore)
 
     message = replacement_message(argv, commands.choices)
     if message is not None:

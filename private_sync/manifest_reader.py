@@ -1,0 +1,316 @@
+"""Read the manifest of an Archive, which may have been made by anyone.
+
+Whatever passes is safe to use as a path below a directory, or as an argument to git.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass, field
+
+from private_sync.archive import SavedFile
+from private_sync.archive_reader import ArchiveError, is_git_name
+from private_sync.backup_record import checkout_directory
+from private_sync.git_history import GitRecord, Head
+from private_sync.layers import HISTORY, LAYERS
+from private_sync.manifest import SCHEMA_VERSION
+
+_OBJECT_ID_LENGTHS = {"sha1": 40, "sha256": 64}
+_KINDS = ("repository", "bare-repository", "directory")
+_STATES = ("included", "left-out", "missing")
+# What `git check-ref-format` refuses. Every part of the name is looked at on its own.
+_BAD_IN_REF = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|\.$")
+_BAD_REF_PART = re.compile(r"\.|.*\.lock$|$", re.DOTALL)
+
+
+@dataclass(frozen=True, slots=True)
+class SavedCheckout:
+    """A Checkout as it was. `path` is None if git had no record of it.
+
+    `state` is "included", "left-out" for a linked worktree that wasn't asked for, or
+    "missing". Only the files of an included one are in the Archive.
+    """
+
+    directory: str
+    worktree: str | None
+    path: str | None
+    state: str
+    head: Head | None
+
+    @property
+    def is_included(self) -> bool:
+        return self.state == "included"
+
+
+@dataclass(frozen=True, slots=True)
+class SavedNotice:
+    """A problem or note from the run that made the Archive, in its own words."""
+
+    checkout: str | None
+    path: str | None
+    message: str
+
+
+@dataclass
+class Manifest:
+    """What an Archive says about itself.
+
+    `git` is None for a plain directory, and if git's state isn't known. `bundle` is the
+    path of the git bundle in the Archive, and is None without a history or commits.
+    `files` holds what was copied from Checkouts, by path in the Archive.
+    """
+
+    created: str
+    machine: str
+    name: str
+    path: str
+    kind: str
+    git_directory: str | None
+    layers: list[str]
+    rules: str
+    checkouts: list[SavedCheckout]
+    git: GitRecord | None
+    bundle: str | None
+    saved_bundle: SavedFile | None
+    files: dict[str, SavedFile]
+    problems: list[SavedNotice] = field(default_factory=list)
+    notes: list[SavedNotice] = field(default_factory=list)
+
+    @property
+    def is_repository(self) -> bool:
+        return self.kind != "directory"
+
+    @property
+    def is_bare(self) -> bool:
+        return self.kind == "bare-repository"
+
+    @property
+    def includes_history(self) -> bool:
+        return self.git is not None and HISTORY.name in self.layers
+
+    @property
+    def layers_left_out(self) -> list[str]:
+        return [layer.name for layer in LAYERS if layer.name not in self.layers]
+
+
+class _Invalid(Exception):
+    pass
+
+
+def parse_manifest(content: bytes) -> Manifest:
+    """Raises ArchiveError unless the manifest is complete and consistent."""
+    try:
+        data = json.loads(content)
+        _check_version(data)
+        manifest = _manifest(data)
+        _check_consistency(manifest)
+    except (_Invalid, KeyError, TypeError, AttributeError) as exc:
+        reason = str(exc) if isinstance(exc, _Invalid) else "a value is missing"
+        raise ArchiveError(f"the manifest of the Archive is damaged: {reason}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise ArchiveError("the manifest of the Archive isn't valid JSON") from exc
+    return manifest
+
+
+def _check_version(data: dict) -> None:
+    version = _text(data["schema_version"])
+    known = SCHEMA_VERSION.partition(".")[0]
+    if version.partition(".")[0] != known:
+        raise ArchiveError(
+            "the Archive was made by a version of private-sync that this one doesn't "
+            "know. Use a newer version"
+        )
+
+
+def _manifest(data: dict) -> Manifest:
+    project, git = data["project"], data["git"]
+    kind = _one_of(project["kind"], _KINDS)
+    length = 0
+    if git is not None:
+        length = _OBJECT_ID_LENGTHS[_one_of(git["object_format"], _OBJECT_ID_LENGTHS)]
+    checkouts = [_checkout(item, length) for item in _list(data["checkouts"])]
+    bundle = git["bundle"] if git is not None else None
+    files: dict[str, SavedFile] = {}
+    for item in _list(data["files"]):
+        path = _text(item["path"])
+        if path in files:
+            raise _Invalid("it lists a file twice")
+        files[path] = _saved_file(item)
+    return Manifest(
+        created=_text(data["created"]),
+        machine=_text(data["machine"]),
+        name=_name(project["name"]),
+        path=_absolute_path(project["path"]),
+        kind=kind,
+        git_directory=_optional(_absolute_path, project["git_directory"]),
+        layers=[
+            _one_of(name, [layer.name for layer in LAYERS])
+            for name in _list(data["layers"])
+        ],
+        rules=_text(data["rules"]),
+        checkouts=checkouts,
+        git=None if git is None else _git(git, checkouts, length),
+        bundle=None if bundle is None else _text(bundle["path"]),
+        saved_bundle=None if bundle is None else _saved_file(bundle),
+        files=files,
+        problems=[_notice(item) for item in _list(data["problems"])],
+        notes=[_notice(item) for item in _list(data["notes"])],
+    )
+
+
+def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
+    head = _optional(_head, data["head"], length)
+    if head is None:
+        raise _Invalid("it has no HEAD")
+    return GitRecord(
+        object_format=data["object_format"],
+        refs={
+            _ref(item["name"]): _object_id(item["object"], length)
+            for item in _list(data["refs"])
+        },
+        symbolic_refs={
+            _ref(item["name"]): _ref(item["target"])
+            for item in _list(data["symbolic_refs"])
+        },
+        head=head,
+        worktree_heads={
+            item.worktree: item.head
+            for item in checkouts
+            if item.worktree is not None and item.head is not None
+        },
+        remotes={
+            _text(item["name"]): _text(item["url"]) for item in _list(data["remotes"])
+        },
+    )
+
+
+def _head(data: dict, length: int) -> Head:
+    head = Head(
+        _optional(_ref, data["branch"]),
+        _optional(_object_id, data["commit"], length),
+        _optional(_ref, data["saved_as"]),
+    )
+    if head.branch is None and (head.commit is None or head.saved_as is None):
+        raise _Invalid("a HEAD has neither a branch nor a commit")
+    return head
+
+
+def _checkout(data: dict, length: int) -> SavedCheckout:
+    worktree = _optional(_name, data["worktree"])
+    directory = _text(data["directory"])
+    if directory != checkout_directory(worktree):
+        raise _Invalid("a Checkout has the wrong directory")
+    return SavedCheckout(
+        directory,
+        worktree,
+        _optional(_absolute_path, data["path"]),
+        _one_of(data["state"], _STATES),
+        _optional(_head, data["head"], length),
+    )
+
+
+def _check_consistency(manifest: Manifest) -> None:
+    names = [item.worktree for item in manifest.checkouts]
+    if len(set(names)) != len(names):
+        raise _Invalid("it lists a Checkout twice")
+    included = [item for item in manifest.checkouts if item.is_included]
+    if manifest.is_bare and any(item.worktree is None for item in included):
+        raise _Invalid("a bare repository has a main checkout")
+    if not manifest.is_repository and names != [None]:
+        raise _Invalid("a plain directory has linked worktrees")
+    for item in included:
+        if item.path is None or (manifest.includes_history and item.head is None):
+            raise _Invalid("it doesn't say where a Checkout was")
+    if manifest.is_repository and HISTORY.name in manifest.layers:
+        if manifest.git is None:
+            raise _Invalid("it has no git state")
+        has_refs = bool(manifest.git.refs or manifest.git.extra_refs)
+        if has_refs is not (manifest.bundle is not None):
+            raise _Invalid("its refs and its history don't agree")
+    elif manifest.bundle is not None:
+        raise _Invalid("it has a history that the Cut-off leaves out")
+    directories = tuple(f"{item.directory}/" for item in included)
+    if any(_checkout_of(path) not in directories for path in manifest.files):
+        raise _Invalid("a file belongs to no Checkout")
+
+
+def _checkout_of(path: str) -> str:
+    """The directory of the Checkout that a path in an Archive is in."""
+    parts = path.split("/", 2)
+    return "/".join(parts[: 1 if parts[0] == "main" else 2]) + "/"
+
+
+def _saved_file(data: dict) -> SavedFile:
+    target = _optional(_text, data.get("link_target"))
+    checksum = _optional(_text, data["sha256"])
+    if type(data["size"]) is not int or (target is None) is (checksum is None):
+        raise _Invalid("a file has no size or checksum")
+    return SavedFile(data["size"], checksum, target)
+
+
+def _notice(data: dict) -> SavedNotice:
+    return SavedNotice(
+        _optional(_text, data["checkout"]),
+        _optional(_text, data["path"]),
+        _text(data["message"]),
+    )
+
+
+def _optional(read, value, *args):
+    return None if value is None else read(value, *args)
+
+
+def _list(value: object) -> list:
+    if not isinstance(value, list):
+        raise _Invalid("a list is missing")
+    return value
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise _Invalid("a text is missing")
+    try:
+        value.encode(errors="surrogateescape")
+    except UnicodeEncodeError as exc:
+        raise _Invalid("a text has invalid characters") from exc
+    return value
+
+
+def _one_of(value: object, allowed) -> str:
+    if value not in allowed:
+        raise _Invalid("a value isn't one of those allowed")
+    return _text(value)
+
+
+def _name(value: object) -> str:
+    """A name for one file or directory."""
+    name = _text(value)
+    if name in ("", ".", "..") or re.search(r"[/\0]", name) or is_git_name(name):
+        raise _Invalid("a name can't be used")
+    return name
+
+
+def _absolute_path(value: object) -> str:
+    path = _text(value)
+    if not re.match(r"/(?!/)", path) or "\0" in path or os.path.normpath(path) != path:
+        raise _Invalid("a path isn't absolute")
+    return path
+
+
+def _ref(value: object) -> str:
+    name = _text(value)
+    is_bad = _BAD_IN_REF.search(name) or any(
+        map(_BAD_REF_PART.match, name.removeprefix("refs/").split("/"))
+    )
+    if not name.startswith("refs/") or is_bad:
+        raise _Invalid("a ref has a name that git doesn't allow")
+    return name
+
+
+def _object_id(value: object, length: int) -> str:
+    text = _text(value)
+    if not re.fullmatch(rf"[0-9a-f]{{{length}}}", text):
+        raise _Invalid("an object id isn't valid")
+    return text
