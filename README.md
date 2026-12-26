@@ -212,20 +212,37 @@ print what replaces them and exit with code 2.
 private-sync preview ~/code/api
 ```
 
-This shows how much content each Layer of a git repository or plain directory holds, and
-the total up to and including that Layer. It needs no setup and changes nothing. For now it
-covers only the checkout you name, without its other worktrees.
+This shows how much content each Layer of a Project holds, and the total up to and
+including that Layer. It needs no setup and changes nothing.
+
+A Project is a git repository with all its linked worktrees, or a plain directory. You can
+name the main checkout, any linked worktree or a bare repository, and get the same result.
+`--no-worktrees` leaves out the files of linked worktrees. The history still covers their
+commits and staged content.
+
+A directory without a `.git` of its own is a plain directory, even inside a repository. To
+preview the whole repository, name the top directory of a checkout.
 
 | Layer | Contents |
 |---|---|
 | `unsaved` | modified files, and untracked files that aren't gitignored |
 | `history` | commits, refs, stashes and staged content. The size is an estimate |
 | `small-private` | gitignored files that are text under 1 MB, or of any kind under 16 KB |
-| `everything-else` | any other file |
+| `everything-else` | any other file in the main checkout |
 | `extras` | any other file in a linked worktree |
 
 Tracked files without changes are part of `history`. In a plain directory, every file is
 treated like a gitignored one. Sizes use binary units, so 1 MB is 1,048,576 bytes.
+
+"Commits on no remote" counts commits of any branch or tag, or checked out in any worktree,
+that no remote-tracking branch has. private-sync doesn't fetch, so this reflects your last
+fetch or push. Stashes are part of `history` but aren't counted here. A bare clone normally
+has no remote-tracking branches, so all its commits are counted. So is a commit that the
+remote has only under a tag.
+
+A bare repository has no main checkout, so its large files are all in `extras`. If it is
+kept inside a project directory, with a `.git` file or as `.git`, files in that directory
+that aren't in a worktree are listed as a note and aren't counted.
 
 Symlinks are counted as links and never followed. Sockets, pipes and devices are listed as
 notes, because they can't be saved.
@@ -235,7 +252,10 @@ leave a backup incomplete, and 2 if the path can't be previewed. These are probl
 
 - a file or directory that can't be read
 - a repository where git fails. Its files are then treated like those of a plain directory
-- a git repository or submodule inside the one you name. Its files are counted, but its
+- a worktree that git knows of but whose files can't be found, because it was deleted, moved
+  or is on a drive that isn't mounted. `git worktree prune` makes git forget deleted ones,
+  and `git worktree repair` records a new location
+- a git repository or submodule inside a checkout. Its files are counted, but its
   own git history isn't looked at yet
 
 ## Threshold Options

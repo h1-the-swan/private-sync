@@ -22,6 +22,9 @@ _SETTINGS = (
     "core.untrackedCache=false",
     "core.trustctime=true",
     "core.checkStat=default",
+    # Commands for a whole Project run in its git directory, which may be bare. Only a
+    # path the user named, or that one of its Checkouts refers to, is used that way.
+    "safe.bareRepository=all",
 )
 
 

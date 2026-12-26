@@ -233,6 +233,71 @@ def test_leaving_out_a_nested_repository_and_a_pipe(tmp_path: Path, preview) -> 
     assert "queue" in result.section("Ignored")
 
 
+# One file for every Checkout.
+
+
+def test_rules_of_the_main_checkout_apply_to_every_checkout(
+    tmp_path: Path, preview
+) -> None:
+    repo = make_repo(tmp_path / "repo", {".gitignore": "data/\nbuild/\n"})
+    beside = tmp_path / "beside"
+    nested = repo / "build" / "nested"
+    git(repo, "worktree", "add", "-q", str(beside))
+    git(repo, "worktree", "add", "-q", str(nested))
+    for checkout in (repo, beside, nested):
+        write(checkout / "data" / "raw.csv", 10)
+        write(checkout / "build" / "out.pem", 10)
+        write(checkout / "new.txt", 10)
+    write_rules(repo, "never /data/", "extras *.pem", "small-private /new.txt")
+    # Only the main checkout's file is read. Its first Rule leaves this one out.
+    write(beside / ".private-sync-rules", "never *\n")
+
+    result = preview(repo)
+
+    assert result.code == 0
+    assert result.layer("unsaved") == EMPTY
+    assert result.layer("small-private") == ("3", "30 B")
+    assert result.layer("extras") == ("3", "30 B")
+    assert "data/ (in 3 Checkouts)" in result.section("Ignored")
+    assert preview(beside).out == result.out
+    assert preview(nested).out == result.out
+
+
+@pytest.mark.parametrize("name", ["project.git", "project/.bare", "project/.git"])
+def test_rules_of_a_bare_repository_are_in_its_directory(
+    name: str, tmp_path: Path, preview
+) -> None:
+    source = make_repo(tmp_path / "source", {"a.txt": 10})
+    bare = tmp_path / name
+    git(tmp_path, "clone", "-q", "--bare", str(source), str(bare))
+    first = tmp_path / "first"
+    git(bare, "worktree", "add", "-q", str(first))
+    write(first / "new.txt", 10)
+    # git lists a bare `.git` under the directory that holds it.
+    root = bare.parent if bare.name == ".git" else bare
+    write(root / ".private-sync-rules", "extras new.txt\n")
+
+    result = preview(first)
+
+    assert f"Project: {root} (bare git repository)" in result.out
+    assert result.layer("extras") == ("1", "10 B")
+    assert result.layer("unsaved") == EMPTY
+
+
+def test_old_ignore_file_counts_only_where_rules_are_read(
+    tmp_path: Path, preview, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(tmp_path / "repo", {"a.txt": 10})
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", str(linked))
+    write(linked / ".private-sync-ignore", "a.txt\n")
+    in_linked = preview(linked)
+    write(repo / ".private-sync-ignore", "a.txt\n")
+
+    assert in_linked.code == 0
+    assert str(repo / ".private-sync-ignore") in error_of(linked, capsys)
+
+
 # The Rules file itself.
 
 

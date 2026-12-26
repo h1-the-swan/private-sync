@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.checkout import (
     SPECIAL_FILE,
-    CheckoutScan,
     IgnoredPath,
     Notice,
     ScannedFile,
@@ -18,7 +17,7 @@ from private_sync.checkout import (
 from private_sync.discovery import is_repo
 from private_sync.layers import HISTORY, Assignment
 from private_sync.paths import display_path
-from private_sync.plan import ProjectError
+from private_sync.project import Checkout, Project, resolve_project
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
 
 
@@ -35,29 +34,29 @@ class Explanation:
     `files` and `ignored` are what a directory holds, without the directory itself.
     """
 
-    project: Path
+    project: Project
+    checkout: Checkout
     rules: Rules
-    scan: CheckoutScan
     path: str
     is_directory: bool
-    assignment: Assignment | None
-    file: ScannedFile | None
-    files: list[ScannedFile]
-    ignored: list[IgnoredPath]
-    notes: list[Notice]
-    problems: list[Notice]
+    assignment: Assignment | None = None
+    file: ScannedFile | None = None
+    files: list[ScannedFile] = field(default_factory=list)
+    ignored: list[IgnoredPath] = field(default_factory=list)
+    notes: list[Notice] = field(default_factory=list)
+    problems: list[Notice] = field(default_factory=list)
 
     @property
     def is_special_file(self) -> bool:
         return not self.is_directory and self.assignment is None
 
 
-def explain_path(path: Path, project: Path | None = None) -> Explanation:
+def explain_path(path: Path, project_path: Path | None = None) -> Explanation:
     """Explain a path with the same scan and Rules as a plan of its Project.
 
-    Without `project`, the Project is the nearest git repository above the path, or
-    else the nearest directory with a Rules file. Raises ExplainError or ProjectError if
-    the path or the Project can't be used, and RulesError.
+    Without `project_path`, the Project is that of the nearest Checkout above the path,
+    or else the nearest directory with a Rules file. Raises ExplainError or ProjectError
+    if the path or the Project can't be used, and RulesError.
     """
     try:
         absolute = _without_symlinks_above(path)
@@ -65,72 +64,57 @@ def explain_path(path: Path, project: Path | None = None) -> Explanation:
     except (OSError, RuntimeError) as exc:
         reason = getattr(exc, "strerror", None) or exc
         raise ExplainError(f"{display_path(str(path))}: {reason}") from exc
+    project = resolve_project(project_path or _find_project(absolute))
+    checkout = _find_checkout(project, absolute)
+    rules = load_rules(project.root)
 
-    root = _find_project(absolute) if project is None else _resolve(project)
-    if not absolute.is_relative_to(root):
-        raise ExplainError(
-            f"{display_path(str(absolute))} isn't in {display_path(str(root))}"
-        )
-    rules = load_rules(root)
-    relative = absolute.relative_to(root)
-    name = "" if absolute == root else relative.as_posix()
-    if is_repo(root) and relative.parts[:1] == (".git",):
-        scan = CheckoutScan(root, is_repo(root))
-        git_data = Assignment(
+    parts = absolute.relative_to(checkout.path).parts
+    explanation = Explanation(project, checkout, rules, "/".join(parts), is_directory)
+    if ".git" in parts:
+        if parts[0] != ".git" or not is_repo(checkout.path):
+            raise ExplainError(
+                f"{display_path(str(absolute))} is git data of a nested repository, "
+                "which isn't looked at yet"
+            )
+        explanation.assignment = Assignment(
             HISTORY.name, "git's own data, saved as part of the history"
         )
-        return Explanation(
-            root, rules, scan, name, is_directory, git_data, None, [], [], [], []
-        )
-    if ".git" in relative.parts:
-        raise ExplainError(
-            f"{display_path(name)} is git data of a nested repository, which isn't "
-            "looked at yet"
-        )
-    scan = scan_checkout(root, rules, within=name)
-    return _explain(root, rules, scan, name, is_directory)
+    else:
+        _scan(explanation)
+    return explanation
 
 
-def _explain(
-    project: Path, rules: Rules, scan: CheckoutScan, path: str, is_directory: bool
-) -> Explanation:
-    inside = f"{path}/" if path else ""
-    own_ignored = next(
-        (
-            ignored.assignment
-            for ignored in scan.ignored
-            if ignored.path in (path, inside) and path
-        ),
-        None,
+def _scan(explanation: Explanation) -> None:
+    """Fill in an explanation with what a scan of its path finds."""
+    path = explanation.path
+    scan = scan_checkout(
+        explanation.checkout.path,
+        explanation.rules,
+        worktree=explanation.checkout.worktree,
+        leave_out=explanation.project.separate_directories,
+        within=path,
     )
-    file = next((file for file in scan.files if file.path == path), None)
-    is_special = any(
-        note.path == path and note.code == SPECIAL_FILE for note in scan.notes
+    explanation.problems = scan.problems
+    if explanation.is_directory:
+        inside = f"{path}/" if path else ""
+        explanation.files = scan.files
+        explanation.notes = scan.notes
+        for ignored in scan.ignored:
+            if path and ignored.path == inside:
+                explanation.assignment = ignored.assignment
+            elif ignored.path.startswith(inside):
+                explanation.ignored.append(ignored)
+        return
+
+    explanation.file = next((file for file in scan.files if file.path == path), None)
+    found = explanation.file or next(
+        (ignored for ignored in scan.ignored if ignored.path == path), None
     )
-    if not (is_directory or own_ignored or file or is_special):
-        reasons = [problem.message for problem in scan.problems] or ["not found"]
-        raise ExplainError(f"{display_path(path)}: {reasons[0]}")
-    return Explanation(
-        project=project,
-        rules=rules,
-        scan=scan,
-        path=path,
-        is_directory=is_directory,
-        assignment=file.assignment if file else own_ignored,
-        file=file,
-        files=[found for found in scan.files if found is not file],
-        ignored=(
-            [
-                ignored
-                for ignored in scan.ignored
-                if ignored.path.startswith(inside) and ignored.path != inside
-            ]
-            if is_directory
-            else []
-        ),
-        notes=[] if is_special else scan.notes,
-        problems=scan.problems,
-    )
+    if found is not None:
+        explanation.assignment = found.assignment
+    elif not any(note.code == SPECIAL_FILE for note in scan.notes):
+        reason = scan.problems[-1].message if scan.problems else "it has just vanished"
+        raise ExplainError(f"{display_path(path)}: {reason}")
 
 
 def _without_symlinks_above(path: Path) -> Path:
@@ -138,18 +122,6 @@ def _without_symlinks_above(path: Path) -> Path:
     if path.name in ("", ".."):
         return path.resolve(strict=True)
     return path.parent.resolve(strict=True) / path.name
-
-
-def _resolve(project: Path) -> Path:
-    try:
-        root = project.resolve(strict=True)
-        next(root.iterdir(), None)
-    except (OSError, RuntimeError) as exc:
-        reason = getattr(exc, "strerror", None) or exc
-        raise ProjectError(
-            f"can't read {display_path(str(project))}: {reason}"
-        ) from exc
-    return root
 
 
 def _find_project(path: Path) -> Path:
@@ -164,3 +136,16 @@ def _find_project(path: Path) -> Path:
         f"{display_path(str(path))} isn't in a git repository. If it is in a plain "
         "directory that you back up, name that directory with --project"
     )
+
+
+def _find_checkout(project: Project, path: Path) -> Checkout:
+    """The innermost Checkout that holds a path."""
+    holders = [
+        checkout for checkout in project.checkouts if path.is_relative_to(checkout.path)
+    ]
+    if not holders:
+        raise ExplainError(
+            f"{display_path(str(path))} isn't in a Checkout of the Project "
+            f"{display_path(str(project.root))}"
+        )
+    return max(holders, key=lambda checkout: len(checkout.path.parts))

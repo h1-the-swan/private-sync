@@ -269,6 +269,38 @@ def test_named_project_is_used_instead_of_a_nested_repository(
     assert "nested repository" in in_outer.out
 
 
+def test_path_in_a_linked_worktree(repo: Path, explain) -> None:
+    beside = repo.parent / "beside"
+    nested = repo / "node_modules" / "nested"
+    for number, checkout in enumerate((beside, nested)):
+        git(repo, "worktree", "add", "-q", "-b", f"b{number}", str(checkout))
+        write(checkout / "data" / "a.csv", 10)
+        write(checkout / "large.bin", b"\0" * 20 * KB)
+    write(repo / ".private-sync-rules", "never data/\n")
+    write(beside / ".private-sync-rules", "extras data/\n")
+
+    for checkout in (beside, nested):
+        ruled = explain(checkout / "data" / "a.csv")
+        large = explain(checkout / "large.bin", "--project", str(repo))
+
+        assert ruled.fields["Project"] == f"{repo} (git repository)"
+        assert ruled.fields["Checkout"] == f"worktree {checkout.name}, {checkout}"
+        assert ruled.fields["Path"] == "data/a.csv"
+        assert ruled.reason == "line 1 of .private-sync-rules: never data/"
+        assert (large.layer, large.cut_offs) == ("extras", "extras")
+    assert explain(repo / "new.txt").fields["Checkout"] == "main checkout"
+
+
+def test_path_beside_a_bare_repository_is_in_no_checkout(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(tmp_path / "all" / ".git"))
+    notes = write(tmp_path / "all" / "notes.txt", 10)
+
+    assert main(["explain", str(notes)]) == 2
+    assert "isn't in a Checkout" in capsys.readouterr().err
+
+
 # Errors.
 
 

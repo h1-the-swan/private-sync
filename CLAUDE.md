@@ -58,9 +58,12 @@ binary in `tmp_path` and skip if it's missing.
 
 - `assign` in `layers.py` is a pure function from `FileFacts` to an `Assignment`. Raise
   `ASSIGNMENT_RULES_VERSION` when it, or the way its facts are found, changes a Layer.
-- `scan_checkout` in `checkout.py` finds the files of one Checkout. `plan_project` in
-  `plan.py` combines Checkouts and the history estimate, and is what every command that
-  needs to know a Project's content should use. Only `report.py` formats text.
+- `resolve_project` in `project.py` turns a path into a Project with its Checkouts. See
+  "Finding a Project's Checkouts" below.
+- `scan_checkout` in `checkout.py` finds the files of one Checkout, without those of other
+  Checkouts inside it. `plan_project` in `plan.py` combines Checkouts and the history
+  estimate, and is what every command that needs to know a Project's content should use.
+  Only `report.py` formats text.
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
   `_GitView`), so a large `node_modules` costs one directory listing.
@@ -70,6 +73,24 @@ binary in `tmp_path` and skip if it's missing.
   own git state isn't read.
 - A file name can hold any byte. Paths are `str` with surrogate escapes, as from
   `os.fsdecode`. Print them through `display_path` in `paths.py`.
+
+### Finding a Project's Checkouts (`project.py`)
+
+- `Project.root` identifies a Project: the main checkout, or the path `git worktree list`
+  gives a bare repository. That is the bare directory itself, but for a bare `.git` it is
+  the directory that holds it.
+- Worktrees are read from `<git directory>/worktrees/<name>/`, because `git worktree list`
+  doesn't give their names. `<name>` can differ from the worktree's directory name.
+- A listed directory whose `.git` is damaged or gone is still a Checkout, and scanning it
+  reports the git failure. One that is empty, or that belongs to another repository, is
+  missing.
+- `core.bare` on a `.git` directory that has an index counts as a mistake, and the main
+  checkout is still scanned.
+- With `git init --separate-git-dir`, git doesn't record where the main checkout is. It is
+  found only when starting from it. From a linked worktree it is reported as missing, and
+  the Project is then identified by the git directory.
+- Commands about the whole Project run in the shared git directory. `rev-list --all` and
+  `--indexed-objects` cover the HEAD and index of every Checkout, missing ones included.
 
 ### Discovery and Repo Folders
 
