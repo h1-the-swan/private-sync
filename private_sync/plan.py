@@ -14,13 +14,17 @@ from private_sync.checkout import (
     scan_checkout,
 )
 from private_sync.git_status import GitError
-from private_sync.history import directory_size, estimate_history_size
+from private_sync.history import (
+    count_unpushed_commits,
+    directory_size,
+    estimate_history_size,
+)
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.paths import display_path
+from private_sync.project import MissingCheckout, Project, resolve_project
 
-
-class ProjectError(Exception):
-    """The path can't be used as a Project."""
+MISSING_WORKTREE = "missing-worktree"
+MISSING_MAIN_CHECKOUT = "missing-main-checkout"
 
 
 @dataclass(frozen=True)
@@ -40,13 +44,15 @@ class LayerTotal:
 class Plan:
     """The content of a Project by Layer, over all its Checkouts.
 
-    `history_size` is an estimate in bytes, and None for a plain directory. `problems`
-    are about the Project as a whole, and each Checkout has its own as well.
+    `history_size` is an estimate in bytes, and None for a plain directory.
+    `unpushed_commits` is None if git couldn't count them. `problems` are about the
+    Project as a whole, and each Checkout has its own as well.
     """
 
-    root: Path
+    project: Project
     checkouts: list[CheckoutScan]
-    history_size: int | None
+    history_size: int | None = None
+    unpushed_commits: int | None = None
     problems: list[Notice] = field(default_factory=list)
 
     @property
@@ -72,31 +78,64 @@ class Plan:
         return totals
 
 
-def plan_project(path: Path) -> Plan:
-    """Plan a backup of the repository or plain directory at `path`.
+def plan_project(path: Path, *, include_worktrees: bool = True) -> Plan:
+    """Plan a backup of the Project that `path` belongs to.
 
-    Raises ProjectError if it can't be read at all. Anything less is a problem in the
-    plan.
+    Without `include_worktrees`, the files of linked worktrees are left out, but the
+    history still covers their commits and staged content.
+
+    Raises ProjectError if `path` can't be read at all. Anything less is a problem in
+    the plan.
     """
-    try:
-        root = path.resolve(strict=True)
-        next(root.iterdir(), None)
-    except (OSError, RuntimeError) as exc:
-        reason = getattr(exc, "strerror", None) or exc
-        raise ProjectError(f"can't read {display_path(str(path))}: {reason}") from exc
-    scan = scan_checkout(root)
-    plan = Plan(root, [scan], None)
-    if scan.is_repository:
-        _add_history(plan, scan)
+    project = resolve_project(path)
+    missing = [
+        checkout
+        for checkout in project.missing
+        if include_worktrees or checkout.worktree is None
+    ]
+    # Each Checkout is scanned once, even if it is inside another one.
+    leave_out = [checkout.path for checkout in project.checkouts]
+    if project.git_directory is not None:
+        leave_out.append(project.git_directory)
+    plan = Plan(
+        project,
+        [
+            scan_checkout(
+                checkout.path, worktree=checkout.worktree, leave_out=leave_out
+            )
+            for checkout in project.checkouts
+            if include_worktrees or checkout.worktree is None
+        ],
+        problems=[*project.problems, *map(_missing_checkout, missing)],
+    )
+    if project.git_directory is not None:
+        _add_history(plan, project.git_directory, leave_out)
     return plan
 
 
-def _add_history(plan: Plan, scan: CheckoutScan) -> None:
-    if not any(problem.code == GIT_FAILED for problem in scan.problems):
+def _missing_checkout(checkout: MissingCheckout) -> Notice:
+    where = f" at {display_path(str(checkout.path))}" if checkout.path else ""
+    if checkout.worktree is None:
+        code, name = MISSING_MAIN_CHECKOUT, "main checkout"
+    else:
+        code, name = MISSING_WORKTREE, f"worktree {display_path(checkout.worktree)}"
+    return Notice(code, "", f"missing {name}{where}: {checkout.reason}")
+
+
+def _add_history(plan: Plan, git_directory: Path, checkouts: list[Path]) -> None:
+    main = plan.project.main
+    main_failed = main is not None and any(
+        problem.code == GIT_FAILED
+        for scan in plan.checkouts
+        if scan.worktree is None
+        for problem in scan.problems
+    )
+    if not main_failed:
         try:
-            plan.history_size = estimate_history_size(scan.root)
+            plan.unpushed_commits = count_unpushed_commits(git_directory)
+            plan.history_size = estimate_history_size(git_directory, checkouts)
             return
         except GitError as exc:
             plan.problems.append(git_failure(exc))
     # A backup then copies the git directory.
-    plan.history_size = directory_size(scan.root / ".git")
+    plan.history_size = directory_size(git_directory, checkouts)

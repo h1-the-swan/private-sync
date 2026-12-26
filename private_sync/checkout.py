@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -69,9 +69,13 @@ UNREADABLE = "unreadable"
 
 @dataclass
 class CheckoutScan:
-    """What a Checkout holds. A backup of it is incomplete if there are `problems`."""
+    """What a Checkout holds. A backup of it is incomplete if there are `problems`.
+
+    `worktree` is git's name for a linked worktree, and None for the main checkout.
+    """
 
     root: Path
+    worktree: str | None
     is_repository: bool
     files: list[ScannedFile] = field(default_factory=list)
     ignored: list[IgnoredPath] = field(default_factory=list)
@@ -79,20 +83,27 @@ class CheckoutScan:
     notes: list[Notice] = field(default_factory=list)
 
 
-def scan_checkout(root: Path, *, is_linked_worktree: bool = False) -> CheckoutScan:
+def scan_checkout(
+    root: Path, *, worktree: str | None = None, leave_out: Collection[Path] = ()
+) -> CheckoutScan:
     """Assign every file below `root`, a resolved path. The result is sorted by path.
+
+    `worktree` is git's name for a linked worktree. Directories in `leave_out`, such as
+    other Checkouts, aren't searched.
 
     If git fails, that is a problem in the result, and the files are assigned like those
     of a plain directory.
     """
-    scan = CheckoutScan(root, is_repo(root))
+    # A linked worktree that has lost its `.git` file is one where git fails.
+    scan = CheckoutScan(root, worktree, worktree is not None or is_repo(root))
+    inside = {str(path.relative_to(root)) for path in leave_out if root in path.parents}
     git_view: _GitView | None = None
     if scan.is_repository:
         try:
             git_view = _GitView(root)
         except GitError as exc:
             scan.problems.append(git_failure(exc))
-    _Walk(scan, git_view, is_linked_worktree).run()
+    _Walk(scan, git_view, inside).run()
     for found in (scan.files, scan.ignored, scan.problems, scan.notes):
         found.sort(key=lambda item: item.path)
     return scan
@@ -166,11 +177,11 @@ class _Directory:
 
 class _Walk:
     def __init__(
-        self, scan: CheckoutScan, git_view: _GitView | None, is_linked_worktree: bool
+        self, scan: CheckoutScan, git_view: _GitView | None, leave_out: set[str]
     ) -> None:
         self._scan = scan
         self._git = git_view
-        self._is_linked_worktree = is_linked_worktree
+        self._leave_out = leave_out
         self._root = str(scan.root)
 
     def run(self) -> None:
@@ -209,7 +220,8 @@ class _Walk:
                 continue
             path = directory.child(entry.name)
             if entry.is_dir(follow_symlinks=False):
-                subdirectories.append(replace(directory, path=path))
+                if path not in self._leave_out:
+                    subdirectories.append(replace(directory, path=path))
             else:
                 self._add_file(entry, path, directory)
         return subdirectories
@@ -263,7 +275,7 @@ class _Walk:
             git_state=state or directory.git_state,
             size=info.st_size,
             built_in_ignore=directory.built_in_ignore or ignored_file(entry.name),
-            in_linked_worktree=self._is_linked_worktree,
+            in_linked_worktree=self._scan.worktree is not None,
         )
         if is_regular and depends_on_text(facts):
             facts = replace(facts, is_text=_is_text(entry.path))

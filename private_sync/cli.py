@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 
 from private_sync.old_usage import replacement_message
-from private_sync.plan import ProjectError, plan_project
+from private_sync.plan import plan_project
+from private_sync.project import ProjectError
 from private_sync.report import render_plan
 
 
@@ -31,7 +32,7 @@ def _print(text: str) -> None:
 
 def _preview(args: argparse.Namespace) -> int:
     try:
-        plan = plan_project(args.project)
+        plan = plan_project(args.project, include_worktrees=args.worktrees)
     except ProjectError as exc:
         print(f"private-sync: error: {exc}", file=sys.stderr)
         return 2
@@ -66,7 +67,15 @@ def main(argv: list[str] | None = None) -> int:
         "problem that would leave a backup incomplete; 2, there is nothing to show.",
     )
     preview.add_argument(
-        "project", type=Path, help="a git repository or a plain directory"
+        "project",
+        type=Path,
+        help="any Checkout of a git repository, a bare repository or a plain directory",
+    )
+    preview.add_argument(
+        "--no-worktrees",
+        dest="worktrees",
+        action="store_false",
+        help="leave out the files of linked worktrees",
     )
     preview.set_defaults(run=_preview)
 
