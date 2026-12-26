@@ -270,11 +270,13 @@ def test_rules_of_a_bare_repository_are_in_its_directory(
     source = make_repo(tmp_path / "source", {"a.txt": 10})
     bare = tmp_path / name
     git(tmp_path, "clone", "-q", "--bare", str(source), str(bare))
+    if bare.name == ".bare":
+        write(bare.parent / ".git", "gitdir: ./.bare\n")
     first = tmp_path / "first"
     git(bare, "worktree", "add", "-q", str(first))
     write(first / "new.txt", 10)
-    # git lists a bare `.git` under the directory that holds it.
-    root = bare.parent if bare.name == ".git" else bare
+    # A Project kept in `.git` or `.bare` is identified by the directory that holds it.
+    root = bare if bare.name == "project.git" else bare.parent
     write(root / ".private-sync-rules", "extras new.txt\n")
 
     result = preview(first)

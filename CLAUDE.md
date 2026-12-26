@@ -103,9 +103,9 @@ binary in `tmp_path` and skip if it's missing.
 
 ### Finding a Project's Checkouts (`project.py`)
 
-- `Project.root` identifies a Project: the main checkout, or the path `git worktree list`
-  gives a bare repository. That is the bare directory itself, but for a bare `.git` it is
-  the directory that holds it.
+- `Project.root` identifies a Project: the main checkout, or the bare directory of a bare
+  repository. A bare `.git`, or a `.bare` that a `.git` file beside it points at, is
+  identified by the directory that holds it (`_bare_root`).
 - Worktrees are read from `<git directory>/worktrees/<name>/`, because `git worktree list`
   doesn't give their names. `<name>` can differ from the worktree's directory name.
 - A listed directory whose `.git` is damaged or gone is still a Checkout, and scanning it

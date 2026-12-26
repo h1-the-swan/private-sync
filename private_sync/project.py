@@ -11,6 +11,7 @@ from private_sync.checkout import GIT_FAILED, Notice
 from private_sync.discovery import is_repo
 from private_sync.git_status import GitError, run_git
 from private_sync.paths import display_path
+from private_sync.rules import RULES_FILE_NAME
 
 MOVED_WORKTREE = "moved-worktree"
 OUTSIDE_CHECKOUTS = "outside-checkouts"
@@ -48,8 +49,8 @@ class MissingCheckout:
 class Project:
     """A repository with its Checkouts, or a plain directory.
 
-    `root` identifies the Project: the path of its main checkout, or the path git lists
-    for a bare repository. `git_directory` is the one all Checkouts share. It is None
+    `root` identifies the Project: the path of its main checkout, or `_bare_root` of a
+    bare repository. `git_directory` is the one all Checkouts share. It is None
     for a plain directory, which is its own main checkout. `main` is None in a bare
     repository, and when the main checkout is in `missing`. `worktrees` and `missing`
     are sorted by git's name.
@@ -138,10 +139,7 @@ def _resolve_repository(start: Path) -> Project:
     if isinstance(main, Checkout):
         project = Project(main.path, git_directory, main)
     elif main is None:
-        # git lists a bare repository in `.git` under the directory that holds it.
-        is_dot_git = git_directory.name == ".git"
-        root = git_directory.parent if is_dot_git else git_directory
-        project = Project(root, git_directory, None)
+        project = Project(_bare_root(git_directory), git_directory, None)
     else:
         root = main.path or git_directory
         project = Project(root, git_directory, None, missing=[main])
@@ -159,6 +157,20 @@ def _resolve_repository(start: Path) -> Project:
             )
         )
     return project
+
+
+def _bare_root(git_directory: Path) -> Path:
+    """The path that identifies a bare repository.
+
+    That is the directory holding it if it is kept there as `.git`, or as `.bare` with a
+    `.git` file that points at it.
+    """
+    parent = git_directory.parent
+    if git_directory.name == ".git" or (
+        git_directory.name == ".bare" and _linked_git_directory(parent) == git_directory
+    ):
+        return parent
+    return git_directory
 
 
 def _git_directory(start: Path, option: str) -> Path:
@@ -318,7 +330,7 @@ def _outside(directory: Path, covered: set[Path], prefix: str = "") -> Iterator[
         return
     for entry in entries:
         path = Path(entry.path)
-        if path in covered or (not prefix and entry.name == ".git"):
+        if path in covered or (not prefix and entry.name in (".git", RULES_FILE_NAME)):
             continue
         if entry.is_dir(follow_symlinks=False):
             name = f"{prefix}{entry.name}/"

@@ -150,8 +150,8 @@ one that git doesn't ignore, is kept even inside a directory called `build`.
 ## Rules
 
 To move files to another Layer, or leave them out, write a `.private-sync-rules` file in the
-main checkout. For a bare repository, put it in the repository's own directory, the one
-`preview` shows as the Project. The same file applies to every worktree. A Rules file in a
+main checkout. For a bare repository, put it in the directory that `preview` shows as the
+Project. The same file applies to every worktree. A Rules file in a
 linked worktree isn't read.
 
 ```text
@@ -258,8 +258,10 @@ has no remote-tracking branches, so all its commits are counted. So is a commit 
 remote has only under a tag.
 
 A bare repository has no main checkout, so its large files are all in `extras`. If it is
-kept inside a project directory, with a `.git` file or as `.git`, files in that directory
-that aren't in a worktree are listed as a note and aren't counted.
+kept in a project directory as `.git`, or as `.bare` with a `.git` file that points at it,
+the Project is that directory. Files there that aren't in a worktree are listed as a note
+and aren't counted. Any other bare repository, such as `api.git`, is a Project of its own
+name.
 
 Symlinks are counted as links and never followed. Sockets, pipes and devices are listed as
 notes, because they can't be saved.

@@ -275,7 +275,7 @@ def test_bare_repository_has_only_linked_worktrees(
     result = preview(first)
 
     assert result.code == 0
-    root = bare.parent if bare.name == ".git" else bare
+    root = bare if bare.name == "project.git" else bare.parent
     assert f"Project: {root} (bare git repository)" in result.out
     assert "Checkouts: 2 linked worktrees" in result.out
     assert result.layer("unsaved") == ("1", "20 B")
@@ -297,12 +297,29 @@ def test_files_beside_a_bare_repository_are_mentioned(tmp_path: Path, preview) -
     write(project / ".git", "gitdir: ./.bare\n")
     git(project, "worktree", "add", "-q", "--orphan", "trees/main")
     write(project / ".env", 10)
+    # Its text is recorded, although it is in no Checkout.
+    write(project / ".private-sync-rules", "never *.tmp\n")
     write(project / "notes" / "a.md", 10)
     write(project / "trees" / "todo.txt", 10)
 
     result = preview(project)
 
     assert ": .env, notes/, trees/todo.txt\n" in result.section("Notes")
+
+
+@pytest.mark.parametrize(
+    ("location", "pointer"),
+    [("project/.bare", None), ("project/project.git", "gitdir: project.git\n")],
+)
+def test_other_bare_repositories_are_identified_by_their_own_directory(
+    location: str, pointer: str | None, tmp_path: Path, preview
+) -> None:
+    bare = tmp_path / location
+    git(tmp_path, "init", "-q", "--bare", str(bare))
+    if pointer is not None:
+        write(bare.parent / ".git", pointer)
+
+    assert f"Project: {bare} (bare git repository)" in preview(bare).out
 
 
 def test_worktrees_inside_a_shallow_bare_repository(tmp_path: Path, preview) -> None:

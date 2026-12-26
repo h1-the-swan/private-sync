@@ -33,7 +33,8 @@ The location scheme above still applies, with these changes:
   mirror. A run adds a file to it and doesn't touch the older ones, unless the user has set a
   number of Archives to keep.
 - The path comes from the Project's main checkout, or from the bare directory of a bare
-  repository. A run started in a linked worktree therefore writes to the same Repo Folder as
+  repository. If that is `<project>/.git`, or `<project>/.bare` with a `.git` file pointing
+  at it, the path is that of `<project>`. A run started in a linked worktree therefore writes to the same Repo Folder as
   one started in the main checkout.
 - Separate Repo Folders still matter. Archives of different Projects in one folder could be
   confused with each other, and old Archives are counted and deleted per Project.
