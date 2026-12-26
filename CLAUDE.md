@@ -38,7 +38,8 @@ binary in `tmp_path` and skip if it's missing.
 8. **An Archive can be opened with `age` and `tar` alone**, and explains how to restore it
    and what it leaves out.
 9. **Problems are never silent.** Exit code 0 means everything asked for was saved, 1 means
-   an Archive was saved with a problem, and 2 means nothing was saved.
+   an Archive was saved with a problem, and 2 means nothing was saved. For `verify` and
+   `restore`, 1 means that the Archive is intact or restored, with a problem from then or now.
 10. **Keep runtime dependencies minimal.** Prefer the standard library, and ask before adding
     a dependency. Dev dependencies stay pytest, black and ruff.
 11. **JSON output validates** against its schema in `schemas/`. There is no `jsonschema`
@@ -52,6 +53,10 @@ binary in `tmp_path` and skip if it's missing.
   form and removed options, also after a subcommand, and says what replaces them. Don't
   reuse a removed option's name.
 - Commands are added in `main`, and the help lists a command only once it exists.
+- With `--json`, `_report_as_json` prints exactly one document, whatever goes wrong.
+  `_Parser.error` raises `_UsageError` so that this covers argparse too. A command returns
+  its text and `main` prints it, so an error can't follow half a document.
+- An error that stops `preview` or `explain` is a `CodedError` from `errors.py`.
 - Print error messages that may quote the config or `age` through `without_keys` in
   `encryption.py`. A private key must never be shown, and a public one only by `keygen`.
 - An uncaught exception makes Python exit with 1, which stands for an Archive with a problem.
@@ -74,7 +79,7 @@ binary in `tmp_path` and skip if it's missing.
 - `scan_checkout` in `checkout.py` finds the files of one Checkout, without those of other
   Checkouts inside it. `plan_project` in `plan.py` combines Checkouts and the history
   estimate, and is what every command that needs to know a Project's content should use.
-  Only `report.py` formats text.
+  Only `report.py` and `archive_report.py` format text.
 - `preview_plan` in `preview.py` adds what only `preview` needs, as data with stable codes.
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
@@ -136,14 +141,31 @@ binary in `tmp_path` and skip if it's missing.
   create files beside them. `find_databases` searches only part of an Ignored directory, so
   that a large `node_modules` stays cheap.
 
+### JSON output (`json_output.py`, `file_facts.py`)
+
+- `schemas/private-sync-output.schema.json` covers both commands and errors, and is the one
+  place that describes the stable codes, including those only an Archive's manifest uses.
+  `tests/test_codes.py` finds the codes in the source, so pass a constant to `Notice` and the
+  other classes that take one, and describe a new code in the schema.
+- The content is in a field named by `document`. A run over several Projects can get a
+  document of its own kind, with a list whose entries follow the `preview` definition.
+- Write every path, pattern and name through `portable_path`, and every message through
+  `_message`. A document must not hold lone surrogates, which many JSON parsers replace. The
+  manifest does hold them, in place of bytes that aren't UTF-8.
+- Every list needs an order that doesn't depend on the file system, and a long one goes
+  through `_cut`. Problems and notes ignore a `--top` below 20, so none are hidden by it.
+- `gitignore_rules` in `git_status.py` runs `git check-ignore` once for each Checkout, with
+  all paths. `git check-ignore -v` also reports lines that bring a path back.
+- `ScannedFile.modified_ns` is only for information, and is left out of comparisons.
+
 ### Encryption and config (`encryption.py`, `config.py`)
 
 - Only `encryption.py` knows that the tool is `age`. That includes its file suffix, the
   command in the restore instructions and what counts as a valid key.
 - `age` exits with 0 even if it received only part of the input. `encrypting` compares the
   size of its output with what the file format prescribes for the number of bytes written.
-- The public key reaches `age` through a pipe, because arguments show up in the process list.
-  `age` runs without a `PATH`, so it can't use a plugin.
+- Keys reach `age` through a pipe, because arguments show up in the process list. `age`
+  encrypts without a `PATH`, so it can't use a plugin.
 - `age-keygen` makes post-quantum keys by default only since 1.4.0, so `-pq` is passed.
 - A version that can't be read, such as `(devel)`, is accepted. `check_encryption` tries the
   key before anything is written.
@@ -191,6 +213,34 @@ binary in `tmp_path` and skip if it's missing.
 - Not saved yet: shallow and partial clones and damaged repositories are refused if the
   history is included, and nested repositories and files with a git filter are problems.
 
+### Reading an Archive (`archive_reader.py`, `checked_archive.py`, `rebuild.py`, `restore.py`, `verify.py`)
+
+- An Archive is untrusted input, because `age` doesn't show who made it. `open_archive` in
+  `checked_archive.py` is the way to read one: it unpacks into a private directory, checks
+  every name, and compares all content with the manifest. Nothing is used before that.
+- `archive_reader.py` writes the entries itself and doesn't use tarfile's extraction filters,
+  which differ between Python versions. Everything is created exclusively, and directories
+  only through `_make_directory`. That also finds names that clash on the file system in use.
+- tarfile takes a damaged header, or a missing end, for the end of the Archive. `_StrictEntry`,
+  `_Content` and the check of the empty blocks at the end find those. The stream is read to
+  its very end, because the gzip checksum and the last part of `age` come there.
+- `manifest_reader.py` lets only values pass that are safe as a path or an argument to git. A
+  new field that is used as either needs such a check. Bring anything from an Archive through
+  `printable` or `display_path` before printing it.
+- Everything git does with content from an Archive goes through `run_git(..., isolated=True)`,
+  which ignores the user's config, hooks, templates and filters. No setting from an Archive
+  goes into a rebuilt repository, apart from the names and URLs of remotes.
+- `is_git_name` keeps files out of `.git`, and `_nested_place` in `restore.py` keeps worktrees
+  out of git directories, where a file could become a hook.
+- `restore` works in the destination, because moving within a file system needs no extra room
+  and git records absolute paths of worktrees. The directory `UNFINISHED` is there until the
+  end, and a failure removes everything that was created.
+- `link_worktree` writes git's record of a worktree by hand, since `git worktree add` picks the
+  name itself.
+- `check_objects` accepts what `git fsck` says about whole objects that break a rule of git's
+  format. Old programs made such objects, and a faithful copy has them too.
+- `tests/archive_forgery.py` makes changed Archives.
+
 ### Finding a Project's Checkouts (`project.py`)
 
 - `Project.root` identifies a Project: the main checkout, or the bare directory of a bare
@@ -225,6 +275,8 @@ binary in `tmp_path` and skip if it's missing.
 
 ### Running git (`git_status.py`)
 
+- What git prints on failure can quote its config. `run_git` puts it in a `GitError` only
+  after `hide_credentials`.
 - A directory counts as a git repository only when `<directory>/.git` exists (`is_repo` in
   `discovery.py`). A plain directory inside some parent repository (a dotfiles repo at
   `$HOME`, say) is treated as a plain directory, with no warning. A `.git` that git rejects

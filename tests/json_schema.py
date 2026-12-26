@@ -30,7 +30,9 @@ def validate(
         "$id",
         "$defs",
         "title",
+        "description",
         "$ref",
+        "anyOf",
         "type",
         "const",
         "enum",
@@ -46,6 +48,16 @@ def validate(
     if "$ref" in schema:
         name = schema["$ref"].removeprefix("#/$defs/")
         validate(value, root["$defs"][name], root, where)
+    if "anyOf" in schema:
+        errors = []
+        for option in schema["anyOf"]:
+            try:
+                validate(value, option, root, where)
+                break
+            except AssertionError as exc:
+                errors.append(str(exc))
+        else:
+            raise AssertionError(f"{where}: matches nothing in anyOf: {errors}")
     if "type" in schema:
         types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
         matches = any(

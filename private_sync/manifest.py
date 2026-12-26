@@ -30,10 +30,6 @@ def manifest_document(backup: Backup) -> str:
 
 def _manifest(backup: Backup) -> dict:
     project = backup.plan.project
-    if project.is_bare:
-        kind = "bare-repository"
-    else:
-        kind = "repository" if project.is_repository else "directory"
     return {
         "schema_version": SCHEMA_VERSION,
         "private_sync_version": __version__,
@@ -43,7 +39,8 @@ def _manifest(backup: Backup) -> dict:
         "project": {
             "name": project.root.name,
             "path": str(project.root),
-            "kind": kind,
+            "kind": project.kind,
+            "git_directory": project.git_directory and str(project.git_directory),
         },
         "cut_off": backup.cut_off.name,
         "layers": [layer.name for layer in backup.layers],

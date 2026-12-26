@@ -15,11 +15,16 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO
 
+from private_sync.paths import display_path
+
 # Added to the name of an encrypted file.
 SUFFIX = ".age"
 
 _MINIMUM_VERSION = (1, 3, 0)
 REQUIREMENT = "`age` version 1.3.0 or later (https://age-encryption.org)"
+
+_SIGNATURE = b"age-encryption.org/"
+SIGNATURE_LENGTH = len(_SIGNATURE)
 
 # Prints the decrypted content of ARCHIVE. For the restore instructions.
 DECRYPT_COMMAND = "age --decrypt -i PRIVATE-KEY-FILE ARCHIVE"
@@ -37,6 +42,8 @@ _ANY_KEY = re.compile(r"AGE-(PLUGIN-|SECRET-KEY-)[A-Z0-9+-]*|age1[a-z0-9+-]{8,}"
 
 _CHUNK_SIZE = 64 * 1024
 _TAG_SIZE = 16
+# Less than any system's pipe holds, and room for many keys.
+_MAX_KEY_FILE_SIZE = 16_000
 _NONCE_SIZE = 16
 
 
@@ -46,6 +53,11 @@ class EncryptionError(Exception):
 
 def holds_private_key(text: str) -> bool:
     return _PRIVATE_KEY.search(text) is not None
+
+
+def is_encrypted(first_bytes: bytes) -> bool:
+    """Whether a file that starts like this was made by `encrypting`."""
+    return first_bytes.startswith(_SIGNATURE)
 
 
 def without_keys(text: str) -> str:
@@ -186,16 +198,11 @@ def decrypting(source: BinaryIO, private_key_file: Path) -> Iterator[BinaryIO]:
     What is read from it can be trusted only once the context ended without an error.
     Raises EncryptionError.
     """
-    process = subprocess.Popen(
-        [
-            _find_program("age"),
-            "--decrypt",
-            "-i",
-            os.path.abspath(private_key_file),
-        ],
+    process = _start_with_key(
+        ["--decrypt", "--identity"],
+        _read_private_key(private_key_file),
         stdin=source,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
     )
     assert process.stdout is not None
     try:
@@ -206,14 +213,46 @@ def decrypting(source: BinaryIO, private_key_file: Path) -> Iterator[BinaryIO]:
         # Damage in the file tends to show first as an error in what reads the stream.
         errors = _stop(process, seconds_to_finish=1)
         if process.returncode > 0:
-            raise EncryptionError(f"decrypting failed: {_reason(errors)}") from exc
+            raise _decryption_error(errors, private_key_file) from exc
         raise
     except BaseException:
         _stop(process)
         raise
     errors = _stop(process, seconds_to_finish=None)
     if process.returncode != 0:
-        raise EncryptionError(f"decrypting failed: {_reason(errors)}")
+        raise _decryption_error(errors, private_key_file)
+
+
+def _read_private_key(path: Path) -> bytes:
+    where = display_path(str(path))
+    try:
+        # A pipe works too, such as one from a password manager.
+        with open(path, "rb") as file:
+            content = file.read(_MAX_KEY_FILE_SIZE + 1)
+    except OSError as exc:
+        reason = f"can't read the private key file {where}: {exc.strerror}"
+        raise EncryptionError(reason) from exc
+    text = content.decode(errors="replace")
+    # `age` can protect a key file with a passphrase, and then asks for it.
+    is_protected = is_encrypted(content) or "BEGIN AGE ENCRYPTED FILE" in text
+    if len(content) <= _MAX_KEY_FILE_SIZE and (is_protected or holds_private_key(text)):
+        return content
+    if _PUBLIC_KEY.search(text):
+        raise EncryptionError(
+            f"{where} holds a public key. Only the private key opens an Archive"
+        )
+    raise EncryptionError(f"{where} isn't a file with a private key")
+
+
+def _decryption_error(errors: bytes, private_key_file: Path) -> EncryptionError:
+    if b"no identity matched" in errors:
+        return EncryptionError(
+            f"the private key in {display_path(str(private_key_file))} doesn't open "
+            "this Archive, which was encrypted to another key"
+        )
+    return EncryptionError(
+        f"the Archive is damaged or can't be decrypted: {_reason(errors)}"
+    )
 
 
 class _CountingStream:
@@ -233,26 +272,30 @@ class _CountingStream:
 
 
 def _start_encrypting(public_key: str, output: BinaryIO | int) -> subprocess.Popen:
+    return _start_with_key(
+        ["--encrypt", "--recipients-file"],
+        public_key.encode() + b"\n",
+        stdin=subprocess.PIPE,
+        stdout=output,
+        # Without a PATH, a version that doesn't know this kind of key can't look for a
+        # plugin that does.
+        env={**os.environ, "AGE_PQC_REQUIRED": "YES", "PATH": ""},
+    )
+
+
+def _start_with_key(options: list[str], key: bytes, **settings) -> subprocess.Popen:
+    """Start `age`. The last option is the one that takes a file with a key."""
     # Other users can see the arguments of a program, so the key goes through a pipe,
     # which holds much more than the length of a key.
     reader, writer = os.pipe()
     try:
         with open(writer, "wb") as file:
-            file.write(public_key.encode() + b"\n")
+            file.write(key)
         return subprocess.Popen(
-            [
-                _find_program("age"),
-                "--encrypt",
-                "--recipients-file",
-                f"/dev/fd/{reader}",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=output,
+            [_find_program("age"), *options, f"/dev/fd/{reader}"],
             stderr=subprocess.PIPE,
             pass_fds=(reader,),
-            # Without a PATH, a version that doesn't know this kind of key can't look
-            # for a plugin that does.
-            env={**os.environ, "AGE_PQC_REQUIRED": "YES", "PATH": ""},
+            **settings,
         )
     finally:
         os.close(reader)

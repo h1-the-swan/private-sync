@@ -9,6 +9,7 @@ from pathlib import Path
 
 from private_sync.checkout import GIT_FAILED, Notice
 from private_sync.discovery import is_repo
+from private_sync.errors import CodedError, path_error_code
 from private_sync.git_status import GitError, run_git
 from private_sync.paths import display_path
 from private_sync.rules import RULES_FILE_NAME
@@ -20,7 +21,7 @@ UNLISTED_CHECKOUT = "unlisted-checkout"
 _MAX_NAMES = 5
 
 
-class ProjectError(Exception):
+class ProjectError(CodedError):
     """The path can't be used as a Project."""
 
 
@@ -77,6 +78,13 @@ class Project:
         )
 
     @property
+    def kind(self) -> str:
+        """The kind of Project, as the JSON documents name it."""
+        if self.is_bare:
+            return "bare-repository"
+        return "repository" if self.is_repository else "directory"
+
+    @property
     def checkouts(self) -> list[Checkout]:
         """The main checkout, if there is one, and then the linked worktrees."""
         return [*([self.main] if self.main else []), *self.worktrees]
@@ -101,7 +109,8 @@ def resolve_project(path: Path) -> Project:
         next(start.iterdir(), None)
     except (OSError, RuntimeError) as exc:
         reason = getattr(exc, "strerror", None) or exc
-        raise ProjectError(f"can't read {display_path(str(path))}: {reason}") from exc
+        message = f"can't read {display_path(str(path))}: {reason}"
+        raise ProjectError(message, path_error_code(exc)) from exc
     has_git = is_repo(start)
     if not has_git and not _looks_like_git_directory(start):
         return Project(start, None, Checkout(start))

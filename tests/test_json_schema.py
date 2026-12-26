@@ -8,6 +8,7 @@ SCHEMA = {
     "properties": {
         "version": {"const": "1.0"},
         "warning": {"type": ["string", "null"]},
+        "code": {"anyOf": [{"const": "a", "description": "A."}, {"const": "b"}]},
         "ignored": {"type": "array", "items": {"$ref": "#/$defs/ignored"}},
     },
     "$defs": {
@@ -27,7 +28,9 @@ SCHEMA = {
 def test_matching_document_is_accepted() -> None:
     entry = {"path": "a", "kind": "file", "size": 0}
 
-    validate({"version": "1.0", "warning": None, "ignored": [entry]}, SCHEMA)
+    validate(
+        {"version": "1.0", "warning": None, "code": "b", "ignored": [entry]}, SCHEMA
+    )
 
 
 @pytest.mark.parametrize(
@@ -35,6 +38,7 @@ def test_matching_document_is_accepted() -> None:
     [
         ({"version": "2.0"}, "version"),
         ({"warning": 3}, "warning"),
+        ({"code": "c"}, r"code: matches nothing in anyOf"),
         ({"extra": 1}, "unexpected"),
         ({"ignored": [{}]}, r"ignored\[0\]: missing 'path'"),
         ({"ignored": [{"path": "a", "kind": "socket"}]}, "socket"),

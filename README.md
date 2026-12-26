@@ -1,8 +1,7 @@
 # private-sync
 
 > **This version is being rebuilt.** It will save a whole Project as dated, encrypted
-> Archives, but it isn't finished. `restore` and `verify` don't exist yet, and stashes and
-> some other git state aren't saved yet. Apart from [Built-in Ignores](#built-in-ignores),
+> Archives, but it isn't finished. Stashes and some other git state aren't saved yet. Apart from [Built-in Ignores](#built-in-ignores),
 > [Rules](#rules), [Installation](#installation-editable), [Usage](#usage) and
 > [Development](#development), this page still describes version 0.1.0.
 
@@ -214,7 +213,7 @@ them.
 private-sync needs Python 3.11 or later, and `git` for Projects that are git
 repositories (2.31 or later). There are no Python dependencies.
 
-`backup` and `keygen` need the [`age`](https://age-encryption.org) program, version 1.3.0 or
+`backup`, `keygen`, `verify` and `restore` need the [`age`](https://age-encryption.org) program, version 1.3.0 or
 later, with its `age-keygen`. Some distributions package an older one: Ubuntu 24.04 has
 1.1.1, which can't use the keys that private-sync needs. The `age` website has downloads.
 `preview` and `explain` work without it.
@@ -265,8 +264,8 @@ doesn't need it.
 one, and could replace yours with a fake. Don't store it next to your Archives. private-sync
 never writes it to a Target or a log. This is a precaution and proves nothing about an
 Archive: `age` doesn't record
-[who encrypted a file](https://words.filippo.io/age-authentication/). The planned `verify`
-command will show that an Archive is intact. It can't show who made it.
+[who encrypted a file](https://words.filippo.io/age-authentication/).
+[`verify`](#verify) shows that an Archive is intact. It can't show who made it.
 
 Only post-quantum keys, which start with `age1pq1`, are accepted. Files encrypted to older
 `age` keys or to SSH keys
@@ -402,6 +401,71 @@ see how the outer repository treats a file in a repository nested inside it.
 A symlink is explained as a link. The exit code is 0, 1 if the path has a problem that
 would leave a backup incomplete, or 2 if there is nothing to explain.
 
+### For AI Agents
+
+`preview --json` and `explain --json` print one JSON document to standard output, and
+nothing else. They change nothing in the Project, need no setup and don't use the network, so
+an agent can run them freely. `backup` and `keygen` do write files, so run those only when the
+user asks for it.
+
+The format is described in
+[`schemas/private-sync-output.schema.json`](schemas/private-sync-output.schema.json), with
+every field and every stable code. Read it before you use the output. In short:
+
+- `document` is `preview`, `explanation` or `error`, and names the field with the content. An
+  error has a `code` and a `message`, and exit code 2. This includes a wrong command line.
+  `--help` still prints text.
+- Act on codes, which are stable. Messages may be reworded.
+- Sizes are bytes. What is an estimate says so.
+- A long list is cut at `--top N`, 10 by default. It has the entries in `items`, and the
+  number and size of the rest in `omitted`.
+- A path that starts with a double quote is quoted like in git's output, because it isn't
+  valid UTF-8 or itself starts with a double quote. The schema says how to turn it back into
+  the name, and into a line for the Rules.
+- Two runs on an unchanged Project print the same bytes, so you can compare them with `diff`.
+
+To help a user choose what to back up:
+
+1. **Look at the Project.** Check `has_problems`, then `cut_offs` for the size of each
+   possible backup, `large_items` for what makes it large, and `databases` for data that a
+   smaller backup would leave out.
+
+   ```bash
+   private-sync preview ~/code/api --json > before.json
+   ```
+
+2. **Look closer** at a path if you need to know what is in it, or why it is in its Layer.
+
+   ```bash
+   private-sync explain ~/code/api/data/raw --json
+   ```
+
+3. **Try Rules without writing them.** Each large item has `suggestions` to start from.
+   `--rules -` takes the place of the Project's own Rules, so put those first. `rules.file` in
+   the preview is where they are, if `file_exists` is true.
+
+   ```bash
+   (cat ~/code/api/.private-sync-rules; echo; echo 'extras /data/raw/') |
+     private-sync preview ~/code/api --json --rules - > after.json
+   ```
+
+4. **Compare** `cut_offs` in the two documents, and check that `warnings` has nothing new. A
+   line can have no effect or match more than you meant. Rules apply to every worktree.
+
+5. **Show the user the lines you propose**, with what each one saves at the Cut-off they use,
+   and write them to the Rules file only if they agree.
+
+**Leave it to the user whether content can be made again.** A suggestion with
+`needs_confirmation` puts the content in no backup at all. Each large item has facts that help
+you explain it: its extensions, its newest modification time, the `.gitignore` line that covers
+it, and which other worktrees have it. They are hints. A gitignored directory of results may
+have taken weeks to compute, and a copy in another worktree may differ. If the user isn't
+sure, propose `extras`, which keeps the content in the largest backup.
+
+File contents never appear in the output, apart from lines of the Rules and of `.gitignore`
+files. Credentials are removed from URLs. Names of files, worktrees and remotes do
+appear.
+
 ### Backup
 
 ```bash
@@ -471,9 +535,80 @@ on the Target and temporary files in the cache directory. The next backup of the
 removes them, once that Target is available. If the cache directory was emptied in the
 meantime, delete the `.partial` file yourself. It can't be used.
 
-### Open an Archive
+### Verify
 
-`HOW-TO-RESTORE.txt` beside the Archives has the commands. They need only `age` and `tar`:
+```bash
+private-sync verify ARCHIVE --key private-sync-key.txt
+```
+
+This unpacks an Archive to a temporary directory, compares every file with the checksums in
+its manifest, rebuilds the git history, runs `git fsck` on it and compares the refs. It
+leaves nothing behind. An Archive made with `encrypt = false` needs no `--key`. The key file
+can also be a pipe, such as `--key <(your-password-manager ...)`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | the Archive is intact |
+| 1 | the Archive is intact, but a problem when it was saved leaves it incomplete. The problems are listed again |
+| 2 | the Archive is damaged, or it couldn't be checked, for example with the wrong key or too little space |
+
+**An intact Archive isn't proof of who made it.** Someone who has your public key can make
+one that passes.
+
+`verify` needs room for everything in the Archive, which is often several times larger than
+its file, in `~/.cache/private-sync`. It compares the free space with the size of the Archive
+before it starts, and with each file before writing it. Set `XDG_CACHE_HOME` to use a
+directory on another drive.
+
+### Restore
+
+```bash
+private-sync restore ARCHIVE ~/restored --key private-sync-key.txt
+```
+
+The directory must be empty. One that doesn't exist is created, if the directory above it
+exists. The Project goes into a directory of its own there, with the name it had:
+
+- The main checkout is in `~/restored/api`, on the branch it was on, with the unsaved work and
+  private files put over it. A bare repository has the same layout as before, and gets its
+  Rules file back.
+- A linked worktree that was inside another checkout is in the same place in it. Any other one
+  is beside the main checkout, under the name of its directory. If two have the same name,
+  the later ones get git's name for the worktree, or a number. The output lists all places.
+- An absolute symlink that led into the Project now leads to the restored copy. All others are
+  kept as they were, and those that lead outside the Project are listed. So are committed
+  symlinks with an absolute path into the Project, because changing one would be an edit.
+- An Archive without `history` gives directories with only the saved files, and names the
+  commits they belong to.
+
+The files are checked against the manifest first. A restore that fails or is interrupted
+removes what it wrote. If it is killed, a directory called `restore-not-finished` stays there,
+and nothing beside it can be relied on.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | everything in the Archive was restored |
+| 1 | the Project was restored, but the Archive was saved with a problem, or something couldn't be put back as it was, such as a remote or a file's mode |
+| 2 | nothing was restored |
+
+These differ from the original:
+
+- Remotes have no passwords or tokens. The upstream of each branch, stashes, staged content,
+  git's config and hooks aren't in Archives yet.
+- Files that were deleted without a commit are back.
+- Directories can always be written to by you, also if they were read-only.
+- Files that ran with the rights of their owner or group (setuid and setgid) lose that.
+- Committed files without changes have the modification time of the restore. Files that go
+  through a git filter, such as Git LFS, have what git stores until you run the filter.
+
+Restoring and verifying run nothing that is in the Archive, and use none of your git settings,
+hooks or filters. An Archive can still hold programs, as any repository can. If you don't know
+where one comes from, look at it before you use what is in it.
+
+### Open an Archive by Hand
+
+You don't need private-sync to open an Archive. `HOW-TO-RESTORE.txt` beside the Archives has
+the commands, which use only `age` and `tar`. This is also the way to look at a damaged one:
 
 ```bash
 mkdir unpacked
@@ -485,7 +620,7 @@ An Archive holds:
 - `main/` and `worktrees/<name>/`: the saved files of each checkout
 - `git/history.bundle`: a [git bundle](https://git-scm.com/docs/git-bundle) with every
   branch, tag and other ref, and the commit of each detached HEAD
-- `RESTORE.md`: the commands that rebuild this Project
+- `RESTORE.md`: the commands that rebuild this Project with `git` and `tar`
 - `NOT-INCLUDED.md`: what was left out, and why
 - `manifest.json`: the Layer, reason and SHA-256 checksum of each file, and the refs. Its
   schema is `schemas/private-sync-manifest.schema.json`

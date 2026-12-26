@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import stat
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from private_sync.checkout import CheckoutScan, IgnoredPath
 from private_sync.ignored_content import walk_ignored
@@ -66,12 +66,14 @@ def check_rules(plan: Plan, separate_directories: Collection[str]) -> list[RuleW
     for rule in plan.rules.rules:
         if rule.line in with_effect:
             continue
-        code, message = _describe(rule, clean, others, ignored_directories)
+        warning = _describe(rule, clean, others, ignored_directories)
         unseen = plan.checkouts_not_looked_at
         if unseen:
-            message += f". {unseen:,} {'Checkout' if unseen == 1 else 'Checkouts'} "
-            message += f"{'was' if unseen == 1 else 'were'}n't looked at"
-        warnings.append(RuleWarning(code, rule, message))
+            message = f"{warning.message}. {unseen:,} "
+            message += f"{'Checkout was' if unseen == 1 else 'Checkouts were'}"
+            message += "n't looked at"
+            warning = replace(warning, message=message)
+        warnings.append(warning)
     return warnings
 
 
@@ -90,8 +92,8 @@ def _describe(
     clean: set[str],
     others: set[str],
     ignored_directories: list[tuple[CheckoutScan, IgnoredPath]],
-) -> tuple[str, str]:
-    """The code and message for a Rule without an effect."""
+) -> RuleWarning:
+    """Say why a Rule has no effect."""
     alone = Rules(rules=[rule])
 
     def matches(path: str) -> bool:
@@ -100,14 +102,16 @@ def _describe(
         return found is not None
 
     if any(map(matches, others)):
-        return RULE_OVERRIDDEN, (
+        message = (
             "has no effect, because later Rules decide about everything it matches"
         )
+        return RuleWarning(RULE_OVERRIDDEN, rule, message)
     if any(map(matches, clean)):
-        return RULE_MATCHES_ONLY_TRACKED, (
+        message = (
             "matches only tracked files without changes. They stay in history, which a "
             "Rule can't change"
         )
+        return RuleWarning(RULE_MATCHES_ONLY_TRACKED, rule, message)
     message = "matches no file"
     # A scan enters these only for a later Rule that names a Layer.
     for _, ignored in ignored_directories:
@@ -118,4 +122,4 @@ def _describe(
                 f". {display_path(ignored.path)} wasn't searched, because it is Ignored"
             )
             break
-    return RULE_MATCHES_NOTHING, message
+    return RuleWarning(RULE_MATCHES_NOTHING, rule, message)

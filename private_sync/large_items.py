@@ -8,7 +8,12 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 
-from private_sync.checkout import GIT_FAILED, NESTED_REPOSITORY, UNREADABLE
+from private_sync.checkout import (
+    GIT_FAILED,
+    NESTED_REPOSITORY,
+    UNREADABLE,
+    CheckoutScan,
+)
 from private_sync.contents import CheckoutContents, Content
 from private_sync.ignored_content import walk_ignored
 from private_sync.layers import EXTRAS, LAYERS, NEVER, is_unsaved
@@ -20,6 +25,14 @@ LARGE_DIRECTORY = "large-directory"
 LARGE_FILE = "large-file"
 MOVE_TO_EXTRAS = "move-to-extras"
 LEAVE_OUT = "leave-out"
+
+# Why a suggestion isn't made.
+BRINGS_BACK_IGNORED = "brings-back-ignored"
+GIT_STATE_UNKNOWN = "git-state-unknown"
+HOLDS_NESTED_REPOSITORY = "holds-nested-repository"
+HOLDS_UNREADABLE = "holds-unreadable"
+HOLDS_UNSAVED = "holds-unsaved"
+NAME_NOT_PRINTABLE = "name-not-printable"
 
 # In bytes. Anything over this size is large.
 LARGE_SIZE = 100 * 1024 * 1024
@@ -63,9 +76,13 @@ class Suggestion:
 
 @dataclass(frozen=True, slots=True)
 class Withheld:
-    """Why the suggestion with this code isn't made."""
+    """Why the suggestion with this code isn't made.
+
+    `reason_code` is stable, and `reason` may be reworded.
+    """
 
     code: str
+    reason_code: str
     reason: str
 
 
@@ -100,11 +117,16 @@ class LargeItem:
         return sum(content.compressed_size for content in self.all_contents)
 
     @property
-    def large_files(self) -> list[Content]:
+    def large_files(self) -> list[tuple[CheckoutScan, Content]]:
         if self.code == LARGE_FILE:
             return []
-        large = [content for content in self.all_contents if content.size > LARGE_SIZE]
-        return sorted(large, key=lambda content: (-content.size, content.path))
+        large = [
+            (checkout.scan, content)
+            for checkout, contents in self.contents
+            for content in contents
+            if content.size > LARGE_SIZE
+        ]
+        return sorted(large, key=lambda entry: (-entry[1].size, entry[1].path))
 
     def sizes_by_layer(self) -> dict[str, int]:
         sizes = _by_layer(self.all_contents, lambda content: content.size)
@@ -187,7 +209,10 @@ def add_suggestions(
     pattern = exact_pattern(item.path)
     if pattern is None:
         reason = "its name has characters that can't be shown in a Rules line"
-        item.withheld += [Withheld(MOVE_TO_EXTRAS, reason), Withheld(LEAVE_OUT, reason)]
+        item.withheld += [
+            Withheld(MOVE_TO_EXTRAS, NAME_NOT_PRINTABLE, reason),
+            Withheld(LEAVE_OUT, NAME_NOT_PRINTABLE, reason),
+        ]
         return
     sizes = _by_layer(item.all_contents, lambda content: content.size)
     archive_sizes = _by_layer(
@@ -202,7 +227,7 @@ def add_suggestions(
         except _TooMuchBroughtBack as exc:
             path = display_path(str(exc))
             reason = f"it would bring back Ignored content, such as {path}"
-            item.withheld.append(Withheld(MOVE_TO_EXTRAS, reason))
+            item.withheld.append(Withheld(MOVE_TO_EXTRAS, BRINGS_BACK_IGNORED, reason))
         else:
             # Everything is still in the last Layer.
             moved = {**sizes, EXTRAS.name: sizes[EXTRAS.name] - sum(sizes.values())}
@@ -217,9 +242,9 @@ def add_suggestions(
                     needs_confirmation=False,
                 )
             )
-    reason = _reason_to_keep(item)
-    if reason is not None:
-        item.withheld.append(Withheld(LEAVE_OUT, reason))
+    withheld = _reason_to_keep(item)
+    if withheld is not None:
+        item.withheld.append(withheld)
     else:
         item.suggestions.append(
             Suggestion(
@@ -261,24 +286,27 @@ def _savings(
     return tuple(savings)
 
 
-def _reason_to_keep(item: LargeItem) -> str | None:
+def _reason_to_keep(item: LargeItem) -> Withheld | None:
     """Why the item may hold work that isn't saved anywhere else, or None."""
     if any(
         is_unsaved(content.file.facts, content.file.assignment)
         for content in item.all_contents
     ):
-        return "it holds unsaved content"
+        return Withheld(LEAVE_OUT, HOLDS_UNSAVED, "it holds unsaved content")
     for checkout, _ in item.contents:
         for problem in checkout.scan.problems:
             if problem.code == GIT_FAILED:
-                return "it may hold unsaved content, because git failed"
+                reason = "it may hold unsaved content, because git failed"
+                return Withheld(LEAVE_OUT, GIT_STATE_UNKNOWN, reason)
             path = display_path(problem.path)
             if problem.code == NESTED_REPOSITORY:
                 nested = f"{problem.path}/"
                 if _is_matched(nested, item.path) or item.path.startswith(nested):
-                    return f"the nested repository {path} may hold unsaved content"
+                    reason = f"the nested repository {path} may hold unsaved content"
+                    return Withheld(LEAVE_OUT, HOLDS_NESTED_REPOSITORY, reason)
             if problem.code == UNREADABLE and _is_matched(problem.path, item.path):
-                return f"{path} can't be read, and may hold unsaved content"
+                reason = f"{path} can't be read, and may hold unsaved content"
+                return Withheld(LEAVE_OUT, HOLDS_UNREADABLE, reason)
     return None
 
 

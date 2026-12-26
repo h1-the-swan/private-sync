@@ -84,6 +84,7 @@ def test_everything_is_saved_without_a_cut_off(
         "name": "api",
         "path": str(repo),
         "kind": "repository",
+        "git_directory": str(repo / ".git"),
     }
     assert "main/node_modules/  (built-in ignore: node_modules)" in (
         unpacked.not_included

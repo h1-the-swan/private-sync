@@ -5,17 +5,33 @@ import logging
 import os
 import sys
 import traceback
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import TextIO
+from typing import NoReturn, TextIO
 
+from private_sync.archive_reader import ArchiveError
+from private_sync.archive_report import render_restoration, render_verification
 from private_sync.backup import BackupError, create_backup
 from private_sync.config import ConfigError
 from private_sync.encryption import EncryptionError, create_key_file, without_keys
-from private_sync.explain import ExplainError, explain_path
+from private_sync.errors import (
+    INTERNAL_ERROR,
+    INTERRUPTED,
+    OLD_USAGE,
+    USAGE,
+    CodedError,
+)
+from private_sync.explain import explain_path
+from private_sync.git_status import hide_credentials
+from private_sync.json_output import (
+    error_document,
+    explanation_document,
+    preview_document,
+)
 from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
-from private_sync.paths import display_path
+from private_sync.paths import display_path, printable
 from private_sync.plan import plan_project
 from private_sync.preview import preview_plan
 from private_sync.project import ProjectError
@@ -27,8 +43,10 @@ from private_sync.report import (
     render_key_pair,
     render_preview,
 )
+from private_sync.restore import restore_archive
 from private_sync.rules import RulesError, read_rules
 from private_sync.stop_signals import Stopped, stop_signals
+from private_sync.verify import verify_archive
 
 
 def _open_standard_streams() -> None:
@@ -38,6 +56,7 @@ def _open_standard_streams() -> None:
     """
     descriptor = os.open(os.devnull, os.O_RDWR)
     while descriptor <= 2:
+        os.set_inheritable(descriptor, True)
         descriptor = os.dup(descriptor)
     os.close(descriptor)
 
@@ -105,25 +124,76 @@ def _size(text: str) -> int:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def _preview(args: argparse.Namespace) -> int:
-    try:
-        rules = read_rules(args.rules) if args.rules is not None else None
-        plan = plan_project(args.project, rules=rules, include_worktrees=args.worktrees)
-    except (ProjectError, RulesError) as exc:
-        print(f"private-sync: error: {exc}", file=sys.stderr)
-        return 2
-    _print(render_preview(preview_plan(plan, top=args.top)))
-    return 1 if plan.has_problems else 0
+class _UsageError(CodedError):
+    """The command line is wrong. `parser` is the one that refused it."""
+
+    def __init__(self, message: str, code: str, parser: _Parser) -> None:
+        super().__init__(message, code)
+        self.parser = parser
 
 
-def _explain(args: argparse.Namespace) -> int:
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise _UsageError(message, USAGE, self)
+
+
+def _asks_for_json(argv: list[str]) -> bool:
+    """Whether `--json` is there, also shortened as argparse allows, without parsing
+    the rest, which may be wrong."""
+    options = argv[: argv.index("--")] if "--" in argv else argv
+    names = [option.partition("=")[0] for option in options]
+    return any(len(name) > 2 and "--json".startswith(name) for name in names)
+
+
+def _as_text(report: Callable[..., tuple[str, int]]) -> Callable[..., int]:
+    """A command that prints what `report` returns, or its error."""
+
+    def run(args: argparse.Namespace) -> int:
+        try:
+            text, code = report(args)
+        except CodedError as exc:
+            print(f"private-sync: error: {without_keys(str(exc))}", file=sys.stderr)
+            return 2
+        _print(text)
+        return code
+
+    return run
+
+
+def _report_as_json(argv: list[str]) -> int:
+    """Print one JSON document, whatever happens."""
     try:
-        explanation = explain_path(args.path, args.project)
-    except (ExplainError, ProjectError, RulesError) as exc:
-        print(f"private-sync: error: {exc}", file=sys.stderr)
-        return 2
-    _print(render_explanation(explanation))
-    return 1 if explanation.problems else 0
+        args = _parse_arguments(argv)
+        _configure_logging(args.verbose)
+        text, code = args.report(args)
+    except CodedError as exc:
+        text, code = error_document(exc.code, str(exc)), 2
+    except KeyboardInterrupt:
+        text, code = error_document(INTERRUPTED, "stopped before it was done"), 2
+    except Exception as exc:
+        details = hide_credentials(without_keys(traceback.format_exc()))
+        print(details, file=sys.stderr, end="")
+        message = f"unexpected {type(exc).__name__}, with details on standard error"
+        text, code = error_document(INTERNAL_ERROR, message), 2
+    _print(text)
+    return code
+
+
+def _preview(args: argparse.Namespace) -> tuple[str, int]:
+    rules = read_rules(args.rules) if args.rules is not None else None
+    plan = plan_project(args.project, rules=rules, include_worktrees=args.worktrees)
+    preview = preview_plan(plan, top=args.top)
+    text = preview_document(preview) if args.json else render_preview(preview)
+    return text, 1 if plan.has_problems else 0
+
+
+def _explain(args: argparse.Namespace) -> tuple[str, int]:
+    explanation = explain_path(args.path, args.project)
+    if args.json:
+        text = explanation_document(explanation)
+    else:
+        text = render_explanation(explanation)
+    return text, 1 if explanation.problems else 0
 
 
 def _keygen(args: argparse.Namespace) -> int:
@@ -156,13 +226,14 @@ def _backup(args: argparse.Namespace) -> int:
         RulesError,
         Stopped,
     ) as exc:
-        _report(f"error: nothing was saved: {without_keys(str(exc))}")
+        message = hide_credentials(without_keys(str(exc)))
+        _report(f"error: nothing was saved: {message}")
         return 2
     except Exception as exc:
         # Python would exit with 1, which stands for an Archive with a problem.
-        details = without_keys(traceback.format_exc())
-        reason = without_keys(f"{type(exc).__name__}: {exc}")
-        _report(f"{details}private-sync: error: nothing was saved: {reason}")
+        message = f"error: nothing was saved: unexpected {type(exc).__name__}: {exc}"
+        details = f"{traceback.format_exc()}private-sync: {message}"
+        _report(hide_credentials(without_keys(details)))
         return 2
     if not _try_to_print(render_backup(backup)):
         place = display_path(str(backup.path))
@@ -173,10 +244,55 @@ def _backup(args: argparse.Namespace) -> int:
     return 1 if backup.has_problems else 0
 
 
+def _verify(args: argparse.Namespace) -> int:
+    try:
+        verification = verify_archive(args.archive, args.key)
+    except (ArchiveError, EncryptionError) as exc:
+        message = without_keys(printable(str(exc)))
+        print(f"private-sync: error: not verified: {message}", file=sys.stderr)
+        return 2
+    _print(render_verification(verification))
+    return 1 if verification.has_problems else 0
+
+
+def _restore(args: argparse.Namespace) -> int:
+    try:
+        restoration = restore_archive(args.archive, args.directory, args.key)
+    except (ArchiveError, EncryptionError) as exc:
+        message = without_keys(printable(str(exc)))
+        print(f"private-sync: error: nothing was restored: {message}", file=sys.stderr)
+        return 2
+    _print(render_restoration(restoration))
+    return 1 if restoration.has_problems else 0
+
+
+def _add_archive_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("archive", type=Path, help="the file of an Archive")
+    command.add_argument(
+        "--key",
+        type=Path,
+        metavar="FILE",
+        help="the file with the private key. An unencrypted Archive needs none",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     _open_standard_streams()
     argv = sys.argv[1:] if argv is None else argv
-    parser = argparse.ArgumentParser(
+    if _asks_for_json(argv):
+        return _report_as_json(argv)
+    try:
+        args = _parse_arguments(argv)
+    except _UsageError as exc:
+        exc.parser.print_usage(sys.stderr)
+        exc.parser.exit(2, f"{exc.parser.prog}: error: {exc}\n")
+    _configure_logging(args.verbose)
+    return args.run(args)
+
+
+def _parse_arguments(argv: list[str]) -> argparse.Namespace:
+    """Raises _UsageError, and SystemExit after printing help."""
+    parser = _Parser(
         prog="private-sync",
         description="Save a whole Project as dated, encrypted Archives.",
         epilog="This version is still being built. More commands are coming.",
@@ -189,7 +305,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Increase logging verbosity (-v, -vv).",
     )
     # Each command's parser sets `run`, a function from the parsed arguments to the exit
-    # code, with `set_defaults`.
+    # code, with `set_defaults`. One with `--json` also sets `report`, which returns the
+    # text to print and the exit code.
     commands = parser.add_subparsers(
         title="commands", dest="command", metavar="COMMAND", required=True
     )
@@ -224,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N",
         help="show at most N large files and directories (default: %(default)s)",
     )
-    preview.set_defaults(run=_preview)
+    _add_json(preview)
+    preview.set_defaults(run=_as_text(_preview), report=_preview)
 
     explain = commands.add_parser(
         "explain",
@@ -242,7 +360,8 @@ def main(argv: list[str] | None = None) -> int:
         help="the Project to look at. The default is the nearest git repository, or "
         "else the nearest directory with a Rules file",
     )
-    explain.set_defaults(run=_explain)
+    _add_json(explain)
+    explain.set_defaults(run=_as_text(_explain), report=_explain)
 
     keygen = commands.add_parser(
         "keygen",
@@ -303,10 +422,44 @@ def main(argv: list[str] | None = None) -> int:
     )
     backup.set_defaults(run=_backup)
 
+    verify = commands.add_parser(
+        "verify",
+        help="check that an Archive is intact",
+        description="Unpack an Archive to a temporary directory, compare every file "
+        "with the manifest, and rebuild and check the git history. Nothing is kept.",
+        epilog="Exit codes: 0, the Archive is intact; 1, it is intact, but a problem "
+        "when it was saved leaves it incomplete; 2, it is damaged or can't be checked.",
+    )
+    _add_archive_arguments(verify)
+    verify.set_defaults(run=_verify)
+
+    restore = commands.add_parser(
+        "restore",
+        help="rebuild a Project from an Archive",
+        description="Rebuild the Project in an Archive in an empty directory: its main "
+        "checkout, linked worktrees and private files.",
+        epilog="Exit codes: 0, everything in the Archive was restored; 1, the Project "
+        "was restored, but a problem when it was saved leaves the Archive incomplete, "
+        "or something couldn't be put back as it was; 2, nothing was restored.",
+    )
+    _add_archive_arguments(restore)
+    restore.add_argument(
+        "directory",
+        type=Path,
+        help="an empty directory, or a new one, for the Project's directories",
+    )
+    restore.set_defaults(run=_restore)
+
     message = replacement_message(argv, commands.choices)
     if message is not None:
-        parser.error(message)
+        raise _UsageError(message, OLD_USAGE, parser)
+    return parser.parse_args(argv)
 
-    args = parser.parse_args(argv)
-    _configure_logging(args.verbose)
-    return args.run(args)
+
+def _add_json(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON document, also for an error. Its schema is "
+        "schemas/private-sync-output.schema.json",
+    )

@@ -38,30 +38,69 @@ _SETTINGS = (
 )
 
 
-class GitError(Exception):
-    """git couldn't be run, or failed. `exit_code` is None if it didn't run."""
+# For repositories made from an Archive, whose content may come from anyone.
+_ISOLATED_SETTINGS = (
+    "core.hooksPath=/dev/null",
+    # The file system they are on may not record who owns them.
+    "safe.directory=*",
+)
+_ISOLATED_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_ATTR_NOSYSTEM": "1",
+    # Holds the user's attributes, and the config for a git older than 2.32.
+    "HOME": os.devnull,
+    "XDG_CONFIG_HOME": os.devnull,
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_DEFAULT_REF_FORMAT": "files",
+    # git counts a bundle as a use of this protocol.
+    "GIT_ALLOW_PROTOCOL": "file",
+    "LC_ALL": "C",
+}
 
-    def __init__(self, message: str, exit_code: int | None = None) -> None:
+
+class GitError(Exception):
+    """git couldn't be run, or failed. `exit_code` is None if it didn't run.
+
+    `output` is what git printed about the failure.
+    """
+
+    def __init__(
+        self, message: str, exit_code: int | None = None, output: str = ""
+    ) -> None:
         super().__init__(message)
         self.exit_code = exit_code
+        self.output = output
 
 
 def run_git(
-    repo_path: Path, *args: str, stdin: bytes = b"", fatal_warning: str | None = None
+    repo_path: Path,
+    *args: str,
+    stdin: bytes = b"",
+    fatal_warning: str | None = None,
+    isolated: bool = False,
 ) -> str:
     """Run git in a repository without changing it, and return what it printed.
 
     `fatal_warning` is part of an English message that counts as a failure even if git
-    exits with 0.
+    exits with 0. With `isolated`, git uses no settings, hooks, filters or templates of
+    the user, so that content from an Archive can't make it run one of their programs.
     """
     # --no-optional-locks keeps `git status` from refreshing the index.
     command = ["git", "--no-optional-locks"]
-    for setting in _SETTINGS:
+    for setting in _SETTINGS + (_ISOLATED_SETTINGS if isolated else ()):
         command += ["-c", setting]
     command += ["-C", str(repo_path), *args]
     env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
     # Without this, git may fetch objects that a partial clone doesn't have.
     env["GIT_ALLOW_PROTOCOL"] = "none"
+    if isolated:
+        env = {
+            key: value
+            for key, value in env.items()
+            if not key.startswith("GIT_") or key == "GIT_EXEC_PATH"
+        }
+        env |= _ISOLATED_ENV
     if fatal_warning is not None:
         env["LC_ALL"] = "C"
     try:
@@ -72,7 +111,11 @@ def run_git(
         raise GitError(f"could not run git: {exc}") from exc
     stderr = proc.stderr.decode(errors="replace").strip()
     if proc.returncode != 0 or (fatal_warning and fatal_warning in stderr):
-        raise GitError(f"`git {' '.join(args)}` failed: {stderr}", proc.returncode)
+        # `git fsck` reports missing objects on its standard output.
+        reason = stderr or proc.stdout.decode(errors="replace").strip()
+        message = f"`git {' '.join(args)}` failed: {reason}"
+        output = hide_credentials(reason)
+        raise GitError(hide_credentials(message), proc.returncode, output)
     return os.fsdecode(proc.stdout)
 
 
@@ -213,6 +256,59 @@ def filtered_files(repo_path: Path, paths: Iterable[str]) -> list[str]:
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class GitignoreRule:
+    """A line that makes git ignore something.
+
+    `source` is the file it is in, relative to the Checkout or absolute.
+    """
+
+    source: str
+    line: int
+    pattern: str
+
+
+def gitignore_rules(
+    root: Path, paths: Iterable[str], *, include_tracked: bool = False
+) -> dict[str, GitignoreRule]:
+    """The line that makes git ignore each of the paths, relative to a Checkout.
+
+    Paths that git doesn't ignore are left out. With `include_tracked`, a path that
+    matches a line is included even if it is tracked, or is a directory that holds
+    tracked files. One call for 100,000 paths takes a fraction of a second. Raises
+    GitError.
+    """
+    options = ["--no-index"] if include_tracked else []
+    # With "./", a name that starts with ":" isn't taken for special syntax.
+    names = "".join(f"./{path}\0" for path in paths)
+    try:
+        output = run_git(
+            root,
+            "check-ignore",
+            *options,
+            "-v",
+            "-z",
+            "--stdin",
+            stdin=os.fsencode(names),
+        )
+    except GitError as exc:
+        if exc.exit_code == 1:  # Nothing is ignored.
+            return {}
+        raise
+    fields = iter(output.split("\0"))
+    found: dict[str, GitignoreRule] = {}
+    for source, line, pattern, path in zip(
+        fields, fields, fields, fields, strict=False
+    ):
+        if pattern.startswith("!"):
+            continue  # It brings the path back.
+        if source.startswith(".git/"):
+            # Linked worktrees share this file, and get its absolute path.
+            source = os.path.join(root, source)
+        found[path.removeprefix("./")] = GitignoreRule(source, int(line), pattern)
+    return found
+
+
 def remote_urls(repo_path: Path) -> dict[str, str]:
     """The URL of each remote, by name, without any credentials."""
     return {
@@ -239,6 +335,16 @@ def without_credentials(url: str) -> str:
     if at and user and scheme.endswith("ssh"):
         host = f"{user}@{host}"
     return f"{scheme}://{host}{slash}{path}"
+
+
+def hide_credentials(text: str) -> str:
+    """A message with everything removed that may be a password or token in a URL.
+
+    What is between the start of a URL and the last "@" on its line goes, because a
+    password can hold any character.
+    """
+    text = re.sub(r"(?<=://)[^\n]*@", "[removed]@", text)
+    return re.sub(r"(://[^\s'\"?#]*[?#])[^\s'\"]+", r"\1[removed]", text)
 
 
 def _config_values(repo_path: Path, pattern: str) -> dict[str, list[str]]:

@@ -201,7 +201,8 @@ def _large_item(item: LargeItem) -> list[str]:
     large = item.large_files
     if large:
         count = _count(len(large), "file")
-        path, size = display_path(large[0].path), format_size(large[0].size)
+        _, largest = large[0]
+        path, size = display_path(largest.path), format_size(largest.size)
         lines.append(f"    holds {count} over 100 MB, the largest {path} ({size})")
     for suggestion in item.suggestions:
         lines += [f"    {suggestion.rule}", f"      {_savings(suggestion)}"]

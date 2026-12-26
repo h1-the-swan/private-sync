@@ -80,6 +80,20 @@ class Run:
         return Unpacked(into)
 
 
+class Outcome:
+    """What `verify` or `restore` printed and returned."""
+
+    def __init__(self, code: int, out: str, err: str) -> None:
+        self.code = code
+        self.out = out
+        self.err = err
+
+    def section(self, title: str) -> list[str]:
+        """The lines below a title that starts like this, or none if it isn't there."""
+        match = re.search(rf"^{title}.*:\n((?:  .*\n)+)", self.out, re.MULTILINE)
+        return [line[2:] for line in match.group(1).splitlines()] if match else []
+
+
 class Backups:
     def __init__(
         self,
@@ -120,6 +134,25 @@ class Backups:
     def finish(self, process: subprocess.Popen) -> Run:
         out, err = process.communicate(timeout=60)
         return Run(process.returncode, out or "", err or "", self.key_file)
+
+    def verify(self, archive: Path, *options: str) -> Outcome:
+        """Run `verify`, with the key unless there are options. Leaves nothing."""
+        options = options or ("--key", str(self.key_file))
+        outcome = self._outcome("verify", str(archive), *options)
+        assert self.leftovers() == []
+        return outcome
+
+    def restore(self, archive: Path, directory: Path, *options: str) -> Outcome:
+        """Run `restore`, with the key unless there are options."""
+        options = options or ("--key", str(self.key_file))
+        return self._outcome("restore", str(archive), str(directory), *options)
+
+    def _outcome(self, *arguments: str) -> Outcome:
+        code = main(list(arguments))
+        captured = self._capsys.readouterr()
+        assert (captured.err == "") is (code != 2)
+        assert (captured.out == "") is (code == 2)
+        return Outcome(code, captured.out, captured.err)
 
     def fail(self, project: Path, *options: str) -> str:
         """Run a backup that must save nothing, and return the error."""
