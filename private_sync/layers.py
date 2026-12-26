@@ -23,10 +23,26 @@ UNSAVED = Layer("unsaved", "modified files, and untracked files not gitignored")
 HISTORY = Layer("history", "commits, refs, stashes and staged content")
 SMALL_PRIVATE = Layer("small-private", "other small files, such as gitignored ones")
 EVERYTHING_ELSE = Layer("everything-else", "any other file in the main checkout")
-EXTRAS = Layer("extras", "any other file in a linked worktree")
+EXTRAS = Layer("extras", "any other file in a linked worktree, or moved by a Rule")
 
 # In the order a Cut-off includes them.
 LAYERS = (UNSAVED, HISTORY, SMALL_PRIVATE, EVERYTHING_ELSE, EXTRAS)
+
+
+# What a Rule says in place of a Layer name to leave content out.
+NEVER = "never"
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """One line of a Project's Rules. `layer` is None for `never`."""
+
+    line: int
+    layer: str | None
+    pattern: str
+
+    def __str__(self) -> str:
+        return f"{self.layer or NEVER} {self.pattern}"
 
 
 class GitState(StrEnum):
@@ -50,7 +66,8 @@ class FileFacts:
     """Everything the Layer of a file depends on.
 
     `built_in_ignore` is the built-in pattern that matches the file or a directory above
-    it. `is_text` is needed only when `depends_on_text` says so.
+    it, and `rule` is the Rule that does. `is_text` is needed only when
+    `depends_on_text` says so.
     """
 
     git_state: GitState
@@ -58,28 +75,40 @@ class FileFacts:
     is_text: bool | None = None
     built_in_ignore: str | None = None
     in_linked_worktree: bool = False
+    rule: Rule | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Assignment:
     """A Layer's name, or None for an Ignored file, and why.
 
-    `rule` is the pattern that decided it, if one did.
+    `rule` is the pattern that decided it, if one did. `rule_line` is its line in the
+    Project's Rules, and None for a built-in ignore.
     """
 
     layer: str | None
     reason: str
     rule: str | None = None
+    rule_line: int | None = None
+
+
+def layers_from(name: str | None) -> tuple[Layer, ...]:
+    """The Cut-offs that include a Layer: itself and every later one."""
+    names = [layer.name for layer in LAYERS]
+    return LAYERS[names.index(name) :] if name is not None else ()
 
 
 def assign(facts: FileFacts) -> Assignment:
     state = facts.git_state
+    if state is GitState.CLEAN:
+        # Even with a Rule, because nothing can take a file out of git's history.
+        return Assignment(HISTORY.name, state.value)
+    if facts.rule is not None:
+        return assign_by_rule(facts.rule)
     if state in _UNSAVED_STATES:
         return Assignment(UNSAVED.name, state.value)
-    if state is GitState.CLEAN:
-        return Assignment(HISTORY.name, state.value)
     if facts.built_in_ignore is not None:
-        return Assignment(None, "built-in ignore", facts.built_in_ignore)
+        return built_in_assignment(facts.built_in_ignore)
     if state is GitState.NESTED:
         return Assignment(UNSAVED.name, state.value)
     if facts.size < SMALL_FILE_LIMIT:
@@ -88,6 +117,14 @@ def assign(facts: FileFacts) -> Assignment:
         return Assignment(SMALL_PRIVATE.name, f"{state.value}, text under 1 MB")
     layer = EXTRAS if facts.in_linked_worktree else EVERYTHING_ELSE
     return Assignment(layer.name, f"{state.value}, not small")
+
+
+def assign_by_rule(rule: Rule) -> Assignment:
+    return Assignment(rule.layer, "Rule", rule.pattern, rule.line)
+
+
+def built_in_assignment(pattern: str) -> Assignment:
+    return Assignment(None, "built-in ignore", pattern)
 
 
 def depends_on_text(facts: FileFacts) -> bool:

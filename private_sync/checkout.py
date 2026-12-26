@@ -6,6 +6,7 @@ import os
 import stat
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
 from private_sync.built_in_ignores import ignored_directory, ignored_file
@@ -22,9 +23,13 @@ from private_sync.layers import (
     Assignment,
     FileFacts,
     GitState,
+    Rule,
     assign,
+    assign_by_rule,
+    built_in_assignment,
     depends_on_text,
 )
+from private_sync.rules import Rules
 
 _TEXT_CHECK_BYTES = 8000
 
@@ -43,7 +48,11 @@ class ScannedFile:
 
 @dataclass(frozen=True, slots=True)
 class IgnoredPath:
-    """An Ignored file, or a directory (ending in "/") that is Ignored whole."""
+    """An Ignored file, or an Ignored directory, whose path ends in "/".
+
+    Everything in such a directory is Ignored too, apart from the files that the scan
+    lists as being in a Layer.
+    """
 
     path: str
     assignment: Assignment
@@ -79,7 +88,9 @@ class CheckoutScan:
     notes: list[Notice] = field(default_factory=list)
 
 
-def scan_checkout(root: Path, *, is_linked_worktree: bool = False) -> CheckoutScan:
+def scan_checkout(
+    root: Path, rules: Rules, *, is_linked_worktree: bool = False
+) -> CheckoutScan:
     """Assign every file below `root`, a resolved path. The result is sorted by path.
 
     If git fails, that is a problem in the result, and the files are assigned like those
@@ -92,7 +103,7 @@ def scan_checkout(root: Path, *, is_linked_worktree: bool = False) -> CheckoutSc
             git_view = _GitView(root)
         except GitError as exc:
             scan.problems.append(git_failure(exc))
-    _Walk(scan, git_view, is_linked_worktree).run()
+    _Walk(scan, git_view, rules, is_linked_worktree).run()
     for found in (scan.files, scan.ignored, scan.problems, scan.notes):
         found.sort(key=lambda item: item.path)
     return scan
@@ -142,6 +153,16 @@ class _GitView:
         """Whether a directory holds tracked or untracked files."""
         return directory in self._kept_directories
 
+    def holds_clean_files(self, directory: str) -> bool:
+        """Whether a directory holds tracked files without changes."""
+        return directory in self._directories_with_clean_files
+
+    @cached_property
+    def _directories_with_clean_files(self) -> set[str]:
+        return _with_parents(
+            path for path, state in self._states.items() if state is GitState.CLEAN
+        )
+
 
 def _with_parents(paths: Iterable[str]) -> set[str]:
     found: set[str] = set()
@@ -154,11 +175,16 @@ def _with_parents(paths: Iterable[str]) -> set[str]:
 
 @dataclass(frozen=True, slots=True)
 class _Directory:
-    """A directory to visit, with what its files take over from the ones above it."""
+    """A directory to visit, with what its files take over from the ones above it.
+
+    `is_ignored` means that the scan lists it, or one above it, as Ignored.
+    """
 
     path: str
     git_state: GitState
     built_in_ignore: str | None = None
+    rule: Rule | None = None
+    is_ignored: bool = False
 
     def child(self, name: str) -> str:
         return f"{self.path}/{name}" if self.path else name
@@ -166,10 +192,15 @@ class _Directory:
 
 class _Walk:
     def __init__(
-        self, scan: CheckoutScan, git_view: _GitView | None, is_linked_worktree: bool
+        self,
+        scan: CheckoutScan,
+        git_view: _GitView | None,
+        rules: Rules,
+        is_linked_worktree: bool,
     ) -> None:
         self._scan = scan
         self._git = git_view
+        self._rules = rules
         self._is_linked_worktree = is_linked_worktree
         self._root = str(scan.root)
 
@@ -185,6 +216,13 @@ class _Walk:
 
     def _visit(self, directory: _Directory) -> list[_Directory]:
         """Record a directory's files, and return its subdirectories to visit."""
+        was_ignored = directory.is_ignored
+        directory = self._apply_rules(directory)
+        if directory.is_ignored and not was_ignored:
+            self._ignore(directory)
+        if directory.is_ignored and not self._may_hold_files_to_list(directory):
+            return []
+
         try:
             with os.scandir(self._absolute(directory.path)) as found:
                 entries = list(found)
@@ -194,14 +232,13 @@ class _Walk:
             self._unreadable(f"{directory.path}/", exc)
             return []
 
-        has_git = any(entry.name == ".git" for entry in entries)
-        if directory.path:
+        if directory.path and not directory.is_ignored:
+            has_git = any(entry.name == ".git" for entry in entries)
             directory = self._look_inside(directory, has_git)
-            if directory.built_in_ignore is not None and not (
-                self._git and self._git.keeps(directory.path)
-            ):
-                self._ignore(f"{directory.path}/", directory.built_in_ignore)
-                return []
+            if directory.is_ignored:
+                self._ignore(directory)
+                if not self._may_hold_files_to_list(directory):
+                    return []
 
         subdirectories: list[_Directory] = []
         for entry in entries:
@@ -213,6 +250,22 @@ class _Walk:
             else:
                 self._add_file(entry, path, directory)
         return subdirectories
+
+    def _apply_rules(self, directory: _Directory) -> _Directory:
+        if not directory.path:
+            return directory  # A pattern can't match the Checkout itself.
+        rule = self._rules.match_entry(
+            directory.path, is_directory=True, above=directory.rule
+        )
+        if rule is directory.rule:
+            return directory
+        return replace(directory, rule=rule, is_ignored=rule.layer is None)
+
+    def _may_hold_files_to_list(self, ignored: _Directory) -> bool:
+        """Whether an Ignored directory may hold files that are in a Layer."""
+        if ignored.rule and self._git and self._git.holds_clean_files(ignored.path):
+            return True
+        return self._rules.may_include_below(ignored.path, ignored.rule)
 
     def _look_inside(self, directory: _Directory, has_git: bool) -> _Directory:
         path = directory.path
@@ -233,15 +286,33 @@ class _Walk:
             )
         if has_git or is_submodule:
             # Its name, or that of a directory above it, says nothing about its files.
-            return _Directory(path, state)
+            return replace(directory, git_state=state, built_in_ignore=None)
         ignored_by = directory.built_in_ignore or ignored_directory(
             self._absolute(path)
         )
-        return _Directory(path, state, ignored_by)
+        is_ignored = (
+            ignored_by is not None
+            and directory.rule is None
+            and not (self._git and self._git.keeps(path))
+        )
+        return replace(
+            directory,
+            git_state=state,
+            built_in_ignore=ignored_by,
+            is_ignored=is_ignored,
+        )
 
     def _add_file(
         self, entry: os.DirEntry[str], path: str, directory: _Directory
     ) -> None:
+        state = self._git.state(path) if self._git else None
+        rule = self._rules.match_entry(path, is_directory=False, above=directory.rule)
+        if (
+            directory.is_ignored
+            and state is not GitState.CLEAN
+            and (rule is None or rule.layer is None)
+        ):
+            return  # The entry for the directory covers it.
         try:
             info = entry.stat(follow_symlinks=False)
         except FileNotFoundError:
@@ -249,27 +320,27 @@ class _Walk:
         except OSError as exc:
             self._unreadable(path, exc)
             return
-        is_regular = stat.S_ISREG(info.st_mode)
-        if not is_regular and not stat.S_ISLNK(info.st_mode):
-            self._scan.notes.append(
-                Notice(
-                    SPECIAL_FILE, path, "a socket, pipe or device, which isn't saved"
-                )
-            )
-            return
 
-        state = self._git.state(path) if self._git else None
+        is_regular = stat.S_ISREG(info.st_mode)
         facts = FileFacts(
             git_state=state or directory.git_state,
             size=info.st_size,
             built_in_ignore=directory.built_in_ignore or ignored_file(entry.name),
             in_linked_worktree=self._is_linked_worktree,
+            rule=rule,
         )
         if is_regular and depends_on_text(facts):
             facts = replace(facts, is_text=_is_text(entry.path))
         assignment = assign(facts)
         if assignment.layer is None:
             self._scan.ignored.append(IgnoredPath(path, assignment))
+            return
+        if not is_regular and not stat.S_ISLNK(info.st_mode):
+            self._scan.notes.append(
+                Notice(
+                    SPECIAL_FILE, path, "a socket, pipe or device, which isn't saved"
+                )
+            )
             return
         self._scan.files.append(ScannedFile(path, facts, assignment))
         if (
@@ -279,9 +350,12 @@ class _Walk:
         ):
             self._unreadable(path)
 
-    def _ignore(self, path: str, rule: str) -> None:
-        assignment = Assignment(None, "built-in ignore", rule)
-        self._scan.ignored.append(IgnoredPath(path, assignment))
+    def _ignore(self, directory: _Directory) -> None:
+        if directory.rule is not None:
+            assignment = assign_by_rule(directory.rule)
+        else:
+            assignment = built_in_assignment(directory.built_in_ignore)
+        self._scan.ignored.append(IgnoredPath(f"{directory.path}/", assignment))
 
     def _unreadable(self, path: str, error: OSError | None = None) -> None:
         reason = f": {error.strerror}" if error else ""

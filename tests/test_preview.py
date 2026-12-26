@@ -19,40 +19,6 @@ EMPTY = ("0", "0 B")
 CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55\n# a cache\n"
 
 
-class Preview:
-    """What `private-sync preview` printed and returned."""
-
-    def __init__(self, code: int, out: str) -> None:
-        self.code = code
-        self.out = out
-        # Layer name -> file count, size, running total.
-        self.rows = {
-            fields[0]: fields[1:]
-            for line in out.splitlines()
-            if len(fields := re.split(r"  +", line)) == 4
-        }
-
-    def layer(self, name: str) -> tuple[str, str]:
-        files, size, _through = self.rows[name]
-        return files, size
-
-    def section(self, title: str) -> str:
-        """The indented lines below `title`, or "" if it isn't there."""
-        match = re.search(rf"^{title}.*\n((?:  .*\n)+)", self.out, re.MULTILINE)
-        return match.group(1) if match else ""
-
-
-@pytest.fixture
-def preview(capsys: pytest.CaptureFixture[str]):
-    def run(project: Path) -> Preview:
-        code = main(["preview", str(project)])
-        captured = capsys.readouterr()
-        assert captured.err == ""
-        return Preview(code, captured.out)
-
-    return run
-
-
 # Files land in the Layers their git state gives.
 
 

@@ -1,6 +1,7 @@
 """Build small Projects with real git, and check that a run left them alone."""
 
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -51,3 +52,26 @@ def tree_state(root: Path) -> dict[str, tuple[int, int, bytes]]:
                 content = os.fsencode(os.readlink(path))
             state[str(path)] = (info.st_mode, info.st_mtime_ns, content)
     return state
+
+
+class Preview:
+    """What `private-sync preview` printed and returned."""
+
+    def __init__(self, code: int, out: str) -> None:
+        self.code = code
+        self.out = out
+        # Layer name -> file count, size, running total.
+        self.rows = {
+            fields[0]: fields[1:]
+            for line in out.splitlines()
+            if len(fields := re.split(r"  +", line)) == 4
+        }
+
+    def layer(self, name: str) -> tuple[str, str]:
+        files, size, _through = self.rows[name]
+        return files, size
+
+    def section(self, title: str) -> str:
+        """The indented lines below `title`, or "" if it isn't there."""
+        match = re.search(rf"^{title}.*\n((?:  .*\n)+)", self.out, re.MULTILINE)
+        return match.group(1) if match else ""

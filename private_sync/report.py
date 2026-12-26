@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 
 from private_sync.checkout import Notice
-from private_sync.layers import HISTORY
+from private_sync.layers import HISTORY, NEVER, Assignment
 from private_sync.paths import display_path
 from private_sync.plan import Plan
 
@@ -72,13 +72,22 @@ def _ignored(plan: Plan) -> list[str]:
     ignored = [path for scan in plan.checkouts for path in scan.ignored]
     if not ignored:
         return []
-    rules = Counter(str(path.assignment.rule) for path in ignored)
+    rules = Counter(_rule_text(path.assignment) for path in ignored)
     by_rule = ", ".join(f"{rule} ({count:,})" for rule, count in sorted(rules.items()))
     lines = ["", f"Ignored, and in no Layer: {by_rule}"]
     lines += [f"  {display_path(path.path)}" for path in ignored[:_MAX_IGNORED]]
     if len(ignored) > _MAX_IGNORED:
         lines.append(f"  and {len(ignored) - _MAX_IGNORED:,} more")
     return lines
+
+
+def _rule_text(assignment: Assignment) -> str:
+    """The pattern that decided an assignment, and its line if it is from a Rule."""
+    pattern = display_path(assignment.rule or "")
+    if assignment.rule_line is None:
+        return pattern
+    layer = assignment.layer or NEVER
+    return f"line {assignment.rule_line}: {layer} {pattern}"
 
 
 def _notices(title: str, notices: Iterable[Notice]) -> list[str]:

@@ -17,6 +17,7 @@ from private_sync.git_status import GitError
 from private_sync.history import directory_size, estimate_history_size
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.paths import display_path
+from private_sync.rules import Rules, load_rules
 
 
 class ProjectError(Exception):
@@ -45,6 +46,7 @@ class Plan:
     """
 
     root: Path
+    rules: Rules
     checkouts: list[CheckoutScan]
     history_size: int | None
     problems: list[Notice] = field(default_factory=list)
@@ -72,11 +74,12 @@ class Plan:
         return totals
 
 
-def plan_project(path: Path) -> Plan:
+def plan_project(path: Path, rules: Rules | None = None) -> Plan:
     """Plan a backup of the repository or plain directory at `path`.
 
-    Raises ProjectError if it can't be read at all. Anything less is a problem in the
-    plan.
+    `rules` take the place of the Project's own. Raises ProjectError if the Project
+    can't be read at all, and RulesError if its Rules can't be used. Anything less is a
+    problem in the plan.
     """
     try:
         root = path.resolve(strict=True)
@@ -84,8 +87,10 @@ def plan_project(path: Path) -> Plan:
     except (OSError, RuntimeError) as exc:
         reason = getattr(exc, "strerror", None) or exc
         raise ProjectError(f"can't read {display_path(str(path))}: {reason}") from exc
-    scan = scan_checkout(root)
-    plan = Plan(root, [scan], None)
+    if rules is None:
+        rules = load_rules(root)
+    scan = scan_checkout(root, rules)
+    plan = Plan(root, rules, [scan], None)
     if scan.is_repository:
         _add_history(plan, scan)
     return plan

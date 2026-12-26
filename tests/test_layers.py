@@ -1,6 +1,14 @@
 import pytest
 
-from private_sync.layers import LAYERS, FileFacts, GitState, assign, depends_on_text
+from private_sync.layers import (
+    LAYERS,
+    FileFacts,
+    GitState,
+    Rule,
+    assign,
+    depends_on_text,
+    layers_from,
+)
 
 KB = 1024
 MB = 1024 * 1024
@@ -89,3 +97,44 @@ def test_first_bytes_matter_only_between_the_two_limits(
     facts: FileFacts, expected: bool
 ) -> None:
     assert depends_on_text(facts) is expected
+
+
+@pytest.mark.parametrize("state", [s for s in GitState if s is not GitState.CLEAN])
+@pytest.mark.parametrize("built_in_ignore", [None, "build"])
+def test_rule_decides_before_git_state_and_built_in_ignores(
+    state: GitState, built_in_ignore: str | None
+) -> None:
+    facts = {"size": 20 * KB, "built_in_ignore": built_in_ignore}
+    move = Rule(3, "extras", "*.bin")
+    leave_out = Rule(4, None, "*.bin")
+
+    moved = assign(FileFacts(git_state=state, rule=move, **facts))
+    left_out = assign(FileFacts(git_state=state, rule=leave_out, **facts))
+
+    assert (moved.layer, moved.rule, moved.rule_line) == ("extras", "*.bin", 3)
+    assert (left_out.layer, left_out.rule, left_out.rule_line) == (None, "*.bin", 4)
+
+
+@pytest.mark.parametrize("layer", [None, "small-private"])
+def test_rule_does_not_change_a_clean_tracked_file(layer: str | None) -> None:
+    assignment = assign(FileFacts(GitState.CLEAN, 10, rule=Rule(1, layer, "a")))
+
+    assert (assignment.layer, assignment.rule) == ("history", None)
+
+
+def test_first_bytes_do_not_matter_when_a_rule_decides() -> None:
+    facts = FileFacts(GitState.GITIGNORED, 16 * KB, rule=Rule(1, "extras", "a"))
+
+    assert depends_on_text(facts) is False
+
+
+@pytest.mark.parametrize(
+    ("layer", "expected"),
+    [
+        ("small-private", ["small-private", "everything-else", "extras"]),
+        ("extras", ["extras"]),
+        (None, []),
+    ],
+)
+def test_cut_offs_that_include_a_layer(layer: str | None, expected: list[str]) -> None:
+    assert [found.name for found in layers_from(layer)] == expected

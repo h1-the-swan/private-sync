@@ -8,6 +8,7 @@ from pathlib import Path
 from private_sync.old_usage import replacement_message
 from private_sync.plan import ProjectError, plan_project
 from private_sync.report import render_plan
+from private_sync.rules import RulesError
 
 
 def _configure_logging(verbose_count: int) -> None:
@@ -32,7 +33,7 @@ def _print(text: str) -> None:
 def _preview(args: argparse.Namespace) -> int:
     try:
         plan = plan_project(args.project)
-    except ProjectError as exc:
+    except (ProjectError, RulesError) as exc:
         print(f"private-sync: error: {exc}", file=sys.stderr)
         return 2
     _print(render_plan(plan))

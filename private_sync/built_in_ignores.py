@@ -69,6 +69,10 @@ def _has_valid_cache_tag(directory: str) -> bool:
         return False
 
 
+def is_built_in_pattern(pattern: str) -> bool:
+    return pattern in (*_DIRECTORY_PATTERNS, *_VIRTUALENV_PATTERNS, *_FILE_PATTERNS)
+
+
 def ignored_directory(directory: str) -> str | None:
     """The built-in ignore that matches a directory, or None."""
     name = os.path.basename(directory)
