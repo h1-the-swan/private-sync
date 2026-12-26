@@ -54,6 +54,13 @@ binary in `tmp_path` and skip if it's missing.
 - Commands are added in `main`, and the help lists a command only once it exists.
 - Print error messages that may quote the config or `age` through `without_keys` in
   `encryption.py`. A private key must never be shown, and a public one only by `keygen`.
+- An uncaught exception makes Python exit with 1, which stands for an Archive with a problem.
+  `_backup` therefore catches all of them and returns 2. Once the Archive is complete,
+  failing to print the summary doesn't change the exit code.
+- `stop_signals` turns SIGTERM and SIGHUP into `Stopped`, a `BaseException`, so that the
+  usual cleaning up happens. `create_backup` calls `before_finishing` just before the Archive
+  gets its name. From then on a signal is only recorded in `StopSignals.received`, which code
+  that goes on to more work has to check.
 - `preview` exits with 1 when the plan has a problem, because a backup of it would.
   `explain` does so for a problem with its path, or if git fails. Warnings about size,
   databases and Rules don't change the exit code.
@@ -147,7 +154,19 @@ binary in `tmp_path` and skip if it's missing.
 
 - `create_backup` checks everything it can and makes the bundle before the first write to the
   Target. `writing_archive` renames the `.partial` file only after its context has ended
-  without an error.
+  without an error, and removes the Archive again if syncing its directory fails.
+- `--max-size` counts files and the finished bundle. The estimated history size isn't used,
+  because loose objects can take many times the space they need in a bundle.
+- `exclusive_run` in `exclusive_run.py` locks the Project with `flock` on a file in the cache
+  directory. The file also lists the `.partial` files the run has created. Only those are
+  removed after a killed run, so files of other users, Machines or Projects are never
+  candidates. The file stays while a listed one can't be reached. Don't lock the `.partial`
+  file itself: on SMB mounts Linux makes `flock` mandatory, and `age` couldn't write to it.
+- Closing a pipe waits until its buffer is written. After an error, `_Sink` in `archive.py`
+  drops what gzip still writes and `_stop` in `encryption.py` kills `age` before closing its
+  input. Otherwise a stop signal hangs on a Target that no longer responds.
+- `databases_left_out` in `databases.py` reads only the first bytes of files, and only of
+  those that the Archive doesn't have.
 - The `.partial` file is created with `O_EXCL` and reserves the final name. After that,
   `_reserve` checks that no Archive has the name.
 - `ArchiveWriter.copy` reports what happened to a file as a `CopyResult`. The size of a file

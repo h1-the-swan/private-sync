@@ -419,8 +419,26 @@ for example
 `/mnt/usb/backups/laptop/code/api/api_2026-01-31T093000Z_small-private.tar.gz.age`.
 `_no-worktrees` follows the Cut-off if you used that option. A Project outside your home
 directory goes to `<target>/<machine>/_root/<absolute path>/`. `<machine>` is the short
-hostname, or the name given with `--machine`. A name that ends in `.partial` belongs to a run
-that hasn't finished, or that was killed.
+hostname, or the name given with `--machine`.
+
+At the end, `backup` prints the size of the Archive, the Layers it left out, the SQLite
+databases that aren't in it, and any problems. `NOT-INCLUDED.md` in the Archive has the full
+lists.
+
+#### Maximum Size
+
+`--max-size 500MB` saves nothing if the content is larger than that, so a scheduled backup
+can't grow unnoticed. The run stops with exit code 2 before anything is written to the
+Target. The units are those of `preview`: B, KB, MB, GB and TB, where 1 KB is 1,024 bytes.
+
+The limit applies to the content before compression, up to the Cut-off you chose. That is
+the total size of the files to copy plus the size of the git bundle that holds the history.
+In `preview`, compare it with "Total so far". That number contains an estimate of the
+history, which can be higher than the bundle's size, or a little lower. `backup` measures the
+bundle, which it makes in the cache directory first. If the files alone are too large, it
+stops without making one.
+
+#### Problems and Exit Codes of a Backup
 
 The exit code is 0 if everything asked for was saved, 1 if an Archive was saved but a problem
 leaves it incomplete, and 2 if nothing was saved. The problems are the ones `preview` lists,
@@ -430,13 +448,28 @@ and also:
 - tracked files that go through a git filter, such as Git LFS. Only what git stores in their
   place is saved so far
 
-A file deleted before it could be copied is a note. So far, `backup` refuses shallow and
+A file deleted before it could be copied is a note, and so is a database that the Cut-off
+leaves out. They don't change the exit code. So far, `backup` refuses shallow and
 partial clones and repositories where git can't read the history, unless `--through unsaved`
 leaves the history out.
 
 While a Project's history is bundled, a temporary copy of it is kept in a private directory
 under `~/.cache/private-sync` (or `$XDG_CACHE_HOME/private-sync`), which needs that much
 space.
+
+#### Overlapping and Interrupted Runs
+
+Only one backup of a Project runs at a time, whichever checkout and Target it uses. A second
+one stops with exit code 2 and names the process that is running. Different Projects can be
+backed up at the same time. The lock ends with the process, so there is never one to remove
+by hand. It is in the cache directory, so runs with a different `XDG_CACHE_HOME`, or by
+another user, don't notice each other.
+
+Ctrl-C, SIGTERM and a closed terminal stop a run cleanly, and nothing is left of its Archive.
+A run that is killed outright, or a power failure, can leave a file that ends in `.partial`
+on the Target and temporary files in the cache directory. The next backup of the same Project
+removes them, once that Target is available. If the cache directory was emptied in the
+meantime, delete the `.partial` file yourself. It can't be used.
 
 ### Open an Archive
 
