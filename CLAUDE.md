@@ -52,13 +52,31 @@ binary in `tmp_path` and skip if it's missing.
   form and removed options, also after a subcommand, and says what replaces them. Don't
   reuse a removed option's name.
 - Commands are added in `main`, and the help lists a command only once it exists.
+- `preview` exits with 1 when the plan has a problem, because a backup of it would.
+
+### Planning (`layers.py`, `checkout.py`, `plan.py`, `report.py`)
+
+- `assign` in `layers.py` is a pure function from `FileFacts` to an `Assignment`. Raise
+  `ASSIGNMENT_RULES_VERSION` when it, or the way its facts are found, changes a Layer.
+- `scan_checkout` in `checkout.py` finds the files of one Checkout. `plan_project` in
+  `plan.py` combines Checkouts and the history estimate, and is what every command that
+  needs to know a Project's content should use. Only `report.py` formats text.
+- Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
+  directory with a built-in ignore is entered only if it holds such files (`keeps` in
+  `_GitView`), so a large `node_modules` costs one directory listing.
+- A file git doesn't mention counts as untracked, so that it is saved.
+- A nested repository or submodule is a problem in the scan. Its files go to `unsaved`, or
+  are split by size where they are gitignored. Built-in ignores do apply in it, because its
+  own git state isn't read.
+- A file name can hold any byte. Paths are `str` with surrogate escapes, as from
+  `os.fsdecode`. Print them through `display_path` in `paths.py`.
 
 ### Discovery and Repo Folders
 
 - `discover_repos` in `discovery.py` checks a child for `.git` before applying
-  `DEFAULT_IGNORE_DIR_PATTERNS`, so a repository named `build` or `env` is still found. It
-  stops at the first `.git` on each path and never descends into symlinked directories.
-  A symlink to a repository counts, deduplicated on its resolved path.
+  `ignored_directory` from `built_in_ignores.py`, so a repository named `build` or `env` is
+  still found. It stops at the first `.git` on each path and never descends into symlinked
+  directories. A symlink to a repository counts, deduplicated on its resolved path.
 - `repo_folder` in `repo_folder.py` also rejects `$HOME` itself (its folder would be the
   whole Machine folder), anything under `~/_root` (compared case-insensitively) and the
   filesystem root.
@@ -74,13 +92,22 @@ binary in `tmp_path` and skip if it's missing.
   `$HOME`, say) is treated as a plain directory, with no warning. A `.git` that git rejects
   makes `run_git` raise `GitError`, which must be reported as a problem.
 - Run git through `run_git`. It passes `--no-optional-locks` so `git status` doesn't write
-  the index, and removes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR`
-  from the environment so running from a git hook queries the right repo.
+  the index, turns off `core.fsmonitor`, whose daemon or hook can write into `.git`, and
+  blocks every transport, because a partial clone fetches missing objects on demand. It
+  removes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR` from the
+  environment so running from a git hook queries the right repo.
+- git still runs the repository's own filters (`filter.<name>.clean`) when it has to compare
+  a file's content. What such a program writes is outside private-sync's control.
+- git skips a damaged `.git` directory and uses a parent repository instead.
+  `check_checkout` turns that into a `GitError`, so call it before other commands.
+- `git status` doesn't report edits to files flagged `skip-worktree` or `assume-unchanged`.
+  `hidden_edits` finds them.
 - private-sync never fetches, so what it knows about a remote comes from the local
   remote-tracking refs. After a force-push that moved the remote backwards, commits can be
   wrongly counted as being on the remote.
-- git reports a submodule, and a nested repository, as one entry. A submodule's path has no
-  trailing `/`.
+- `git status` reports a nested repository as one entry. `git_status` leaves out changes in
+  submodules, because a damaged submodule would make it fail for the outer repository.
+  Submodules are found through `index_entries`.
 
 ## Agent skills
 

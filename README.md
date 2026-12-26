@@ -1,8 +1,9 @@
 # private-sync
 
 > **This version is being rebuilt.** It will save a whole Project as dated, encrypted
-> Archives, but it isn't finished. Apart from [Installation](#installation-editable),
-> [Usage](#usage) and [Development](#development), this page still describes version 0.1.0.
+> Archives, but it isn't finished. Apart from [Built-in Ignores](#built-in-ignores),
+> [Installation](#installation-editable), [Usage](#usage) and [Development](#development),
+> this page still describes version 0.1.0.
 
 `private-sync` is a command-line tool for syncing repository data to external drives or
 cloud-backed folders while keeping sync payloads small. It includes files that are not
@@ -131,34 +132,19 @@ plus a flat `exclusions` array holding all of them. Each entry has `path`, `cate
 entries, `rule_source` and `pattern`. Fields that don't apply are `null`. The top-level
 `git_warning` is `null` unless `git` failed.
 
-## Default Ignore Rules
+## Built-in Ignores
 
-By default, scan planning skips common dependency/build/cache directories and junk files.
-Skipped entries are still recorded in the summary as Ignored exclusions, with the rule
-that matched.
+Dependencies, build output and caches are left out by default:
 
-Current default ignore rules are defined in:
+- directories named `node_modules`, `__pycache__`, `.cache`, `.mypy_cache`,
+  `.pytest_cache`, `.ruff_cache`, `.tox`, `.nox`, `dist` or `build`
+- `venv`, `env` and `.venv*` directories that contain a `pyvenv.cfg`
+- any directory with a valid [`CACHEDIR.TAG`](https://bford.info/cachedir/)
+- files matching `*.pyc`, `*.pyo`, `*.pyd`, `*.so`, `*.dylib`, `*.swp`, `*.swo`,
+  `.DS_Store` or `Thumbs.db`
 
-- `private_sync/defaults.py`
-
-Directory patterns include:
-
-- `.git`
-- `.venv*`, `venv`, `env`
-- `node_modules`
-- `__pycache__`
-- `.mypy_cache`, `.pytest_cache`, `.ruff_cache`
-- `.tox`, `.nox`
-- `.idea`, `.vscode`
-- `dist`, `build`
-
-File patterns include:
-
-- `.git` (the gitlink file in a worktree or submodule)
-- `*.pyc`, `*.pyo`, `*.pyd`
-- `*.so`, `*.dylib`
-- `.DS_Store`, `Thumbs.db`
-- `*.swp`, `*.swo`
+In a git repository they apply only to gitignored files. A tracked file, or an untracked
+one that git doesn't ignore, is kept even inside a directory called `build`.
 
 ## Per-Repo Ignore Override
 
@@ -206,7 +192,7 @@ If no source path is provided, `--init-ignore` uses the current working director
 ## Installation (Editable)
 
 private-sync needs Python 3.11 or later, and `git` for Projects that are git
-repositories. There are no Python dependencies.
+repositories (2.31 or later). There are no Python dependencies.
 
 ```bash
 python -m venv .venv
@@ -219,6 +205,38 @@ pip install -e .
 private-sync now has subcommands. `private-sync --help` lists the ones available so far.
 The version 0.1.0 form, `private-sync <source> <target>`, and the options that were removed
 print what replaces them and exit with code 2.
+
+### Preview
+
+```bash
+private-sync preview ~/code/api
+```
+
+This shows how much content each Layer of a git repository or plain directory holds, and
+the total up to and including that Layer. It needs no setup and changes nothing. For now it
+covers only the checkout you name, without its other worktrees.
+
+| Layer | Contents |
+|---|---|
+| `unsaved` | modified files, and untracked files that aren't gitignored |
+| `history` | commits, refs, stashes and staged content. The size is an estimate |
+| `small-private` | gitignored files that are text under 1 MB, or of any kind under 16 KB |
+| `everything-else` | any other file |
+| `extras` | any other file in a linked worktree |
+
+Tracked files without changes are part of `history`. In a plain directory, every file is
+treated like a gitignored one. Sizes use binary units, so 1 MB is 1,048,576 bytes.
+
+Symlinks are counted as links and never followed. Sockets, pipes and devices are listed as
+notes, because they can't be saved.
+
+The exit code is 0 if there are no problems, 1 if the preview shows a problem that would
+leave a backup incomplete, and 2 if the path can't be previewed. These are problems:
+
+- a file or directory that can't be read
+- a repository where git fails. Its files are then treated like those of a plain directory
+- a git repository or submodule inside the one you name. Its files are counted, but its
+  own git history isn't looked at yet
 
 ## Threshold Options
 
