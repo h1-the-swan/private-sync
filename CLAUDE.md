@@ -38,7 +38,8 @@ binary in `tmp_path` and skip if it's missing.
 8. **An Archive can be opened with `age` and `tar` alone**, and explains how to restore it
    and what it leaves out.
 9. **Problems are never silent.** Exit code 0 means everything asked for was saved, 1 means
-   an Archive was saved with a problem, and 2 means nothing was saved. For `verify` and
+   an Archive was saved with a problem, and 2 means nothing was saved. A run over several
+   Projects returns the highest code of them all. For `verify` and
    `restore`, 1 means that the Archive is intact or restored, with a problem from then or now.
 10. **Keep runtime dependencies minimal.** Prefer the standard library, and ask before adding
     a dependency. Dev dependencies stay pytest, black and ruff.
@@ -67,6 +68,12 @@ binary in `tmp_path` and skip if it's missing.
   gets its name. From then on a signal, Ctrl-C included, is only recorded in
   `StopSignals.received`, which code that goes on to more work has to check, as deleting old
   Archives does through `should_stop`.
+- With `--multi-project`, `work_on_each` in `several_projects.py` uses a new `stop_signals` for
+  each Project and checks `received` before the next. It catches every exception, so that one
+  Project can't stop the others. `prepare_target` and `find_projects` come first and check
+  what affects all of them.
+- A backup is counted as saved whatever happens while it is described, and only totals are
+  kept of each Project, because plans can be large.
 - `preview` exits with 1 when the plan has a problem, because a backup of it would.
   `explain` does so for a problem with its path, or if git fails. Warnings about size,
   databases and Rules don't change the exit code.
@@ -80,7 +87,7 @@ binary in `tmp_path` and skip if it's missing.
 - `scan_checkout` in `checkout.py` finds the files of one Checkout, without those of other
   Checkouts inside it. `plan_project` in `plan.py` combines Checkouts and the history
   estimate, and is what every command that needs to know a Project's content should use.
-  Only `report.py` and `archive_report.py` format text.
+  Only `report.py`, `summary_report.py` and `archive_report.py` format text.
 - `preview_plan` in `preview.py` adds what only `preview` needs, as data with stable codes.
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
@@ -148,8 +155,9 @@ binary in `tmp_path` and skip if it's missing.
   place that describes the stable codes, including those only an Archive's manifest uses.
   `tests/test_codes.py` finds the codes in the source, so pass a constant to `Notice` and the
   other classes that take one, and describe a new code in the schema.
-- The content is in a field named by `document`. A run over several Projects can get a
-  document of its own kind, with a list whose entries follow the `preview` definition.
+- The content is in a field named by `document`. `previews`, for several Projects, holds the
+  same `preview` as the document for one. It is printed with exit code 2 if a Project failed.
+  Everywhere else that code comes with an `error` document.
 - Write every path, pattern and name through `portable_path`, and every message through
   `_message`. A document must not hold lone surrogates, which many JSON parsers replace. The
   manifest does hold them, in place of bytes that aren't UTF-8.
@@ -270,12 +278,26 @@ binary in `tmp_path` and skip if it's missing.
 - `discover_repos` in `discovery.py` checks a child for `.git` before applying
   `ignored_directory` from `built_in_ignores.py`, so a repository named `build` or `env` is
   still found. It stops at the first `.git` on each path and never descends into symlinked
-  directories. A symlink to a repository counts, deduplicated on its resolved path.
+  directories. A symlink to a repository counts, deduplicated on its resolved path. Bare
+  repositories are recognised by `is_git_directory`.
+- `find_projects` in `several_projects.py` turns what was found into Projects. They are the
+  same if they share a git directory, since `root` can depend on the starting path.
+  `combine_projects` in `project.py` puts together what each path knows, such as the new place
+  of a moved worktree. A linked worktree with a damaged `.git` looks like a Project of its own,
+  and is dropped if another Project lists it.
+- The directory that holds a `.bare` or a bare `.git` is no Checkout, so `find_projects` also
+  searches it for independent repositories.
+- What is in no repository, and what can't be searched, is reported. Otherwise a run over
+  several Projects would leave it out silently.
 - `repo_folder` in `repo_folder.py` also rejects `$HOME` itself (its folder would be the
   whole Machine folder), anything under `~/_root` (compared case-insensitively) and the
   filesystem root.
-- Known and accepted: Repo Folders don't include the OS user, and a case-insensitive Target
-  merges paths that differ only in case. The README tells users how to avoid both.
+- `RepoFolders` in `repo_folder.py` refuses a second Project with the same Repo Folder in one
+  run. It compares names without regard to case and then asks the Target whether they are one
+  directory. The first Project keeps the folder even if it fails, so runs don't differ.
+- Known and accepted: Repo Folders don't include the OS user, and in separate runs a
+  case-insensitive Target merges paths that differ only in case. The README tells users how to
+  avoid both.
 - A Project inside another Project's directory gets a Repo Folder inside the other's. Code
   that lists or deletes Archives must look only at the files directly in its own folder.
 

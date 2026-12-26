@@ -323,6 +323,36 @@ listed directory is left out whole, apart from files that a Rule brings back and
 files that the history covers. A `never` Rule also silences problems with what it leaves
 out, unless a later Rule may bring something back from there.
 
+#### Preview Several Projects
+
+```bash
+private-sync preview --multi-project ~/code
+```
+
+This finds every git repository below `~/code` and shows a short preview of each Project: its
+table, its large content and its problems. A list of all Projects follows, with the estimated
+Archive size at every Cut-off and a total, which helps to choose a Cut-off that fits the
+Target. For suggested Rules, databases and notes, preview a Project on its own. `--rules`
+can't be used here, because Rules belong to one Project.
+
+Which Projects are found:
+
+- Each Project appears once, however many of its worktrees are below the directory. One
+  worktree is enough to bring in the whole Project, even if its main checkout is elsewhere.
+- Bare repositories count too, also those kept as `.bare` or `.git` in a directory with their
+  worktrees. An independent repository in such a directory is a Project of its own.
+- A repository or submodule inside a checkout belongs to the outer Project.
+- A symlink to a repository is followed. A symlink to any other directory isn't.
+- Directories with a [built-in ignore](#built-in-ignores), such as `node_modules`, aren't
+  searched.
+- Files and directories in no repository are **not included**. They are listed above the
+  summary. Back up such a directory on its own, as a plain directory.
+
+The directory can't be a repository itself. If it holds no repository, the exit code is 2.
+Otherwise the exit code is the highest that any Project has on its own: 2 if one can't be
+previewed, 1 if one has a problem. A directory that can't be searched, because of its
+permissions for example, is a problem as well.
+
 #### Archive Sizes
 
 The size of an Archive is estimated by compressing samples of every file. Large files are
@@ -413,9 +443,13 @@ The format is described in
 [`schemas/private-sync-output.schema.json`](schemas/private-sync-output.schema.json), with
 every field and every stable code. Read it before you use the output. In short:
 
-- `document` is `preview`, `explanation` or `error`, and names the field with the content. An
-  error has a `code` and a `message`, and exit code 2. This includes a wrong command line.
-  `--help` still prints text.
+- `document` is `preview`, `previews`, `explanation` or `error`, and names the field with the
+  content. An error has a `code` and a `message`, and exit code 2. This includes a wrong
+  command line. `--help` still prints text.
+- `preview --multi-project --json` prints one `previews` document. Each entry of its `projects`
+  has either a `preview`, the same as for that Project alone, or an `error`. If any has an
+  `error`, the exit code is 2, although the other previews are complete. An error that affects
+  all Projects gives an `error` document.
 - Act on codes, which are stable. Messages may be reworded.
 - Sizes are bytes. What is an estimate says so.
 - A long list is cut at `--top N`, 10 by default. It has the entries in `items`, and the
@@ -522,6 +556,29 @@ leaves the history out.
 While a Project's history is bundled, a temporary copy of it is kept in a private directory
 under `~/.cache/private-sync` (or `$XDG_CACHE_HOME/private-sync`), which needs that much
 space.
+
+#### Several Projects in One Run
+
+```bash
+private-sync backup --multi-project ~/code --to usb --through small-private
+```
+
+This writes one Archive for each Project below `~/code`, in the order of their paths. The
+Projects are [the same ones](#preview-several-projects) that `preview --multi-project` finds.
+All other options apply to each Project. `--max-size`, for example, limits every Archive's
+content and not the total.
+
+If a Project fails, the others are still backed up. The summary at the end has one line for
+each: `saved`, `incomplete` (saved with a problem), `failed` with the reason, `stopped` or
+`not started`. The exit code is the highest of all Projects, so 2 means that at least one of
+them wasn't saved. Something that affects them all, such as a missing Target, stops the run
+before any work.
+
+Ctrl-C, SIGTERM or a closed terminal ends the whole run. Archives that are complete stay, the
+unfinished one is removed, and the exit code is 2 if any Project wasn't saved.
+
+Two Projects never write to the same directory on the Target in one run. If their paths differ
+only in letter case and the Target ignores case, the second one fails.
 
 #### Deleting Old Archives
 
