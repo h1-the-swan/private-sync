@@ -254,7 +254,8 @@ path = "~/Dropbox/backups"
 
 A Target is a directory that must already exist, so a run stops if a drive isn't mounted. It
 can have a `public_key` of its own. `encrypt = false` makes the Archives of a Target
-unencrypted, which is the only way to get those. Any other setting is an error.
+unencrypted, which is the only way to get those. `keep` limits
+[how many Archives](#deleting-old-archives) stay there. Any other setting is an error.
 
 **The private key opens your Archives.** Move it away from this computer, for example to a
 password manager, and keep a second copy. Without it, every Archive is lost. Making Archives
@@ -475,7 +476,8 @@ private-sync backup ~/code/api --to usb --through small-private
 This writes one new Archive with every Layer up to and including `small-private`. Without
 `--through`, all Layers are included. `--no-worktrees` leaves out the files of linked
 worktrees. As with `preview`, you can name any checkout of the Project. Nothing in the
-Project changes, and older Archives are kept.
+Project changes, and older Archives are kept unless you set
+[a number to keep](#deleting-old-archives).
 
 The Archive goes to
 `<target>/<machine>/<path under your home directory>/<name>_<time in UTC>_<Cut-off>.tar.gz.age`,
@@ -521,6 +523,49 @@ While a Project's history is bundled, a temporary copy of it is kept in a privat
 under `~/.cache/private-sync` (or `$XDG_CACHE_HOME/private-sync`), which needs that much
 space.
 
+#### Deleting Old Archives
+
+By default, private-sync never deletes an Archive. To limit how many a Target holds, add
+`keep` to it in the config file:
+
+```toml
+[targets.usb]
+path = "/mnt/usb/backups"
+keep = 5
+```
+
+After each backup, the newest 5 Archives of the same Project, Machine, Cut-off and
+`--no-worktrees` setting stay, including the new one, and older ones are deleted. The output
+lists every deleted file. `keep` must be a whole number from 1 up.
+
+**Small and full backups are counted separately.** With `keep = 5`, daily backups through
+`small-private` never push out a monthly full one. If you stop using a Cut-off, its Archives
+stay until you delete them.
+
+Old Archives are deleted only after the new one was saved with exit code 0. After a run with
+a problem, everything stays. Only files directly in the Project's own directory on the Target
+whose whole name is one that private-sync would give are deleted. Copies you renamed, symlinks
+and other files are never touched, so renaming an Archive is a way to keep it. If a directory
+on the way there, below the Target, is a symlink, nothing is deleted.
+
+Only the names are looked at, which means:
+
+- Encrypted and unencrypted Archives count together. After you change `encrypt` or the key,
+  the old ones are replaced as new ones are made.
+- A Project is known by its place. If you move a different Project to the same path, its
+  Archives push out those of the earlier one. Archives of a Project that you moved or renamed
+  stay in the old directory on the Target until you delete them.
+- Archives saved with a problem count like the others.
+- An Archive with a later date than the new one is left alone and isn't counted. That happens
+  if the clock was wrong, and the output mentions it.
+
+If an old Archive can't be deleted, or Ctrl-C or another signal stops the run at this point,
+the output says so. The exit code is still 0, because the new Archive has everything you asked
+for. The next run without problems tries again.
+
+Since old Archives go, [verify](#verify) a recent one now and then. Otherwise you could find
+out that new ones can't be opened when the last good one is gone.
+
 #### Overlapping and Interrupted Runs
 
 Only one backup of a Project runs at a time, whichever checkout and Target it uses. A second
@@ -530,6 +575,7 @@ by hand. It is in the cache directory, so runs with a different `XDG_CACHE_HOME`
 another user, don't notice each other.
 
 Ctrl-C, SIGTERM and a closed terminal stop a run cleanly, and nothing is left of its Archive.
+Once the Archive is complete, it stays.
 A run that is killed outright, or a power failure, can leave a file that ends in `.partial`
 on the Target and temporary files in the cache directory. The next backup of the same Project
 removes them, once that Target is available. If the cache directory was emptied in the

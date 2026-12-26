@@ -64,8 +64,9 @@ binary in `tmp_path` and skip if it's missing.
   failing to print the summary doesn't change the exit code.
 - `stop_signals` turns SIGTERM and SIGHUP into `Stopped`, a `BaseException`, so that the
   usual cleaning up happens. `create_backup` calls `before_finishing` just before the Archive
-  gets its name. From then on a signal is only recorded in `StopSignals.received`, which code
-  that goes on to more work has to check.
+  gets its name. From then on a signal, Ctrl-C included, is only recorded in
+  `StopSignals.received`, which code that goes on to more work has to check, as deleting old
+  Archives does through `should_stop`.
 - `preview` exits with 1 when the plan has a problem, because a backup of it would.
   `explain` does so for a problem with its path, or if git fails. Warnings about size,
   databases and Rules don't change the exit code.
@@ -187,6 +188,11 @@ binary in `tmp_path` and skip if it's missing.
 - Closing a pipe waits until its buffer is written. After an error, `_Sink` in `archive.py`
   drops what gzip still writes and `_stop` in `encryption.py` kills `age` before closing its
   input. Otherwise a stop signal hangs on a Target that no longer responds.
+- `delete_old_archives` in `old_archives.py` is the only code that deletes finished Archives.
+  It runs while the Project is still locked, never raises an error for a failing Target, and
+  doesn't affect the exit code. `ArchiveName.date_in` accepts only names that `at` gives
+  back exactly. An Archive that isn't older than the new one is neither deleted nor counted,
+  since the clock may be wrong and a run with another cache directory isn't locked out.
 - `databases_left_out` in `databases.py` reads only the first bytes of files, and only of
   those that the Archive doesn't have.
 - The `.partial` file is created with `O_EXCL` and reserves the final name. After that,
