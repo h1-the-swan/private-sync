@@ -57,10 +57,14 @@ class GitRecord:
         }
 
 
-def read_git_record(project: Project) -> GitRecord:
-    """Raises GitError, also if a ref is damaged."""
-    directory = project.git_directory
-    assert directory is not None
+def read_refs(
+    directory: Path, *, isolated: bool = False
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The refs with their object ids, and the symbolic refs with their targets.
+
+    Stashes are left out. `isolated` is that of `run_git`. Raises GitError, also if a
+    ref is damaged.
+    """
     refs: dict[str, str] = {}
     symbolic_refs: dict[str, str] = {}
     output = run_git(
@@ -68,6 +72,7 @@ def read_git_record(project: Project) -> GitRecord:
         "for-each-ref",
         "--format=%(objectname) %(refname) %(symref)",
         fatal_warning=_BROKEN_REF,
+        isolated=isolated,
     )
     for line in filter(None, output.split("\n")):
         object_id, name, target = line.split(" ")
@@ -75,7 +80,14 @@ def read_git_record(project: Project) -> GitRecord:
             symbolic_refs[name] = target
         elif name != _STASH:
             refs[name] = object_id
+    return refs, symbolic_refs
 
+
+def read_git_record(project: Project) -> GitRecord:
+    """Raises GitError, also if a ref is damaged."""
+    directory = project.git_directory
+    assert directory is not None
+    refs, symbolic_refs = read_refs(directory)
     extra = _EXTRA_REFS
     while any(name.startswith(f"{extra}/") for name in refs):
         extra += "-more"

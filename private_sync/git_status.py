@@ -38,30 +38,69 @@ _SETTINGS = (
 )
 
 
-class GitError(Exception):
-    """git couldn't be run, or failed. `exit_code` is None if it didn't run."""
+# For repositories made from an Archive, whose content may come from anyone.
+_ISOLATED_SETTINGS = (
+    "core.hooksPath=/dev/null",
+    # The file system they are on may not record who owns them.
+    "safe.directory=*",
+)
+_ISOLATED_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_ATTR_NOSYSTEM": "1",
+    # Holds the user's attributes, and the config for a git older than 2.32.
+    "HOME": os.devnull,
+    "XDG_CONFIG_HOME": os.devnull,
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_DEFAULT_REF_FORMAT": "files",
+    # git counts a bundle as a use of this protocol.
+    "GIT_ALLOW_PROTOCOL": "file",
+    "LC_ALL": "C",
+}
 
-    def __init__(self, message: str, exit_code: int | None = None) -> None:
+
+class GitError(Exception):
+    """git couldn't be run, or failed. `exit_code` is None if it didn't run.
+
+    `output` is what git printed about the failure.
+    """
+
+    def __init__(
+        self, message: str, exit_code: int | None = None, output: str = ""
+    ) -> None:
         super().__init__(message)
         self.exit_code = exit_code
+        self.output = output
 
 
 def run_git(
-    repo_path: Path, *args: str, stdin: bytes = b"", fatal_warning: str | None = None
+    repo_path: Path,
+    *args: str,
+    stdin: bytes = b"",
+    fatal_warning: str | None = None,
+    isolated: bool = False,
 ) -> str:
     """Run git in a repository without changing it, and return what it printed.
 
     `fatal_warning` is part of an English message that counts as a failure even if git
-    exits with 0.
+    exits with 0. With `isolated`, git uses no settings, hooks, filters or templates of
+    the user, so that content from an Archive can't make it run one of their programs.
     """
     # --no-optional-locks keeps `git status` from refreshing the index.
     command = ["git", "--no-optional-locks"]
-    for setting in _SETTINGS:
+    for setting in _SETTINGS + (_ISOLATED_SETTINGS if isolated else ()):
         command += ["-c", setting]
     command += ["-C", str(repo_path), *args]
     env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
     # Without this, git may fetch objects that a partial clone doesn't have.
     env["GIT_ALLOW_PROTOCOL"] = "none"
+    if isolated:
+        env = {
+            key: value
+            for key, value in env.items()
+            if not key.startswith("GIT_") or key == "GIT_EXEC_PATH"
+        }
+        env |= _ISOLATED_ENV
     if fatal_warning is not None:
         env["LC_ALL"] = "C"
     try:
@@ -72,7 +111,10 @@ def run_git(
         raise GitError(f"could not run git: {exc}") from exc
     stderr = proc.stderr.decode(errors="replace").strip()
     if proc.returncode != 0 or (fatal_warning and fatal_warning in stderr):
-        raise GitError(f"`git {' '.join(args)}` failed: {stderr}", proc.returncode)
+        # `git fsck` reports missing objects on its standard output.
+        reason = stderr or proc.stdout.decode(errors="replace").strip()
+        message = f"`git {' '.join(args)}` failed: {reason}"
+        raise GitError(message, proc.returncode, reason)
     return os.fsdecode(proc.stdout)
 
 

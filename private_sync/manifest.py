@@ -44,6 +44,7 @@ def _manifest(backup: Backup) -> dict:
             "name": project.root.name,
             "path": str(project.root),
             "kind": kind,
+            "git_directory": project.git_directory and str(project.git_directory),
         },
         "cut_off": backup.cut_off.name,
         "layers": [layer.name for layer in backup.layers],

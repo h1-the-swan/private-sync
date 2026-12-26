@@ -47,7 +47,8 @@
       "required": [
         "name",
         "path",
-        "kind"
+        "kind",
+        "git_directory"
       ],
       "properties": {
         "name": {
@@ -62,6 +63,13 @@
             "repository",
             "bare-repository",
             "directory"
+          ]
+        },
+        "git_directory": {
+          "title": "Absolute path of the git directory that all Checkouts share, or null",
+          "type": [
+            "string",
+            "null"
           ]
         }
       }
