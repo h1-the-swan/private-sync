@@ -20,12 +20,14 @@ from private_sync.history import (
     estimate_history_size,
 )
 from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.old_ignore_file import unused_file_message
 from private_sync.paths import display_path
 from private_sync.project import MissingCheckout, Project, resolve_project
-from private_sync.rules import Rules, load_rules
+from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
 
 MISSING_WORKTREE = "missing-worktree"
 MISSING_MAIN_CHECKOUT = "missing-main-checkout"
+UNUSED_IGNORE_FILE = "unused-ignore-file"
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,13 @@ class Plan:
     def has_problems(self) -> bool:
         return bool(self.problems) or any(scan.problems for scan in self.checkouts)
 
+    @property
+    def checkouts_not_looked_at(self) -> int:
+        """How many Checkouts are missing, or were left out on request."""
+        project = self.project
+        known = len(project.checkouts) + len(project.missing)
+        return known - len(self.checkouts)
+
     def layer_totals(self) -> list[LayerTotal]:
         files: Counter[str] = Counter()
         sizes: Counter[str] = Counter({HISTORY.name: self.history_size or 0})
@@ -95,6 +104,7 @@ def plan_project(
     project = resolve_project(path)
     if rules is None:
         rules = load_rules(project.root)
+        project.notes.extend(unused_ignore_file(project.root))
     missing = [
         checkout
         for checkout in project.missing
@@ -118,6 +128,12 @@ def plan_project(
     if project.git_directory is not None:
         _add_history(plan, project.git_directory, project.separate_directories)
     return plan
+
+
+def unused_ignore_file(directory: Path) -> list[Notice]:
+    """A note if the ignore file of an older version is there beside the Rules file."""
+    message = unused_file_message(directory, RULES_FILE_NAME)
+    return [Notice(UNUSED_IGNORE_FILE, "", message)] if message else []
 
 
 def _missing_checkout(checkout: MissingCheckout) -> Notice:

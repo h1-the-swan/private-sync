@@ -12,15 +12,16 @@ from private_sync.explain import ExplainError, explain_path
 from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
 from private_sync.plan import plan_project
+from private_sync.preview import preview_plan
 from private_sync.project import ProjectError
 from private_sync.repo_folder import default_machine
 from private_sync.report import (
     render_backup,
     render_explanation,
     render_key_pair,
-    render_plan,
+    render_preview,
 )
-from private_sync.rules import RulesError
+from private_sync.rules import RulesError, read_rules
 
 
 def _configure_logging(verbose_count: int) -> None:
@@ -42,13 +43,20 @@ def _print(text: str) -> None:
     print(text.encode(encoding, "backslashreplace").decode(encoding), end="")
 
 
+def _count(text: str) -> int:
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a whole number from 0 up")
+    return int(text)
+
+
 def _preview(args: argparse.Namespace) -> int:
     try:
-        plan = plan_project(args.project, include_worktrees=args.worktrees)
+        rules = read_rules(args.rules) if args.rules is not None else None
+        plan = plan_project(args.project, rules=rules, include_worktrees=args.worktrees)
     except (ProjectError, RulesError) as exc:
         print(f"private-sync: error: {exc}", file=sys.stderr)
         return 2
-    _print(render_plan(plan))
+    _print(render_preview(preview_plan(plan, top=args.top)))
     return 1 if plan.has_problems else 0
 
 
@@ -131,6 +139,19 @@ def main(argv: list[str] | None = None) -> int:
         dest="worktrees",
         action="store_false",
         help="leave out the files of linked worktrees",
+    )
+    preview.add_argument(
+        "--rules",
+        metavar="FILE",
+        help="use the Rules in FILE, or from standard input for `-`, in place of the "
+        "Project's own",
+    )
+    preview.add_argument(
+        "--top",
+        type=_count,
+        default=10,
+        metavar="N",
+        help="show at most N large files and directories (default: %(default)s)",
     )
     preview.set_defaults(run=_preview)
 

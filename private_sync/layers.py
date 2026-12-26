@@ -127,6 +127,12 @@ def built_in_assignment(pattern: str) -> Assignment:
     return Assignment(None, "built-in ignore", pattern)
 
 
+def is_unsaved(facts: FileFacts, assignment: Assignment) -> bool:
+    """Whether a file is in `unsaved`, or would be if no Rule had moved it."""
+    without_rule = assign(replace(facts, rule=None))
+    return UNSAVED.name in (assignment.layer, without_rule.layer)
+
+
 def depends_on_text(facts: FileFacts) -> bool:
     """Whether `is_text` affects the Layer, so callers can avoid reading the file."""
     if not SMALL_FILE_LIMIT <= facts.size < SMALL_TEXT_LIMIT:

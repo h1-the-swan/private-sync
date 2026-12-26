@@ -1,6 +1,7 @@
 """Build small Projects with real git, and check that a run left them alone."""
 
 import os
+import random
 import re
 import shutil
 import stat
@@ -28,6 +29,24 @@ def write(path: Path, content: int | str | bytes) -> Path:
         content = content.encode()
     path.write_bytes(content)
     return path
+
+
+def write_sparse(path: Path, megabytes: int) -> Path:
+    """Write a large file of zeros that takes almost no space."""
+    write(path, b"")
+    os.truncate(path, megabytes * 1024 * 1024)
+    return path
+
+
+def random_bytes(size: int, seed: int = 0) -> bytes:
+    """Content that can't be compressed, and is the same in every run."""
+    return random.Random(seed).randbytes(size)
+
+
+def parse_size(text: str) -> float:
+    """The bytes that a printed size such as "~1.5 MB" stands for."""
+    amount, unit = text.strip("~ ").split()
+    return float(amount) * 1024 ** ["B", "KB", "MB", "GB", "TB"].index(unit)
 
 
 def make_repo(repo: Path, files: dict[str, int | str | bytes]) -> Path:
@@ -65,21 +84,44 @@ class Preview:
     def __init__(self, code: int, out: str) -> None:
         self.code = code
         self.out = out
-        # Layer name -> file count, size, running total.
+        # Layer name -> file count, size, running total, estimated Archive size.
         self.rows = {
             fields[0]: fields[1:]
             for line in out.splitlines()
-            if len(fields := re.split(r"  +", line)) == 4
+            if len(fields := re.split(r"  +", line)) == 5
         }
 
     def layer(self, name: str) -> tuple[str, str]:
-        files, size, _through = self.rows[name]
+        files, size, *_ = self.rows[name]
         return files, size
 
     def section(self, title: str) -> str:
         """The indented lines below `title`, or "" if it isn't there."""
         match = re.search(rf"^{title}.*\n((?:  .*\n)+)", self.out, re.MULTILINE)
         return match.group(1) if match else ""
+
+    def savings(self) -> dict[str, dict[str, tuple[float, float]]]:
+        """Each suggested Rules line, with what it saves at every Cut-off it names.
+
+        A saving is the bytes of content, and the estimated bytes of an Archive.
+        """
+        names = ["unsaved", "history", "small-private", "everything-else", "extras"]
+        found: dict[str, dict[str, tuple[float, float]]] = {}
+        lines = self.section("Large content").splitlines()
+        for line, following in zip(lines, lines[1:], strict=False):
+            if not following.startswith("      saves "):
+                continue
+            saved = found[line.removeprefix("    ")] = {}
+            for adds, size, archive, first, last in re.findall(
+                r"(adds )?([\d.]+ \w+) \(~([\d.]+ \w+)\) (?:at|from) ([\w-]+)"
+                r"( on| to [\w-]+)?",
+                following,
+            ):
+                last = {"": first, " on": "extras"}.get(last, last.removeprefix(" to "))
+                sign = -1 if adds else 1
+                for name in names[names.index(first) : names.index(last) + 1]:
+                    saved[name] = (sign * parse_size(size), sign * parse_size(archive))
+        return found
 
 
 def stand_in_program(

@@ -195,14 +195,16 @@ ignored directories: `small-private *.pem` also brings back the `.pem` files of 
 ignored directory is searched only when a Rule could match something in it.
 
 A mistake in the file stops the run with a message that names the line. Use
-[`explain`](#explain) to see which Rule decides about a path.
+[`explain`](#explain) to see which Rule decides about a path. [`preview`](#preview) warns
+about Rules without an effect, and can try Rules before you write them to the Project.
 
 ### Converting a `.private-sync-ignore` File
 
 Version 0.1.0 used a `.private-sync-ignore` file. If there is one where the Rules file
-belongs, private-sync stops and prints the same patterns as Rules. Copy them to
-`.private-sync-rules` and delete the old file. Files with that name in linked worktrees are
-backed up like any other file and have no effect.
+belongs, and no Rules file beside it, private-sync stops and prints the same patterns as
+Rules. Copy them to `.private-sync-rules`. The old file then has no effect, and a note
+reminds you of it until you delete it. Files with that name in linked worktrees are backed up
+like any other file and have no effect.
 
 The old file replaced the built-in ignores. Rules add to them, so there is no need to copy
 them.
@@ -277,8 +279,10 @@ including copies that someone takes today.
 private-sync preview ~/code/api
 ```
 
-This shows how much content each Layer of a Project holds, and the total up to and
-including that Layer. It needs no setup and changes nothing.
+This shows how much content each Layer of a Project holds, the total up to and including
+that Layer, and the estimated size of an Archive with that Layer as its Cut-off. It also
+points out large content and suggests [Rules](#rules) for it. It needs no setup and changes
+nothing.
 
 A Project is a git repository with all its linked worktrees, or a plain directory. You can
 name the main checkout, any linked worktree or a bare repository, and get the same result.
@@ -318,6 +322,57 @@ Paths that a built-in ignore or a `never` Rule leaves out are listed as Ignored.
 listed directory is left out whole, apart from files that a Rule brings back and tracked
 files that the history covers. A `never` Rule also silences problems with what it leaves
 out, unless a later Rule may bring something back from there.
+
+#### Archive Sizes
+
+The size of an Archive is estimated by compressing samples of every file. Large files are
+sampled at 16 to 64 places, so the estimate takes seconds even for gigabytes. In tests it
+was within 3% of a real `tar.gz` for source code, logs, databases and compressed files. Many
+small files that resemble each other compress better together than the estimate assumes: for
+those it was up to 60% too high.
+
+#### Large Content and Suggested Rules
+
+A file is large if it is over 100 MB. A directory is large if it is over 100 MB and holds at
+least a tenth of its Layer. The same path in several worktrees counts as one item. Of nested
+directories, `preview` shows the deepest one that holds more than half of the outermost.
+`--top N` sets how many items are shown, 10 by default.
+
+For each item, `preview` suggests lines to add at the end of the Rules file, and shows what
+each one saves at every Cut-off:
+
+- `extras` moves the content to the last Layer, so only the largest backup has it. It isn't
+  suggested if it would bring back much Ignored content along with the rest.
+- `never` leaves the content out of every backup. private-sync can't tell what you can
+  recreate, so that is for you to decide. It isn't suggested for anything that holds unsaved
+  content, or that may hold some that private-sync can't see.
+
+A Rule applies to every Checkout, so a line for a file that all worktrees have also affects
+the one in the main checkout.
+
+To try Rules without writing them to the Project, use `--rules FILE`, or `--rules -` to read
+them from standard input. They take the place of the Project's own Rules file, and of an old
+`.private-sync-ignore`:
+
+```bash
+(cat .private-sync-rules; echo 'extras /data/raw/') | private-sync preview . --rules -
+```
+
+#### Warnings
+
+None of these change the exit code:
+
+- a history over 500 MB
+- a Rule that matches no file, matches only tracked files without changes, or is always
+  overridden by later Rules
+- SQLite databases, with the Cut-offs that leave them out. They are recognised by their first
+  bytes, whatever their name is. In an Ignored directory only the first 1,000 entries are
+  checked, starting with those nearest to its top
+
+If an app writes to its database all the time, let it regularly dump the database to a file,
+which is then backed up like any other.
+
+#### Problems and Exit Codes
 
 The exit code is 0 if there are no problems, 1 if the preview shows a problem that would
 leave a backup incomplete, and 2 if the path can't be previewed. These are problems:

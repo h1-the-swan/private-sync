@@ -54,6 +54,16 @@ def conversion_message(directory: Path, rules_file_name: str) -> str | None:
     return "\n  ".join(lines)
 
 
+def unused_file_message(directory: Path, rules_file_name: str) -> str | None:
+    """Say that the old file has no effect beside a Rules file, if both are there."""
+    if not os.path.lexists(directory / OLD_IGNORE_FILE_NAME):
+        return None
+    return (
+        f"{OLD_IGNORE_FILE_NAME} isn't used, because `{rules_file_name}` replaces it. "
+        "Delete it once no older version of private-sync needs it"
+    )
+
+
 def _convert(content: str) -> tuple[list[str], list[str], bool]:
     """The Rules for the old file, the lines without one, and if any was for files."""
     rules: dict[str, None] = {}
