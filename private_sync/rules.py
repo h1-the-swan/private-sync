@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -80,23 +81,37 @@ class Rules:
 def load_rules(directory: Path) -> Rules:
     """Read the Rules file in a directory. Without one, there are no Rules.
 
-    Raises RulesError if it can't be used, or if the directory has the ignore file of an
-    older version.
+    Raises RulesError if it can't be used, or if the directory has only the ignore file
+    of an older version. With both, `unused_file_message` in `old_ignore_file.py` says
+    that the old one has no effect.
     """
-    old_file = conversion_message(directory, RULES_FILE_NAME)
-    if old_file is not None:
-        raise RulesError(old_file)
     path = directory / RULES_FILE_NAME
     if not os.path.lexists(path):
+        old_file = conversion_message(directory, RULES_FILE_NAME)
+        if old_file is not None:
+            raise RulesError(old_file)
         return Rules()
     if not path.is_file():
         raise RulesError(f"can't read {display_path(str(path))}: not a file")
+    return parse_rules(_read(path))
+
+
+def read_rules(source: str) -> Rules:
+    """Read Rules from a file named on the command line, or from stdin for "-".
+
+    Raises RulesError.
+    """
+    if source == "-":
+        return parse_rules(sys.stdin.buffer.read(), "standard input")
+    return parse_rules(_read(Path(source)), display_path(source))
+
+
+def _read(path: Path) -> bytes:
     try:
-        content = path.read_bytes()
+        return path.read_bytes()
     except OSError as exc:
         reason = exc.strerror or exc
         raise RulesError(f"can't read {display_path(str(path))}: {reason}") from exc
-    return parse_rules(content)
 
 
 def parse_rules(content: bytes, source: str = RULES_FILE_NAME) -> Rules:

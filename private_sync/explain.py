@@ -17,6 +17,7 @@ from private_sync.checkout import (
 from private_sync.discovery import is_repo
 from private_sync.layers import HISTORY, Assignment
 from private_sync.paths import display_path
+from private_sync.plan import unused_ignore_file
 from private_sync.project import Checkout, Project, resolve_project
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
 
@@ -70,6 +71,7 @@ def explain_path(path: Path, project_path: Path | None = None) -> Explanation:
 
     parts = absolute.relative_to(checkout.path).parts
     explanation = Explanation(project, checkout, rules, "/".join(parts), is_directory)
+    explanation.notes.extend(unused_ignore_file(project.root))
     if ".git" in parts:
         if parts[0] != ".git" or not is_repo(checkout.path):
             raise ExplainError(
@@ -98,7 +100,7 @@ def _scan(explanation: Explanation) -> None:
     if explanation.is_directory:
         inside = f"{path}/" if path else ""
         explanation.files = scan.files
-        explanation.notes = scan.notes
+        explanation.notes += scan.notes
         for ignored in scan.ignored:
             if path and ignored.path == inside:
                 explanation.assignment = ignored.assignment
