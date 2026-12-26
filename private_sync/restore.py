@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from private_sync.archive_reader import ArchiveError, is_git_name
+from private_sync.archive_reader import ArchiveError, is_git_name, plain_name
 from private_sync.checked_archive import CheckedArchive, open_archive
 from private_sync.git_status import GitError, run_git
 from private_sync.manifest_reader import Manifest, SavedCheckout
@@ -203,14 +203,18 @@ class _Restorer:
             return None
         place = self._moves[parent]
         parts = PurePosixPath(path).relative_to(parent).parts
-        if place == self._git_directory and parts[0].casefold() in _GIT_DIRECTORY_NAMES:
+        git_directory = self._git_directory
+        if place == git_directory and plain_name(parts[0]) in _GIT_DIRECTORY_NAMES:
             return None
         for part in parts:
             place = place / part
             # Its files must not end up where git looks for programs to run.
-            if is_git_name(part) or place == self._git_directory:
+            if is_git_name(part):
                 return None
             if os.path.lexists(place) and not _is_directory(place):
+                return None
+            # The file system may know the git directory by other names as well.
+            if git_directory and place.exists() and place.samefile(git_directory):
                 return None
         if place.exists() and any(place.iterdir()):
             return None

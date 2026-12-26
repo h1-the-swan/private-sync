@@ -122,15 +122,20 @@ def _no_space(directory: Path, size: int, free: int) -> NoSpaceError:
     )
 
 
-def is_git_name(name: str) -> bool:
-    """Whether some file system could take this for the name `.git`.
+def plain_name(name: str) -> str:
+    """The simplest name that some file system could take this one for.
 
     Case, invisible characters, what follows a colon, and dots or spaces at the end make
-    no difference on some, and `git~1` is a short name on Windows drives.
+    no difference on some.
     """
     visible = (letter for letter in name if unicodedata.category(letter) != "Cf")
-    plain = "".join(visible).partition(":")[0].rstrip(". ").casefold()
-    return plain in (".git", "git~1")
+    return "".join(visible).partition(":")[0].rstrip(". ").casefold()
+
+
+def is_git_name(name: str) -> bool:
+    """Whether a file system could take this for the name `.git`."""
+    # The second is a short name on Windows drives.
+    return plain_name(name) in (".git", "git~1")
 
 
 class _StrictEntry(tarfile.TarInfo):
