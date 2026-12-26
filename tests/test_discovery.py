@@ -69,3 +69,12 @@ def test_plain_directory_inside_a_repository_is_not_a_repo(tmp_path: Path) -> No
 
     assert is_repo(tmp_path)
     assert not is_repo(tmp_path / "plain")
+
+
+def test_discover_repos_searches_env_unless_it_is_a_virtualenv(tmp_path: Path) -> None:
+    ordinary = tmp_path / "env" / "repo"
+    (ordinary / ".git").mkdir(parents=True)
+    (tmp_path / "venv" / "src" / "pkg" / ".git").mkdir(parents=True)
+    (tmp_path / "venv" / "pyvenv.cfg").touch()
+
+    assert discover_repos(tmp_path) == [ordinary]

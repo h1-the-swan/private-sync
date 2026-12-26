@@ -2,21 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable
-from fnmatch import fnmatch
 from pathlib import Path
 
-from private_sync.defaults import DEFAULT_IGNORE_DIR_PATTERNS
+from private_sync.built_in_ignores import ignored_directory
 
 logger = logging.getLogger(__name__)
-
-
-def _matches_pattern(name: str, rel_path: str, patterns: Iterable[str]) -> str | None:
-    for pattern in patterns:
-        normalized = pattern.rstrip("/")
-        if fnmatch(name, normalized) or fnmatch(rel_path, normalized):
-            return pattern
-    return None
 
 
 def is_repo(path: Path) -> bool:
@@ -27,10 +17,10 @@ def discover_repos(source: Path) -> list[Path]:
     """Find git repositories under a Repos Root, stopping at the first `.git`.
 
     A directory containing `.git` is not searched further, because repositories nested
-    inside it belong to its Project. Directories matching DEFAULT_IGNORE_DIR_PATTERNS
-    are not searched either, which skips vendored repositories under `node_modules` and
-    the like. A child is checked for `.git` before the patterns are applied, so a
-    repository named e.g. `build` is still found.
+    inside it belong to its Project. Directories with a built-in ignore are not searched
+    either, which skips vendored repositories under `node_modules` and the like. A child
+    is checked for `.git` before the built-in ignores are applied, so a repository named
+    e.g. `build` is still found.
     """
     if is_repo(source):
         raise ValueError(
@@ -48,7 +38,7 @@ def discover_repos(source: Path) -> list[Path]:
             child = Path(dirpath) / name
             if is_repo(child):
                 repos.append(child)
-            elif _matches_pattern(name, name, DEFAULT_IGNORE_DIR_PATTERNS) is None:
+            elif ignored_directory(str(child)) is None:
                 descend.append(name)
         dirnames[:] = descend
 
