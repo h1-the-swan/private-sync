@@ -126,7 +126,9 @@ def _set_aside(restoration: Restoration) -> list[str]:
     if set_aside.has_attributes:
         items.append("info/attributes, which chooses programs for some files")
     return [
-        *_section("Not in effect, because these can make git run programs", items),
+        *_section(
+            "Not in effect, because these can make git run programs", items, whole=True
+        ),
         "",
         f"They are in {_path(set_aside.directory)}.",
         "An Archive can't show who made it, so read them first. These commands, which "

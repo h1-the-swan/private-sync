@@ -172,6 +172,10 @@ def load_index(directory: Path, head: Head, files: Path) -> list[IndexEntry]:
             isolated=True,
         )  # fmt: skip
     entries = index_entries(directory, isolated=True)
+    # git skips a path that it doesn't allow, such as one in `.git`, without an error.
+    staged = {(it.mode, it.object_id, it.stage, it.path) for it in entries}
+    if any(change not in staged for change in _staged(changes)):
+        raise GitError("git refuses some of the staged files")
     listed = {
         path
         for name in (INTENT_TO_ADD, SKIP_WORKTREE, ASSUME_UNCHANGED, NOT_ON_DISK)
@@ -197,6 +201,16 @@ def load_index(directory: Path, head: Head, files: Path) -> list[IndexEntry]:
     if any(answer != "blob" for answer in answers.splitlines()):
         raise GitError("the history lacks some of the staged content")
     return entries
+
+
+def _staged(changes: bytes) -> Iterator[tuple[str, str, int, str]]:
+    """The entries that changes for `git update-index --index-info` add to an index."""
+    for record in filter(None, os.fsdecode(changes).split("\0")):
+        details, _, path = record.partition("\t")
+        mode, *rest = details.split(" ")
+        if mode.strip("0"):
+            object_id, stage = rest
+            yield mode, object_id, int(stage), path
 
 
 def check_out(place: Path, head: Head, files: Path, saved: Collection[str]) -> None:

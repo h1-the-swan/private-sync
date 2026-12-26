@@ -5,6 +5,7 @@ import io
 import os
 import shutil
 import tarfile
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -250,3 +251,183 @@ def test_text_cannot_control_the_terminal(
     forgery.add("\x1b[2J")
     error = backups.verify(forgery.write(archive)).err
     assert error.replace("\n", "").isprintable()
+
+
+# What the Archive holds of git beside the history.
+
+
+def add_git_file(forgery: Forgery, path: str, content: bytes, **settings: str) -> None:
+    """Add a file below `git/`, or replace one, with a checksum that fits."""
+    forgery.remove(path)
+    forgery.add(path, content, **settings)
+    target = settings.get("linkname")
+    listed = [item for item in forgery.manifest["git"]["files"] if item["path"] != path]
+    listed.append({
+        "path": path, "size": len(content), "link_target": target,
+        "sha256": None if target else sha256(content).hexdigest(),
+    })  # fmt: skip
+    forgery.change_manifest(lambda manifest: manifest["git"].update(files=listed))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "git/evil",
+        "git/config.lock",
+        "git/info/sparse-checkout",
+        "git/main/evil",
+        "git/main/state/config",
+        "git/main/state/hooks/post-checkout",
+        "git/main/state/objects/info/alternates",
+        "git/main/state/rebase-merge/deep/er",
+        "git/main/state/MERGE_HEAD/x",
+        "git/worktrees/unknown/index",
+        "git/worktrees/linked/state/commondir",
+    ],
+)
+def test_git_files_with_other_names(name: str, forgery: Forgery, rejected) -> None:
+    add_git_file(forgery, name, b"evil")
+
+    assert "a file of git has the wrong name" in rejected(forgery)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["git/config", "git/info/exclude", "git/main/index", "git/main/state/BISECT_LOG"],
+)
+def test_git_files_that_are_symlinks(
+    name: str, tmp_path: Path, forgery: Forgery, rejected
+) -> None:
+    target = str(tmp_path / "outside" / "mine.txt")
+    add_git_file(forgery, name, b"", type=tarfile.SYMTYPE, linkname=target)
+    forgery.change_manifest(
+        lambda manifest: next(
+            item for item in manifest["git"]["files"] if item["path"] == name
+        ).update(size=len(target))
+    )
+
+    assert "a file of git has the wrong name" in rejected(forgery)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [".git/hooks/post-checkout", "../evil", "sub/../../evil", ".GIT/config", "/e"],
+)
+@pytest.mark.parametrize("flag", [None, "intent-to-add"])
+def test_staged_paths_that_lead_out(
+    path: str, flag: str | None, repo: Path, forgery: Forgery, rejected
+) -> None:
+    blob = git(repo, "rev-parse", "HEAD:a.txt").strip()
+    line = f"100755 {blob} 0\t{path}\0"
+    add_git_file(forgery, "git/main/index", line.encode())
+    if flag is not None:
+        add_git_file(forgery, f"git/main/{flag}", f"{path}\0".encode())
+
+    assert "nothing was restored" in rejected(forgery)
+
+
+@pytest.mark.parametrize("name", ["not-on-disk", "skip-worktree", "intent-to-add"])
+def test_lists_with_paths_that_are_not_staged(
+    name: str, forgery: Forgery, rejected
+) -> None:
+    add_git_file(forgery, f"git/main/{name}", b"../../outside/mine.txt\0")
+
+    assert "the lists of staged files in the Archive don't agree" in rejected(forgery)
+
+
+def test_staged_content_that_is_missing(forgery: Forgery, rejected) -> None:
+    add_git_file(forgery, "git/main/index", b"100644 " + b"1" * 40 + b" 0\tb.txt\0")
+
+    assert "the history lacks some of the staged content" in rejected(forgery)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"message": "one\ntwo"},
+        {"name": "x <y> 1 +0000\t"},
+        {"date": "yesterday"},
+        {"commit": "1" * 40},
+        {"commit": "--all"},
+        {"saved_as": "refs/heads/main"},
+        {"saved_as": "refs/../../evil"},
+    ],
+)
+def test_stashes_that_do_not_fit(
+    change: dict, repo: Path, tmp_path: Path, backups: Backups, rejected
+) -> None:
+    write(repo / "a.txt", "stashed")
+    git(repo, "stash")
+    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    forgery = Forgery(backups.run(repo).archive)
+    forgery.change_manifest(
+        lambda manifest: manifest["git"]["stashes"][0].update(change)
+    )
+
+    rejected(forgery)
+
+
+@pytest.mark.parametrize("name", ["refs/heads/evil", "HEAD", "refs/bisect/../../evil"])
+def test_refs_that_a_checkout_cannot_have(
+    name: str, forgery: Forgery, rejected
+) -> None:
+    extra = {"saved_as": "refs/private-sync/state/9", "object": "1" * 40}
+    forgery.change_manifest(
+        lambda manifest: manifest["checkouts"][0]["extra_refs"].append(
+            {**extra, "stands_for": name}
+        )
+    )
+
+    rejected(forgery)
+
+
+def test_settings_and_hooks_have_no_effect(
+    repo: Path, tmp_path: Path, forgery: Forgery, backups: Backups
+) -> None:
+    ran = tmp_path / "ran"
+    program = f"touch {ran}"
+    write(tmp_path / "included", f"[core]\n\tfsmonitor = {program}\n")
+    config = f"""[core]
+	fsmonitor = {program}
+	hooksPath = {tmp_path}
+	pager = {program}
+	bare = true
+	worktree = {tmp_path / "outside"}
+[include]
+	path = {tmp_path / "included"}
+[filter "x"]
+	smudge = {program}
+	process = {program}
+	required = true
+[diff]
+	external = {program}
+[merge "x"]
+	driver = {program}
+[extensions]
+	worktreeConfig = true
+"""
+    script = f"#!/bin/sh\n{program}\n".encode()
+    add_git_file(forgery, "git/config", config.encode())
+    add_git_file(forgery, "git/worktrees/linked/config.worktree", config.encode())
+    add_git_file(forgery, "git/info/attributes", b"* filter=x merge=x diff=x\n")
+    for name in ("post-checkout", "post-index-change", "reference-transaction"):
+        add_git_file(forgery, f"git/hooks/{name}", script, mode=0o755)
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+
+    assert backups.verify(archive).code == 0
+    outcome = backups.restore(archive, tmp_path / "new")
+
+    assert outcome.code == 0
+    for checkout in (tmp_path / "new" / "api", tmp_path / "new" / "linked"):
+        write(checkout / "a.txt", "changed")
+        git(checkout, "status")
+        git(checkout, "diff")
+        git(checkout, "stash")
+        git(checkout, "stash", "pop")
+        git(checkout, "switch", "-q", "-c", f"new-{checkout.name}")
+    assert not ran.exists()
+    shown = outcome.section("Not in effect")
+    assert "git setting core.fsmonitor" in shown
+    assert "git setting include.path" in shown
+    assert "git setting core.fsmonitor, in worktrees/linked/config.worktree" in shown
+    assert "hook reference-transaction" in shown

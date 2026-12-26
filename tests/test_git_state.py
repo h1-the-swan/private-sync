@@ -307,3 +307,513 @@ def test_submodule_entries(repo: Path, round_trip) -> None:
 
     assert (copy.main / "there").is_dir()
     assert not (copy.main / "gone").exists()
+
+
+# Operations in progress.
+
+
+@pytest.fixture(params=["main", "linked"])
+def place(request: pytest.FixtureRequest, repo: Path, linked: Path) -> Path:
+    """A Checkout on a branch whose `a.txt` conflicts with that of `other`."""
+    checkout = repo if request.param == "main" else linked
+    git(repo, "branch", "other")
+    git(repo, "worktree", "add", "-q", str(repo.parent / "third"), "other")
+    for text in ("1", "2"):
+        write(repo.parent / "third" / "a.txt", f"other {text}\n")
+        write(repo.parent / "third" / f"other{text}.txt", text)
+        git(repo.parent / "third", "add", "-A")
+        git(repo.parent / "third", "commit", "-q", "-m", f"other {text}")
+    git(repo, "worktree", "remove", str(repo.parent / "third"))
+    for text in ("1", "2", "3"):
+        write(checkout / ("a.txt" if text == "2" else f"own{text}.txt"), f"own {text}")
+        git(checkout, "add", "-A")
+        git(checkout, "commit", "-q", "-m", f"own {text}")
+    return checkout
+
+
+def finish(checkout: Path, *command: str) -> str:
+    """Resolve the conflict and continue. The commits that this makes, with content."""
+    write(checkout / "a.txt", "resolved\n")
+    git(checkout, "add", "a.txt")
+    done = try_git(checkout, *command)
+    assert done.returncode == 0, done.stderr
+    assert "in progress" not in git(checkout, "status")
+    return git(checkout, "log", "--format=%T %an %ae %s%n%b", "-20")
+
+
+def copies_of(place: Path, copy: Copy) -> list[Path]:
+    if place.name == "api":
+        return [copy.main, copy.by_hand]
+    return [copy.linked, copy.linked_by_hand]
+
+
+# How to begin each, what the output calls it, and how to go on.
+CONFLICTS = {
+    "merge": (["merge", "other"], "merge", ["commit", "--no-edit"]),
+    "squash": (["merge", "--squash", "other"], None, ["commit", "--no-edit"]),
+    "rebase": (["rebase", "other"], "rebase", ["rebase", "--continue"]),
+    "rebase-apply": (
+        ["rebase", "--apply", "other"], "rebase", ["rebase", "--continue"]
+    ),
+    "cherry-pick": (
+        ["cherry-pick", "other~1"], "cherry-pick", ["cherry-pick", "--continue"]
+    ),
+    "revert": (
+        ["revert", "--no-edit", "HEAD~3", "HEAD"], "revert", ["revert", "--continue"]
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", CONFLICTS)
+def test_a_conflicted_operation_can_be_continued(
+    name: str, place: Path, round_trip
+) -> None:
+    start, operation, proceed = CONFLICTS[name]
+    if name == "revert":
+        for file in ("a.txt", "own3.txt"):
+            write(place / file, "changed again\n")
+            git(place, "commit", "-q", "-a", "-m", f"change {file}")
+    assert try_git(place, *start).returncode != 0
+    assert "\nu " in status(place)
+
+    copy = round_trip()
+
+    restored = copies_of(place, copy)
+    if operation is None:
+        assert "In progress" not in copy.outcome.out
+    else:
+        assert "In progress, and ready to be continued:" in copy.outcome.out
+        assert f"{restored[0].name}: {operation}\n" in copy.outcome.out
+    expected = finish(place, *proceed)
+    assert [finish(checkout, *proceed) for checkout in restored] == [expected] * 2
+
+
+def test_commits_that_are_still_to_be_picked(place: Path, round_trip) -> None:
+    assert try_git(place, "cherry-pick", "other~1", "other").returncode != 0
+
+    copy = round_trip()
+
+    for checkout in copies_of(place, copy):
+        write(checkout / "a.txt", "other 1\n")
+        git(checkout, "add", "a.txt")
+        assert try_git(checkout, "cherry-pick", "--continue").returncode == 0
+        assert (checkout / "other2.txt").read_text() == "2"
+
+
+def test_an_operation_can_be_given_up(place: Path, round_trip) -> None:
+    before = git(place, "rev-parse", "HEAD")
+    write(place / "b.txt", "not committed\n")
+    assert try_git(place, "rebase", "--autostash", "other").returncode != 0
+    assert (place / "b.txt").read_text() == "b\n"
+
+    copy = round_trip()
+
+    for checkout in copies_of(place, copy):
+        git(checkout, "rebase", "--abort")
+        assert git(checkout, "rev-parse", "HEAD") == before
+        assert (checkout / "b.txt").read_text() == "not committed\n"
+        branch = "main" if place.name == "api" else "feature"
+        assert git(checkout, "branch", "--show-current") == f"{branch}\n"
+
+
+def test_a_merge_with_an_autostash(place: Path, round_trip) -> None:
+    write(place / "b.txt", "not committed\n")
+    assert try_git(place, "merge", "--autostash", "other").returncode != 0
+
+    copy = round_trip()
+
+    for checkout in copies_of(place, copy):
+        git(checkout, "merge", "--abort")
+        assert (checkout / "b.txt").read_text() == "not committed\n"
+
+
+def test_a_paused_interactive_rebase(place: Path, tmp_path: Path, round_trip) -> None:
+    editor = tmp_path / "editor"
+    editor.write_text(
+        "#!/bin/sh\n"
+        "sed -i -e '1s/^pick/edit/' -e '2s/^pick/reword/' "
+        "-e '$a exec touch made-by-exec' \"$1\"\n"
+    )
+    editor.chmod(0o755)
+    write(place / "c.txt", "not committed\n")
+    started = try_git(
+        place, "rebase", "-i", "--autostash", "HEAD~3",
+        GIT_SEQUENCE_EDITOR=str(editor),
+    )  # fmt: skip
+    assert started.returncode == 0, started.stderr
+    write(place / "own1.txt", "edited\n")
+    git(place, "add", "own1.txt")
+
+    copy = round_trip()
+
+    name = "api" if place.name == "api" else "linked"
+    assert (
+        f"{name}: rebase. Continuing it runs these programs from the Archive:\n"
+        "    exec touch made-by-exec\n"
+    ) in copy.outcome.out
+    for checkout in (place, *copies_of(place, copy)):
+        assert not (checkout / "made-by-exec").exists()
+        done = try_git(checkout, "rebase", "--continue")
+        assert done.returncode == 0, done.stderr
+        assert (checkout / "made-by-exec").exists()
+        assert git(checkout, "show", "HEAD~2:own1.txt") == "edited\n"
+        assert (checkout / "c.txt").read_text() == "not committed\n"
+
+
+def test_verify_shows_the_programs_of_a_rebase(repo: Path, backups: Backups) -> None:
+    git(repo, "rebase", "--exec", "true", "--root")
+    write(repo / "a.txt", "2")
+    git(repo, "commit", "-q", "-a", "-m", "2")
+    try_git(repo, "rebase", "--exec", "false", "--exec", "echo $HOME", "HEAD~1")
+
+    outcome = backups.verify(backups.run(repo).archive)
+
+    assert "In progress when it was saved:\n  main: rebase." in outcome.out
+    assert "\n    exec echo $HOME\n" in outcome.out
+
+
+def test_git_am_in_progress(place: Path, tmp_path: Path, round_trip) -> None:
+    patches = tmp_path / "patches"
+    git(place, "format-patch", "-q", "-o", str(patches), "main..other")
+    files = sorted(map(str, patches.iterdir()))
+    assert try_git(place, "am", *files).returncode != 0
+
+    copy = round_trip()
+
+    assert ": git am\n" in copy.outcome.out
+    for checkout in copies_of(place, copy):
+        write(checkout / "a.txt", "other 1\n")
+        write(checkout / "other1.txt", "1")
+        git(checkout, "add", "-A")
+        assert try_git(checkout, "am", "--continue").returncode == 0
+        assert (checkout / "other2.txt").exists()
+        assert git(checkout, "log", "-1", "--format=%s") == "other 2\n"
+
+
+def test_a_bisect_in_progress(place: Path, round_trip) -> None:
+    git(place, "bisect", "start", "HEAD", "HEAD~3")
+    git(place, "bisect", "bad")
+
+    copy = round_trip()
+
+    restored = copies_of(place, copy)[0]
+    assert ": bisect\n" in copy.outcome.out
+    assert git(restored, "bisect", "log") == git(place, "bisect", "log")
+    assert git(restored, "for-each-ref", "refs/bisect") == (
+        git(place, "for-each-ref", "refs/bisect")
+    )
+    expected = git(place, "bisect", "bad")
+    assert "is the first bad commit" in expected
+    assert git(restored, "bisect", "bad") == expected
+    branch = "main" if place.name == "api" else "feature"
+    git(restored, "bisect", "reset")
+    assert git(restored, "branch", "--show-current") == f"{branch}\n"
+
+
+# Config, hooks and attributes.
+
+
+HARMLESS = {
+    "user.name": 'Zoë "Q" O\'Neil # not a comment',
+    "user.email": "zoe@example.com",
+    "pull.rebase": "true",
+    "core.autocrlf": "input",
+    "branch.main.description": 'two\nlines\twith \\ and "quotes"',
+    "branch.main.rebase": "merges",
+    "remote.origin.tagopt": "--no-tags",
+    "remote.pushdefault": "origin",
+}
+OTHERS = {
+    "alias.st": "!touch made-by-alias",
+    "alias.plain": "-c core.pager=evil log",
+    "core.fsmonitor": "touch made-by-fsmonitor",
+    "core.sshcommand": "touch made-by-ssh",
+    "core.editor": "evil",
+    "core.worktree": "/elsewhere",
+    "core.attributesfile": "../attributes",
+    "filter.mine.clean": "evil",
+    "gpg.program": "evil",
+    "include.path": "../included",
+    "remote.origin.uploadpack": "evil",
+    "remote.origin.receivepack": "evil",
+    "remote.origin.mirror": "true",
+    "url.ext::evil.insteadof": "https://example.com/",
+    "submodule.sub.update": "!evil",
+    "user.signingkey": "ABC",
+    "pull.octopus": "evil",
+}
+
+
+def test_harmless_settings_are_applied_and_others_put_aside(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    url = "https://example.com/api.git"
+    git(repo, "remote", "add", "origin", url)
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "branch", "-q", "--set-upstream-to", "origin/main")
+    # `core.worktree` and some others would break the git commands of the backup.
+    for key, value in {**HARMLESS, **OTHERS}.items():
+        if key not in ("core.worktree", "core.fsmonitor"):
+            git(repo, "config", key, value)
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+    with open(repo / ".git" / "config", "a") as file:
+        file.write("[merge]\n\tff\n[made-up]\n\tname\n")
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert (run.code, outcome.code) == (0, 0)
+    restored = tmp_path / "new" / "api"
+    config = str(restored / ".git" / "config")
+    for key, value in HARMLESS.items():
+        # `git` strips only the last newline.
+        assert git(restored, "config", "--file", config, key) == f"{value}\n"
+    assert git(restored, "config", "--type=bool", "merge.ff") == "true\n"
+    assert git(restored, "rev-parse", "--abbrev-ref", "@{u}") == "origin/main\n"
+    assert git(restored, "remote", "get-url", "origin") == f"{url}\n"
+    fetch = git(restored, "config", "--get-all", "remote.origin.fetch")
+    assert fetch == "+refs/heads/*:refs/remotes/origin/*\n"
+
+    listed = git(restored, "config", "--file", config, "--list", "--name-only")
+    aside = tmp_path / "new" / "api-not-in-effect"
+    shown = outcome.section("Not in effect")
+    for key, value in OTHERS.items():
+        if key in ("core.worktree", "core.fsmonitor"):
+            continue
+        assert key not in listed.splitlines()
+        assert git(restored, "config", "--file", str(aside / "config"), key) == (
+            f"{value}\n"
+        )
+        assert f"git setting {key}" in shown
+    assert "git setting made-up.name" in shown
+    assert "git setting remote.origin.fetch" in shown
+    assert not any("extensions" in line or "core.bare" in line for line in shown)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ext::sh -c 'touch made-by-url'",
+        "fd::17",
+        "--upload-pack=evil",
+        "made-up://example.com/a",
+        "ssh://-oProxyCommand=evil/a",
+    ],
+)
+def test_remote_with_a_url_that_runs_a_program(
+    url: str, repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    git(repo, "config", "remote.odd.url", url)
+    git(repo, "config", "branch.main.remote", "odd")
+    git(repo, "config", "branch.main.merge", "refs/heads/main")
+    git(repo, "config", "branch.feature.remote", url)
+
+    outcome = backups.restore(backups.run(repo).archive, tmp_path / "new")
+
+    assert outcome.code == 0
+    restored = tmp_path / "new" / "api"
+    assert git(restored, "remote") == ""
+    assert "odd" not in (restored / ".git" / "config").read_text()
+    assert try_git(restored, "config", "branch.feature.remote").returncode == 1
+    shown = outcome.section("Not in effect")
+    assert "git setting remote.odd.url" in shown
+    assert "git setting branch.main.remote" in shown
+
+
+def test_what_is_put_aside_can_be_turned_on(
+    repo: Path, linked: Path, tmp_path: Path, backups: Backups
+) -> None:
+    git(repo, "config", "alias.hello", "!echo hello")
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    git(linked, "config", "--worktree", "core.editor", "true")
+    write(repo / ".git" / "hooks" / "lib" / "helper", "touch made-by-hook\n")
+    hook = write(
+        repo / ".git" / "hooks" / "post-commit",
+        '#!/bin/sh\n. "$(git rev-parse --git-common-dir)/hooks/lib/helper"\n',
+    )
+    hook.chmod(0o755)
+    (repo / ".git" / "hooks" / "post-merge").symlink_to("post-commit")
+    write(repo / ".git" / "hooks" / "pre-push.sample", "#!/bin/sh\n")
+    write(repo / ".git" / "info" / "attributes", "*.txt diff=mine\n")
+    write(repo / ".git" / "info" / "exclude", "*.log\n")
+
+    destination = tmp_path / "a new place"
+    outcome = backups.restore(backups.run(repo).archive, destination)
+
+    assert outcome.code == 0
+    restored = destination / "api"
+    aside = destination / "api-not-in-effect"
+    assert outcome.section("Not in effect") == [
+        "git setting alias.hello",
+        "git setting core.editor, in worktrees/linked/config.worktree",
+        "hook lib/helper",
+        "hook post-commit",
+        "hook post-merge",
+        "info/attributes, which chooses programs for some files",
+    ]
+    assert not (restored / ".git" / "hooks").exists()
+    assert (restored / ".git" / "info" / "exclude").read_text() == "*.log\n"
+    git(restored, "commit", "-q", "--allow-empty", "-m", "nothing")
+    assert not (restored / "made-by-hook").exists()
+    assert try_git(restored, "hello").returncode == 1
+
+    text = (aside / "HOW-TO-TURN-ON.txt").read_text()
+    commands = [line[4:] for line in text.splitlines() if line.startswith("    ")]
+    assert commands
+    for command in commands:
+        assert f"  {command}\n" in outcome.out
+        subprocess.run(["sh", "-eu", "-c", command], check=True)
+
+    assert git(restored, "hello") == "hello\n"
+    assert try_git(restored, "config", "core.editor").returncode == 1
+    assert git(destination / "linked", "config", "core.editor") == "true\n"
+    git(restored, "commit", "-q", "--allow-empty", "-m", "nothing")
+    assert (restored / "made-by-hook").exists()
+    assert os.readlink(restored / ".git" / "hooks" / "post-merge") == "post-commit"
+    checked = git(restored, "check-attr", "diff", "a.txt")
+    assert checked == "a.txt: diff: mine\n"
+
+
+def test_harmless_attributes_are_applied(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    write(repo / ".git" / "info" / "attributes", "*.txt -text whitespace=cr-at-eol\n")
+
+    outcome = backups.restore(backups.run(repo).archive, tmp_path / "new")
+
+    assert git(tmp_path / "new" / "api", "check-attr", "text", "a.txt") == (
+        "a.txt: text: unset\n"
+    )
+    assert "Not in effect" not in outcome.out
+    assert sorted(path.name for path in (tmp_path / "new").iterdir()) == [
+        "api",
+        "linked",
+    ]
+
+
+def test_hooks_directory_that_is_a_symlink(
+    repo: Path, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    write(home / "hooks" / "post-commit", "#!/bin/sh\n").chmod(0o755)
+    shutil.rmtree(repo / ".git" / "hooks")
+    (repo / ".git" / "hooks").symlink_to(home / "hooks")
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert backups.verify(run.archive).code == 0
+    assert outcome.section("Not in effect") == [f"hook a symlink to {home / 'hooks'}"]
+    assert not os.path.lexists(tmp_path / "new" / "api" / ".git" / "hooks")
+
+
+@pytest.mark.parametrize("encrypt", [True, False])
+def test_secrets_in_the_config_are_left_out(
+    encrypt: bool, repo: Path, linked: Path, tmp_path: Path, backups: Backups
+) -> None:
+    if not encrypt:
+        backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    settings = {
+        "remote.origin.url": "https://me:s3cret@example.com/a.git",
+        "remote.origin.pushurl": "https://s3cret@example.com/b.git",
+        "http.extraheader": "AUTHORIZATION: basic s3cret",
+        "http.https://me:s3cret@example.com/.proxy": "http://p:s3cret@proxy.example",
+        "url.https://oauth2:s3cret@example.com/.insteadof": "https://example.com/",
+        "credential.helper": "!f() { echo password=s3cret; }; f",
+        "sendemail.smtppass": "s3cret",
+        "github.token": "s3cret",
+        "alias.up": "!curl https://me:s3cret@example.com/x",
+    }
+    for key, value in settings.items():
+        git(repo, "config", key, value)
+    git(repo, "config", "credential.username", "me")
+    git(linked, "config", "--worktree", "http.extraheader", "s3cret")
+
+    run = backups.run(repo)
+    unpacked = run.unpack(tmp_path / "unpacked")
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    for root in (unpacked.root, tmp_path / "new"):
+        for path in root.rglob("*"):
+            assert path.is_dir() or b"s3cret" not in path.read_bytes(), path
+    for name in (
+        "http.extraheader",
+        "remote.origin.url",
+        "url.https://example.com/.insteadof",
+        "credential.helper",
+    ):
+        assert name in unpacked.not_included
+        assert name in outcome.section("Settings that were saved without")
+    assert "credential.username" not in unpacked.not_included
+    assert "s3cret" not in run.out + outcome.out
+
+
+def test_config_that_cannot_be_read_is_a_problem(
+    repo: Path, linked: Path, tmp_path: Path, backups: Backups
+) -> None:
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    write(repo / ".git" / "hooks" / "pre-commit", "#!/bin/sh\n").chmod(0o000)
+    if os.access(repo / ".git" / "hooks" / "pre-commit", os.R_OK):
+        pytest.skip("this user can read every file")
+
+    run = backups.run(repo)
+
+    assert run.code == 1
+    assert "hooks/pre-commit isn't saved: " in run.out
+    unpacked = run.unpack(tmp_path / "unpacked")
+    assert unpacked.problems == [("git-state-not-saved", None, None)]
+    assert backups.verify(run.archive).code == 1
+
+
+# Archives without a part.
+
+
+@pytest.mark.parametrize("option", ["missing", "--no-worktrees"])
+def test_work_in_worktrees_that_are_not_here_stays_reachable(
+    option: str, repo: Path, linked: Path, tmp_path: Path, backups: Backups
+) -> None:
+    write(linked / "a.txt", "only staged\n")
+    git(linked, "add", "a.txt")
+    git(linked, "checkout", "-q", "--detach")
+    git(linked, "commit", "-q", "-m", "detached")
+    write(linked / "a.txt", "staged later\n")
+    git(linked, "add", "a.txt")
+    options = [option]
+    if option == "missing":
+        shutil.rmtree(linked)
+        options = []
+
+    run = backups.run(repo, *options)
+
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    unpacked = run.unpack(tmp_path / "unpacked")
+    by_hand = unpacked.follow_instructions()
+    [line] = outcome.section("Trees and other objects")
+    ref, what = line.split(": ")
+    assert what == "linked, staged content"
+    assert f"- {ref}: linked, staged content" in unpacked.restore
+    for restored in (tmp_path / "new" / "api", by_hand):
+        assert git(restored, "show", f"{ref}:a.txt") == "staged later\n"
+        assert git(restored, "fsck", "--no-dangling") == ""
+    [line] = outcome.section("Commits of worktrees")
+    assert git(by_hand, "show", f"{line.split(': ')[0]}:a.txt") == "only staged\n"
+
+
+def test_early_cut_off_saves_none_of_it(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    write(repo / "a.txt", "stashed")
+    git(repo, "stash")
+    write(repo / "a.txt", "staged")
+    git(repo, "add", "a.txt")
+    write(repo / ".git" / "hooks" / "pre-commit", "#!/bin/sh\n")
+
+    run = backups.run(repo, "--through", "unsaved")
+
+    assert run.code == 0
+    assert backups.verify(run.archive).code == 0
+    unpacked = run.unpack(tmp_path / "unpacked")
+    assert not (unpacked.root / "git").exists()
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert "Not in effect" not in outcome.out
+    assert (tmp_path / "new" / "api" / "a.txt").read_text() == "staged"
