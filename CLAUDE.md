@@ -52,6 +52,10 @@ binary in `tmp_path` and skip if it's missing.
   form and removed options, also after a subcommand, and says what replaces them. Don't
   reuse a removed option's name.
 - Commands are added in `main`, and the help lists a command only once it exists.
+- With `--json`, `_report_as_json` prints exactly one document, whatever goes wrong.
+  `_Parser.error` raises `_UsageError` so that this covers argparse too. A command returns
+  its text and `main` prints it, so an error can't follow half a document.
+- An error that stops `preview` or `explain` is a `CodedError` from `errors.py`.
 - Print error messages that may quote the config or `age` through `without_keys` in
   `encryption.py`. A private key must never be shown, and a public one only by `keygen`.
 - `preview` exits with 1 when the plan has a problem, because a backup of it would.
@@ -128,6 +132,23 @@ binary in `tmp_path` and skip if it's missing.
 - SQLite files are recognised by signature and never opened as databases, because that can
   create files beside them. `find_databases` searches only part of an Ignored directory, so
   that a large `node_modules` stays cheap.
+
+### JSON output (`json_output.py`, `file_facts.py`)
+
+- `schemas/private-sync-output.schema.json` covers both commands and errors, and is the one
+  place that describes the stable codes, including those only an Archive's manifest uses.
+  `tests/test_codes.py` finds the codes in the source, so pass a constant to `Notice` and the
+  other classes that take one, and describe a new code in the schema.
+- The content is in a field named by `document`. A run over several Projects can get a
+  document of its own kind, with a list whose entries follow the `preview` definition.
+- Write every path, pattern and name through `portable_path`, and every message through
+  `_message`. A document must not hold lone surrogates, which many JSON parsers replace. The
+  manifest does hold them, in place of bytes that aren't UTF-8.
+- Every list needs an order that doesn't depend on the file system, and a long one goes
+  through `_cut`. Problems and notes ignore a `--top` below 20, so none are hidden by it.
+- `gitignore_rules` in `git_status.py` runs `git check-ignore` once for each Checkout, with
+  all paths. `git check-ignore -v` also reports lines that bring a path back.
+- `ScannedFile.modified_ns` is only for information, and is left out of comparisons.
 
 ### Encryption and config (`encryption.py`, `config.py`)
 
@@ -206,6 +227,8 @@ binary in `tmp_path` and skip if it's missing.
 
 ### Running git (`git_status.py`)
 
+- What git prints on failure can quote its config. `run_git` puts it in a `GitError` only
+  after `hide_credentials`.
 - A directory counts as a git repository only when `<directory>/.git` exists (`is_repo` in
   `discovery.py`). A plain directory inside some parent repository (a dotfiles repo at
   `$HOME`, say) is treated as a plain directory, with no warning. A `.git` that git rejects
