@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 import subprocess
 from collections.abc import Iterable
@@ -13,7 +14,16 @@ from pathlib import Path
 from private_sync.paths import quote_path
 
 # Set when running inside a git hook or `git rebase -x`, and would override `-C`.
-_GIT_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+_GIT_REPO_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_NAMESPACE",
+    # Temporary repositories rely on the usual format.
+    "GIT_DEFAULT_REF_FORMAT",
+)
 
 _SETTINGS = (
     # Either kind of file system monitor can write into `.git`.
@@ -29,11 +39,21 @@ _SETTINGS = (
 
 
 class GitError(Exception):
-    """git couldn't be run, or failed."""
+    """git couldn't be run, or failed. `exit_code` is None if it didn't run."""
+
+    def __init__(self, message: str, exit_code: int | None = None) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
 
 
-def run_git(repo_path: Path, *args: str, stdin: bytes = b"") -> str:
-    """Run git in a repository without changing it, and return what it printed."""
+def run_git(
+    repo_path: Path, *args: str, stdin: bytes = b"", fatal_warning: str | None = None
+) -> str:
+    """Run git in a repository without changing it, and return what it printed.
+
+    `fatal_warning` is part of an English message that counts as a failure even if git
+    exits with 0.
+    """
     # --no-optional-locks keeps `git status` from refreshing the index.
     command = ["git", "--no-optional-locks"]
     for setting in _SETTINGS:
@@ -42,15 +62,17 @@ def run_git(repo_path: Path, *args: str, stdin: bytes = b"") -> str:
     env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
     # Without this, git may fetch objects that a partial clone doesn't have.
     env["GIT_ALLOW_PROTOCOL"] = "none"
+    if fatal_warning is not None:
+        env["LC_ALL"] = "C"
     try:
         proc = subprocess.run(
             command, input=stdin, capture_output=True, check=False, env=env
         )
     except OSError as exc:
         raise GitError(f"could not run git: {exc}") from exc
-    if proc.returncode != 0:
-        stderr = proc.stderr.decode(errors="replace").strip()
-        raise GitError(f"`git {' '.join(args)}` failed: {stderr}")
+    stderr = proc.stderr.decode(errors="replace").strip()
+    if proc.returncode != 0 or (fatal_warning and fatal_warning in stderr):
+        raise GitError(f"`git {' '.join(args)}` failed: {stderr}", proc.returncode)
     return os.fsdecode(proc.stdout)
 
 
@@ -166,3 +188,70 @@ def _blob_id(content: bytes, like: IndexEntry) -> str:
     """The object id of a blob, in the hash algorithm of another entry's id."""
     algorithm = hashlib.sha1 if len(like.object_id) == 40 else hashlib.sha256
     return algorithm(b"blob %d\0" % len(content) + content).hexdigest()
+
+
+def filtered_files(repo_path: Path, paths: Iterable[str]) -> list[str]:
+    """Those paths that go through a filter set up in git's config, such as Git LFS.
+
+    git stores what the filter makes of such a file, which can be a mere reference.
+    """
+    filters = {
+        key.removeprefix("filter.").rpartition(".")[0]
+        for key in _config_values(repo_path, r"^filter\..*\.(clean|process)$")
+    }
+    if not filters:
+        return []
+    names = "".join(f"{path}\0" for path in paths)
+    output = run_git(
+        repo_path, "check-attr", "-z", "--stdin", "filter", stdin=os.fsencode(names)
+    )
+    fields = output.split("\0")
+    return [
+        path
+        for path, value in zip(fields[::3], fields[2::3], strict=False)
+        if value in filters
+    ]
+
+
+def remote_urls(repo_path: Path) -> dict[str, str]:
+    """The URL of each remote, by name, without any credentials."""
+    return {
+        key.removeprefix("remote.").removesuffix(".url"): without_credentials(values[0])
+        for key, values in _config_values(repo_path, r"^remote\..*\.url$").items()
+    }
+
+
+def without_credentials(url: str) -> str:
+    """A remote URL without a password or token.
+
+    The user name is kept only for SSH, where it is needed and isn't secret.
+    """
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        return url  # A local path, or `user@host:path`, which can't hold a password.
+    rest = re.split(r"[?#]", rest)[0]
+    authority, slash, path = rest.partition("/")
+    if "@" not in authority and re.search(r":\d*[^\d\]:][^\]]*$", authority):
+        # What looks like a port is the start of a password with a "/" in it.
+        authority, slash, path = rest.rpartition("@")[2].partition("/")
+    user_info, at, host = authority.rpartition("@")
+    user = user_info.partition(":")[0]
+    if at and user and scheme.endswith("ssh"):
+        host = f"{user}@{host}"
+    return f"{scheme}://{host}{slash}{path}"
+
+
+def _config_values(repo_path: Path, pattern: str) -> dict[str, list[str]]:
+    """The values of all git settings whose lower-case name matches a pattern."""
+    try:
+        output = run_git(repo_path, "config", "-z", "--get-regexp", pattern)
+    except GitError as exc:
+        if exc.exit_code == 1:  # Nothing matches.
+            return {}
+        raise
+    values: dict[str, list[str]] = {}
+    for entry in output.split("\0"):
+        key, _, value = entry.partition("\n")
+        if key:
+            values.setdefault(key, []).append(value)
+    return values

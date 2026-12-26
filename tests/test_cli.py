@@ -113,10 +113,8 @@ def test_help_lists_only_commands_that_exist(
 
     assert exc_info.value.code == 0
     words = capsys.readouterr().out.split()
-    assert {"preview", "explain"} <= set(words)
+    assert {"preview", "explain", "keygen", "backup"} <= set(words)
     for command in (
-        "keygen",
-        "backup",
         "verify",
         "restore",
         "compare",

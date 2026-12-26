@@ -1,0 +1,143 @@
+"""The machine-readable description of an Archive, which it holds as manifest.json.
+
+Its schema is `schemas/private-sync-manifest.schema.json`.
+"""
+
+from __future__ import annotations
+
+import json
+
+from private_sync import __version__
+from private_sync.backup_record import (
+    GIT_DIRECTORY,
+    BackedUpFile,
+    Backup,
+    checkout_directory,
+)
+from private_sync.checkout import Notice
+from private_sync.git_history import GitRecord, Head
+from private_sync.layers import ASSIGNMENT_RULES_VERSION
+
+# Raise the first number for a change that readers of older manifests can't handle.
+SCHEMA_VERSION = "1.0"
+BUNDLE = f"{GIT_DIRECTORY}/history.bundle"
+
+
+def manifest_document(backup: Backup) -> str:
+    # Escaping everything beyond ASCII keeps bytes in file names that aren't UTF-8.
+    return json.dumps(_manifest(backup), indent=1, ensure_ascii=True) + "\n"
+
+
+def _manifest(backup: Backup) -> dict:
+    project = backup.plan.project
+    if project.is_bare:
+        kind = "bare-repository"
+    else:
+        kind = "repository" if project.is_repository else "directory"
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "private_sync_version": __version__,
+        "assignment_rules_version": ASSIGNMENT_RULES_VERSION,
+        "created": backup.created.isoformat().replace("+00:00", "Z"),
+        "machine": backup.machine,
+        "project": {
+            "name": project.root.name,
+            "path": str(project.root),
+            "kind": kind,
+        },
+        "cut_off": backup.cut_off.name,
+        "layers": [layer.name for layer in backup.layers],
+        "includes_worktrees": backup.include_worktrees,
+        "rules": backup.plan.rules.text,
+        "checkouts": _checkouts(backup),
+        "git": _git(backup, backup.git) if backup.git is not None else None,
+        "files": [_file(file) for file in backup.files if file.result.saved],
+        "problems": [
+            *(_notice(None, problem) for problem in backup.plan.problems),
+            *(
+                _notice(checkout_directory(scan.worktree), problem)
+                for scan, problem in backup.problems
+            ),
+        ],
+        "notes": [
+            *(_notice(None, note) for note in project.notes),
+            *(
+                _notice(checkout_directory(scan.worktree), note)
+                for scan, note in backup.notes
+            ),
+        ],
+    }
+
+
+def _checkouts(backup: Backup) -> list[dict]:
+    """Every Checkout git knows of, also those whose files aren't in the Archive."""
+    project = backup.plan.project
+    included = {scan.worktree for scan in backup.plan.checkouts}
+    found = [
+        *((item.worktree, item.path, "included") for item in project.checkouts),
+        *((item.worktree, item.path, "missing") for item in project.missing),
+    ]
+    checkouts = []
+    for worktree, path, state in sorted(found, key=lambda item: item[0] or ""):
+        if state == "included" and worktree not in included:
+            state = "left-out"
+        head = None
+        if backup.git is not None:
+            heads = backup.git.worktree_heads
+            head = backup.git.head if worktree is None else heads.get(worktree)
+        checkouts.append(
+            {
+                "directory": checkout_directory(worktree),
+                "worktree": worktree,
+                "path": None if path is None else str(path),
+                "state": state,
+                "head": None if head is None else _head(head),
+            }
+        )
+    return checkouts
+
+
+def _git(backup: Backup, git: GitRecord) -> dict:
+    bundle = backup.bundle
+    return {
+        "object_format": git.object_format,
+        "head": _head(git.head),
+        "refs": [{"name": name, "object": git.refs[name]} for name in sorted(git.refs)],
+        "symbolic_refs": [
+            {"name": name, "target": target}
+            for name, target in sorted(git.symbolic_refs.items())
+        ],
+        "remotes": [
+            {"name": name, "url": url} for name, url in sorted(git.remotes.items())
+        ],
+        "bundle": bundle
+        and {"path": BUNDLE, "size": bundle.size, "sha256": bundle.sha256},
+    }
+
+
+def _head(head: Head) -> dict:
+    return {"branch": head.branch, "commit": head.commit, "saved_as": head.saved_as}
+
+
+def _file(file: BackedUpFile) -> dict:
+    saved, assignment = file.result.saved, file.scanned.assignment
+    assert saved is not None
+    return {
+        "path": f"{file.directory}/{file.scanned.path}",
+        "layer": assignment.layer,
+        "reason": assignment.reason,
+        "rule": assignment.rule,
+        "rule_line": assignment.rule_line,
+        "size": saved.size,
+        "sha256": saved.sha256,
+        "link_target": saved.target,
+    }
+
+
+def _notice(directory: str | None, notice: Notice) -> dict:
+    return {
+        "code": notice.code,
+        "checkout": directory,
+        "path": notice.path or None,
+        "message": notice.message,
+    }

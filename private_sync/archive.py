@@ -1,0 +1,339 @@
+"""Write an Archive to a Target, under its final name only once it is complete."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import os
+import stat
+import tarfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import BinaryIO
+
+from private_sync import encryption
+from private_sync.checkout import UNREADABLE, Notice
+
+CHANGED = "changed"
+VANISHED = "vanished"
+
+_BLOCK_SIZE = 1024 * 1024
+_COMPRESSION_LEVEL = 6
+_PARTIAL_SUFFIX = ".partial"
+
+
+@dataclass(frozen=True)
+class ArchiveName:
+    """Everything in the name of an Archive apart from its date and time."""
+
+    project: str
+    cut_off: str
+    include_worktrees: bool
+    is_encrypted: bool
+
+    def at(self, created: datetime) -> str:
+        """The name of one Archive. The time is in UTC, so that names sort by age."""
+        parts = [self.project, created.strftime("%Y-%m-%dT%H%M%SZ"), self.cut_off]
+        if not self.include_worktrees:
+            parts.append("no-worktrees")
+        suffix = encryption.SUFFIX if self.is_encrypted else ""
+        return f"{'_'.join(parts)}.tar.gz{suffix}"
+
+
+@dataclass(frozen=True, slots=True)
+class SavedFile:
+    """The content of a file in an Archive. `target` is where a symlink leads.
+
+    `size` and `sha256` describe what is in the Archive, which can differ from the
+    source if the file changed while it was read. `sha256` is None for a symlink.
+    """
+
+    size: int
+    sha256: str | None = None
+    target: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CopyResult:
+    """What happened to a file. `saved` is None if nothing of it is in the Archive.
+
+    `notice` says what went wrong, if anything did, and has the code CHANGED, VANISHED
+    or UNREADABLE. Its path is the one in the Checkout.
+    """
+
+    saved: SavedFile | None
+    notice: Notice | None = None
+
+
+class ArchiveWriter:
+    """Adds entries to an Archive. Names use "/" and can hold any byte.
+
+    An OSError from these methods means that the Archive can't be written. One from
+    reading a source file ends up in a CopyResult.
+    """
+
+    def __init__(self, tar: tarfile.TarFile, path: Path, created: datetime) -> None:
+        self.path = path
+        self.created = created
+        self._tar = tar
+        self._directories: dict[str, bool] = {}
+
+    def add_document(self, name: str, content: str) -> None:
+        entry = tarfile.TarInfo(name)
+        # Shell commands can hold names that aren't UTF-8.
+        encoded = content.encode(errors="surrogateescape")
+        entry.size = len(encoded)
+        entry.mtime = int(self.created.timestamp())
+        self._add(entry, io.BytesIO(encoded))
+
+    def add_directory(self, source: Path, name: str) -> bool:
+        """Add a directory's own entry once. False if there is no such directory."""
+        if name not in self._directories:
+            try:
+                info = os.lstat(source)
+            except OSError:
+                info = None
+            exists = info is not None and stat.S_ISDIR(info.st_mode)
+            if exists:
+                entry = _entry(name, info)
+                entry.type = tarfile.DIRTYPE
+                # Without these, nothing could be unpacked into it or deleted from it.
+                entry.mode |= stat.S_IRWXU
+                self._add(entry)
+            self._directories[name] = exists
+        return self._directories[name]
+
+    def copy(self, root: Path, path: str, into: str) -> CopyResult:
+        """Copy a file or symlink, with the directories above it.
+
+        `path` is relative to `root`, and `into` is the directory in the Archive that
+        stands for `root`.
+        """
+        directories = [path[:i] for i, letter in enumerate(path) if letter == "/"]
+        directories_exist = all(
+            self.add_directory(root / directory, f"{into}/{directory}")
+            for directory in directories
+        )
+        source = os.path.join(root, path)
+        name = f"{into}/{path}"
+        try:
+            info = os.lstat(source)
+            if not directories_exist:
+                # One is a symlink now, and may lead out of the Project.
+                message = "isn't saved, because a directory above it was replaced"
+                return CopyResult(None, Notice(CHANGED, path, message))
+            if stat.S_ISLNK(info.st_mode):
+                target = os.readlink(source)
+            else:
+                descriptor = _open(source)
+        except (FileNotFoundError, NotADirectoryError):
+            return CopyResult(None, _vanished(path))
+        except OSError as exc:
+            return CopyResult(
+                None, Notice(UNREADABLE, path, f"can't be read: {exc.strerror}")
+            )
+        if stat.S_ISLNK(info.st_mode):
+            entry = _entry(name, info)
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = target
+            self._add(entry)
+            return CopyResult(SavedFile(len(os.fsencode(target)), target=target))
+        with open(descriptor, "rb") as file:
+            return self._copy_content(file, source, path, name)
+
+    def _copy_content(
+        self, file: BinaryIO, source: str, path: str, name: str
+    ) -> CopyResult:
+        before = os.fstat(file.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            message = "was replaced by something other than a file, and isn't saved"
+            return CopyResult(None, Notice(CHANGED, path, message))
+        entry = _entry(name, before)
+        entry.size = before.st_size
+        content = _Content(file, before.st_size)
+        self._add(entry, content)
+        saved = SavedFile(before.st_size, content.checksum.hexdigest())
+        if content.error is not None:
+            message = (
+                f"can't be read: {content.error.strerror}. The end of the saved copy "
+                "is filled with zeros"
+            )
+            return CopyResult(saved, Notice(UNREADABLE, path, message))
+        if content.missing:
+            message = (
+                "became shorter while it was read. The end of the saved copy is "
+                "filled with zeros"
+            )
+            return CopyResult(saved, Notice(CHANGED, path, message))
+        if _has_changed(before, file, source):
+            message = "changed while it was read. The saved copy may mix old and new"
+            return CopyResult(saved, Notice(CHANGED, path, message))
+        return CopyResult(saved)
+
+    def _add(self, entry: tarfile.TarInfo, content: object = None) -> None:
+        self._tar.addfile(entry, content)
+        # tarfile keeps every entry, to answer questions that aren't asked here.
+        self._tar.members.clear()
+
+
+class _Content:
+    """Exactly `size` bytes of a file for tarfile, with a checksum of them.
+
+    The size has been written already, so zeros take the place of what is missing.
+    """
+
+    def __init__(self, file: BinaryIO, size: int) -> None:
+        self.checksum = hashlib.sha256()
+        self.missing = 0
+        self.error: OSError | None = None
+        self._file = file
+        self._left = size
+
+    def read(self, size: int) -> bytes:
+        size = min(size, self._left)
+        content = b""
+        if not self.missing:
+            try:
+                content = self._file.read(size)
+            except OSError as exc:
+                self.error = exc
+        if len(content) < size:
+            self.missing += size - len(content)
+            content = content.ljust(size, b"\0")
+        self._left -= size
+        self.checksum.update(content)
+        return content
+
+
+def _open(path: str) -> int:
+    # Something else may have taken the place of the file, such as a pipe, which would
+    # block, or a symlink.
+    return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def _has_changed(before: os.stat_result, file: BinaryIO, source: str) -> bool:
+    found = [os.fstat(file.fileno())]
+    try:
+        found.append(os.lstat(source))
+    except OSError:
+        pass  # Deleted since, but it was read to the end.
+    return any(
+        (info.st_ino, info.st_size, info.st_mtime_ns)
+        != (before.st_ino, before.st_size, before.st_mtime_ns)
+        for info in found
+    )
+
+
+def _vanished(path: str) -> Notice:
+    return Notice(VANISHED, path, "was deleted before it could be saved")
+
+
+def _entry(name: str, info: os.stat_result) -> tarfile.TarInfo:
+    """An entry with a file's mode and modification time, and without its owner."""
+    entry = tarfile.TarInfo(name)
+    entry.mode = stat.S_IMODE(info.st_mode)
+    seconds, fraction = divmod(info.st_mtime_ns, 10**9)
+    entry.mtime = seconds
+    if fraction:
+        # tarfile would write a float, which can't hold nanoseconds.
+        entry.pax_headers["mtime"] = f"{Decimal(info.st_mtime_ns).scaleb(-9):f}"
+    return entry
+
+
+@contextmanager
+def writing_archive(
+    folder: Path, name: ArchiveName, public_key: str | None
+) -> Iterator[ArchiveWriter]:
+    """Write a new Archive into a Repo Folder, which is created if needed.
+
+    If the context ends with an error, nothing is left of the Archive. Raises OSError
+    and EncryptionError. Without a public key the Archive isn't encrypted.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    path, partial, output, created = _reserve(folder, name)
+    try:
+        with output:
+            stream = (
+                nullcontext(output)
+                if public_key is None
+                else encryption.encrypting(output, public_key)
+            )
+            with (
+                stream as sink,
+                gzip.GzipFile(
+                    filename="", mode="wb", fileobj=sink, mtime=0,
+                    compresslevel=_COMPRESSION_LEVEL,
+                ) as compressed,
+                tarfile.open(
+                    fileobj=compressed, mode="w|", format=tarfile.PAX_FORMAT,
+                    copybufsize=_BLOCK_SIZE,
+                ) as tar,
+            ):  # fmt: skip
+                yield ArchiveWriter(tar, path, created)
+            output.flush()
+            os.fsync(output.fileno())
+        _write_instructions(folder)
+        os.rename(partial, path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def _reserve(folder: Path, name: ArchiveName) -> tuple[Path, Path, BinaryIO, datetime]:
+    """Choose a name that isn't taken, and create the temporary file for it."""
+    while True:
+        created = datetime.now(UTC).replace(microsecond=0)
+        path = folder / name.at(created)
+        partial = path.with_name(path.name + _PARTIAL_SUFFIX)
+        try:
+            # Another run that wants the same name fails here, or finds it taken below.
+            descriptor = os.open(partial, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            if not os.path.lexists(path):
+                return path, partial, open(descriptor, "w+b"), created
+            os.close(descriptor)
+            partial.unlink()
+        time.sleep(0.1)
+
+
+INSTRUCTIONS_NAME = "HOW-TO-RESTORE.txt"
+_INSTRUCTIONS = f"""\
+These files are backups made by private-sync. Each one is complete in itself, up to the
+Layer in its name.
+
+A file that ends in .tar.gz{encryption.SUFFIX} is encrypted. To open one you need
+the file with your private key, `tar`, and
+{encryption.REQUIREMENT}. Some Linux
+distributions have an older version, which can't open it.
+
+    mkdir unpacked
+    {encryption.DECRYPT_COMMAND} | tar -xzpf - -C unpacked
+
+If the first command prints an error, the file is damaged or incomplete, and so is what
+was unpacked.
+
+A file that ends in .tar.gz isn't encrypted, and needs only `tar`:
+
+    mkdir unpacked
+    tar -xzpf ARCHIVE -C unpacked
+
+Then read RESTORE.md in the new directory.
+
+A file that ends in {_PARTIAL_SUFFIX} is from a run that hasn't finished or was
+interrupted. It can't be used.
+"""
+
+
+def _write_instructions(folder: Path) -> None:
+    path = folder / INSTRUCTIONS_NAME
+    content = _INSTRUCTIONS.encode()
+    if not path.is_file() or path.read_bytes() != content:
+        path.write_bytes(content)

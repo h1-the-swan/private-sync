@@ -37,7 +37,7 @@ def estimate_history_size(git_directory: Path, leave_out: Collection[Path] = ())
     The git directory of a shallow or partial clone is measured instead, because a
     bundle can't represent it. `leave_out` is as for `directory_size`.
     """
-    if _is_incomplete_clone(git_directory):
+    if is_incomplete_clone(git_directory):
         return directory_size(git_directory, leave_out)
     stashes = run_git(git_directory, "rev-list", "-g", "--ignore-missing", "refs/stash")
     # --all and --indexed-objects cover the HEAD and index of every Checkout.
@@ -55,7 +55,8 @@ def estimate_history_size(git_directory: Path, leave_out: Collection[Path] = ())
     return int(size)
 
 
-def _is_incomplete_clone(git_directory: Path) -> bool:
+def is_incomplete_clone(git_directory: Path) -> bool:
+    """Whether this is a shallow or partial clone, which lacks some objects."""
     if (git_directory / "shallow").exists():
         return True
     return any((git_directory / "objects" / "pack").glob("*.promisor"))

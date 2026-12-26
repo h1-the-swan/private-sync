@@ -1,0 +1,169 @@
+"""Save one Project as an Archive on a Target."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from private_sync.archive import VANISHED, ArchiveName, ArchiveWriter, writing_archive
+from private_sync.archive_documents import not_included_document, restore_document
+from private_sync.backup_record import (
+    GIT_DIRECTORY,
+    MANIFEST,
+    NOT_INCLUDED,
+    RESTORE,
+    BackedUpFile,
+    Backup,
+    checkout_directory,
+    layers_through,
+)
+from private_sync.checkout import UNREADABLE, CheckoutScan, Notice, git_failure
+from private_sync.config import load_target
+from private_sync.encryption import check_encryption
+from private_sync.git_history import GitRecord, create_bundle, read_git_record
+from private_sync.git_status import GitError, filtered_files
+from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.manifest import manifest_document
+from private_sync.paths import display_path
+from private_sync.plan import Plan, plan_project
+from private_sync.repo_folder import repo_folder
+from private_sync.user_directories import private_directory
+
+FILTERED_FILES = "filtered-files"
+MISSING_CHECKOUT = "missing-checkout"
+
+_MAX_NAMES = 5
+
+
+class BackupError(Exception):
+    """Nothing was saved."""
+
+
+def create_backup(
+    project_path: Path,
+    target_name: str,
+    *,
+    machine: str,
+    cut_off: Layer = LAYERS[-1],
+    include_worktrees: bool = True,
+) -> Backup:
+    """Write a new Archive of a Project with every Layer up to the Cut-off.
+
+    The Target is written to only once everything else is ready. Raises BackupError,
+    ConfigError, EncryptionError, ProjectError or RulesError if nothing was saved.
+    Anything less is a problem in the result.
+    """
+    target = load_target(target_name)
+    if not target.path.is_dir():
+        raise BackupError(
+            f"the directory of the Target {target.name} doesn't exist: {target.path}. "
+            "If it is on a drive, check that the drive is mounted"
+        )
+    if target.public_key is not None:
+        check_encryption(target.public_key)
+
+    plan = plan_project(project_path, include_worktrees=include_worktrees)
+    root = plan.project.root
+    try:
+        folder = repo_folder(target.path, root, machine)
+    except ValueError as exc:
+        raise BackupError(str(exc)) from exc
+    sources = [root, *plan.project.separate_directories]
+    for source in sources:
+        if folder.resolve().is_relative_to(source):
+            raise BackupError(
+                f"the Target {target.name} is inside the Project, in "
+                f"{display_path(str(source))}, where nothing may be written"
+            )
+
+    is_encrypted = target.public_key is not None
+    name = ArchiveName(root.name, cut_off.name, include_worktrees, is_encrypted)
+    try:
+        with private_directory(outside_of=sources) as temporary:
+            git, bundle = _save_history(plan, cut_off, temporary)
+            with writing_archive(folder, name, target.public_key) as writer:
+                backup = Backup(
+                    plan,
+                    cut_off,
+                    machine,
+                    include_worktrees,
+                    writer.path,
+                    writer.created,
+                    git,
+                )
+                _write_content(backup, writer, bundle)
+        backup.size = backup.path.stat().st_size
+    except OSError as exc:
+        raise BackupError(f"can't write the Archive: {exc}") from exc
+    return backup
+
+
+def _save_history(
+    plan: Plan, cut_off: Layer, temporary: Path
+) -> tuple[GitRecord | None, Path | None]:
+    if not plan.project.is_repository:
+        return None, None
+    includes_history = HISTORY in layers_through(cut_off)
+    try:
+        record = read_git_record(plan.project)
+        if not includes_history:
+            return record, None
+        return record, create_bundle(plan.project, record, temporary)
+    except GitError as exc:
+        if not includes_history:
+            return None, None  # The record would only add details to the documents.
+        raise BackupError(f"can't save the git history: {exc}") from exc
+
+
+def _write_content(backup: Backup, writer: ArchiveWriter, bundle: Path | None) -> None:
+    if bundle is not None:
+        result = writer.copy(bundle.parent, bundle.name, GIT_DIRECTORY)
+        if result.notice is not None:
+            raise BackupError(f"the bundle of the history {result.notice.message}")
+        backup.bundle = result.saved
+    writer.add_document(RESTORE, restore_document(backup))
+    for scan in backup.plan.checkouts:
+        directory = checkout_directory(scan.worktree)
+        writer.add_directory(scan.root, directory)
+        for file in backup.files_to_copy(scan):
+            result = writer.copy(scan.root, file.path, directory)
+            backup.files.append(BackedUpFile(directory, file, result))
+            if result.notice is not None:
+                is_note = result.notice.code == VANISHED
+                notices = backup.notes if is_note else backup.problems
+                notices.append((scan, result.notice))
+        if not scan.root.is_dir():
+            message = "its directory went away while it was being saved"
+            backup.problems.append((scan, Notice(MISSING_CHECKOUT, "", message)))
+        _add_notices(backup, scan)
+    writer.add_document(NOT_INCLUDED, not_included_document(backup))
+    writer.add_document(MANIFEST, manifest_document(backup))
+
+
+def _add_notices(backup: Backup, scan: CheckoutScan) -> None:
+    """Add what the scan and git say. Copying has already dealt with single files."""
+    files = {file.path for file in scan.files}
+    backup.problems += [
+        (scan, problem)
+        for problem in scan.problems
+        if problem.code != UNREADABLE or problem.path not in files
+    ]
+    backup.notes += [(scan, note) for note in scan.notes]
+    if not backup.includes_history:
+        return
+    in_history = [
+        file.path for file in scan.files if file.assignment.layer == HISTORY.name
+    ]
+    try:
+        filtered = filtered_files(scan.root, in_history) if in_history else []
+    except GitError as exc:
+        backup.problems.append((scan, git_failure(exc)))
+        return
+    if filtered:
+        names = ", ".join(map(display_path, filtered[:_MAX_NAMES]))
+        if len(filtered) > _MAX_NAMES:
+            names += f" and {len(filtered) - _MAX_NAMES:,} more"
+        message = (
+            "tracked files that go through a git filter, such as Git LFS, aren't "
+            f"saved yet, only what git stores in their place: {names}"
+        )
+        backup.problems.append((scan, Notice(FILTERED_FILES, "", message)))

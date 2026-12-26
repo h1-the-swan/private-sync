@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
+from pathlib import Path
 
+from private_sync.backup_record import Backup
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
 from private_sync.explain import Explanation
 from private_sync.layers import (
@@ -18,6 +20,7 @@ from private_sync.layers import (
 from private_sync.paths import display_path
 from private_sync.plan import Plan
 from private_sync.project import Project
+from private_sync.user_directories import config_file
 
 _MAX_IGNORED = 10
 _MAX_NOTICES = 20
@@ -204,6 +207,52 @@ def render_explanation(explanation: Explanation) -> str:
         "Problems, which leave a backup incomplete", explanation.problems, []
     )
     return "\n".join(lines) + "\n"
+
+
+def render_backup(backup: Backup) -> str:
+    project = backup.plan.project
+    lines = [
+        _project_line(project),
+        f"Archive: {display_path(str(backup.path))}",
+        f"Size: {format_size(backup.size)}",
+        f"Layers: {', '.join(layer.name for layer in backup.layers)}",
+    ]
+    totals = {total.layer: total for total in backup.plan.layer_totals()}
+    for layer in backup.layers_left_out:
+        total = totals[layer]
+        files = "" if layer == HISTORY else f"{_count(total.files, 'file')}, "
+        lines.append(f"Left out: {layer.name} ({files}{format_size(total.size)})")
+    if project.is_repository:
+        lines.append(
+            "Not saved yet: stashes, staged content and other git state, as listed in "
+            "NOT-INCLUDED.md in the Archive"
+        )
+    lines += _notices("Notes", project.notes, backup.notes)
+    lines += _notices(
+        "Problems, which leave the Archive incomplete",
+        backup.plan.problems,
+        backup.problems,
+    )
+    return "\n".join(lines) + "\n"
+
+
+def render_key_pair(path: Path, public_key: str) -> str:
+    where = display_path(str(path))
+    return f"""\
+Private key: written to {where}
+
+Move it to a place away from this computer, such as a password manager, and keep a
+second copy. Without it, no Archive can be opened. Making Archives doesn't need it.
+
+Public key:
+{public_key}
+
+Line for {config_file()}, above the first [targets...] line:
+public_key = "{public_key}"
+
+Keep the public key private too, and don't store it next to your Archives. It can't open
+them, but anyone who has it could replace an Archive with a fake one.
+"""
 
 
 def _explained_layer(explanation: Explanation) -> list[str]:

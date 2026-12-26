@@ -2,9 +2,14 @@
 
 import os
 import re
+import shutil
 import stat
 import subprocess
+import sys
+import textwrap
 from pathlib import Path
+
+import pytest
 
 
 def git(repo: Path, *args: str) -> str:
@@ -75,3 +80,21 @@ class Preview:
         """The indented lines below `title`, or "" if it isn't there."""
         match = re.search(rf"^{title}.*\n((?:  .*\n)+)", self.out, re.MULTILINE)
         return match.group(1) if match else ""
+
+
+def stand_in_program(
+    name: str, code: str, directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Put a Python program before the real one of that name on the PATH.
+
+    The program finds the real one in the variable `REAL`.
+    """
+    real = shutil.which(name)
+    path = write(
+        directory / "stand-in" / name,
+        f"#!{sys.executable}\nimport os, sys\nREAL = {real!r}\n"
+        + textwrap.dedent(code)
+        + "\n",
+    )
+    path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{path.parent}{os.pathsep}{os.environ['PATH']}")

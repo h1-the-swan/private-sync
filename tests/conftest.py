@@ -1,7 +1,10 @@
+import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from backup_helpers import Backups
 from project_helpers import Preview
 
 from private_sync.cli import main
@@ -16,6 +19,36 @@ def _isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.com")
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+
+@pytest.fixture(autouse=True)
+def home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """A home directory that stands in for the user's, with their config and cache."""
+    directory = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(directory))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    return directory
+
+
+@pytest.fixture(scope="session")
+def key_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A private key that only the tests use, with its public key in a comment."""
+    if shutil.which("age") is None:
+        pytest.skip("age not installed")
+    path = tmp_path_factory.mktemp("key") / "key.txt"
+    subprocess.run(["age-keygen", "-pq", "-o", path], check=True, capture_output=True)
+    return path
+
+
+@pytest.fixture
+def backups(
+    tmp_path: Path, home: Path, key_file: Path, capsys: pytest.CaptureFixture[str]
+) -> Backups:
+    """Runs `backup` with a config that has the Target `usb`."""
+    return Backups(home, tmp_path / "target", key_file, capsys)
 
 
 @pytest.fixture

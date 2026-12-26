@@ -5,11 +5,21 @@ import logging
 import sys
 from pathlib import Path
 
+from private_sync.backup import BackupError, create_backup
+from private_sync.config import ConfigError
+from private_sync.encryption import EncryptionError, create_key_file, without_keys
 from private_sync.explain import ExplainError, explain_path
+from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
 from private_sync.plan import plan_project
 from private_sync.project import ProjectError
-from private_sync.report import render_explanation, render_plan
+from private_sync.repo_folder import default_machine
+from private_sync.report import (
+    render_backup,
+    render_explanation,
+    render_key_pair,
+    render_plan,
+)
 from private_sync.rules import RulesError
 
 
@@ -50,6 +60,39 @@ def _explain(args: argparse.Namespace) -> int:
         return 2
     _print(render_explanation(explanation))
     return 1 if explanation.problems else 0
+
+
+def _keygen(args: argparse.Namespace) -> int:
+    try:
+        public_key = create_key_file(args.output)
+    except EncryptionError as exc:
+        print(f"private-sync: error: {without_keys(str(exc))}", file=sys.stderr)
+        return 2
+    _print(render_key_pair(args.output, public_key))
+    return 0
+
+
+def _backup(args: argparse.Namespace) -> int:
+    try:
+        backup = create_backup(
+            args.project,
+            args.to,
+            machine=args.machine,
+            cut_off=next(layer for layer in LAYERS if layer.name == args.through),
+            include_worktrees=args.worktrees,
+        )
+    except (
+        BackupError,
+        ConfigError,
+        EncryptionError,
+        ProjectError,
+        RulesError,
+    ) as exc:
+        message = without_keys(str(exc))
+        print(f"private-sync: error: nothing was saved: {message}", file=sys.stderr)
+        return 2
+    _print(render_backup(backup))
+    return 1 if backup.has_problems else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,6 +151,58 @@ def main(argv: list[str] | None = None) -> int:
         "else the nearest directory with a Rules file",
     )
     explain.set_defaults(run=_explain)
+
+    keygen = commands.add_parser(
+        "keygen",
+        help="create the key pair for encrypting Archives",
+        description="Write a new private key to a file, and print its public key and "
+        "the line for the config file.",
+    )
+    keygen.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help="where to write the private key. An existing file is never replaced",
+    )
+    keygen.set_defaults(run=_keygen)
+
+    backup = commands.add_parser(
+        "backup",
+        help="save a Project as one encrypted Archive",
+        description="Write a new Archive of a Project to a Target from the config "
+        "file. Changes nothing in the Project.",
+        epilog="Exit codes: 0, everything asked for was saved; 1, an Archive was "
+        "saved, but a problem leaves it incomplete; 2, nothing was saved.",
+    )
+    backup.add_argument(
+        "project",
+        type=Path,
+        help="any Checkout of a git repository, a bare repository or a plain directory",
+    )
+    backup.add_argument(
+        "--to", required=True, metavar="TARGET", help="the name of a Target"
+    )
+    backup.add_argument(
+        "--through",
+        choices=[layer.name for layer in LAYERS],
+        default=LAYERS[-1].name,
+        metavar="LAYER",
+        help="the last Layer to include: %(choices)s. The default is all of them",
+    )
+    backup.add_argument(
+        "--no-worktrees",
+        dest="worktrees",
+        action="store_false",
+        help="leave out the files of linked worktrees",
+    )
+    backup.add_argument(
+        "--machine",
+        default=default_machine(),
+        metavar="NAME",
+        help="the name of this Machine on the Target (default: %(default)s)",
+    )
+    backup.set_defaults(run=_backup)
 
     message = replacement_message(argv, commands.choices)
     if message is not None:

@@ -1,0 +1,423 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "private-sync-manifest.schema.json",
+  "title": "manifest.json of an Archive. In names and paths, a byte that isn't valid UTF-8 is written as the lone surrogate U+DC80 to U+DCFF, as Python's surrogateescape does",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "private_sync_version",
+    "assignment_rules_version",
+    "created",
+    "machine",
+    "project",
+    "cut_off",
+    "layers",
+    "includes_worktrees",
+    "rules",
+    "checkouts",
+    "git",
+    "files",
+    "problems",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "private_sync_version": {
+      "type": "string"
+    },
+    "assignment_rules_version": {
+      "title": "Version of the rules that assign files to Layers",
+      "type": "integer",
+      "minimum": 1
+    },
+    "created": {
+      "title": "UTC, as in 2026-01-31T09:30:00Z",
+      "type": "string"
+    },
+    "machine": {
+      "type": "string"
+    },
+    "project": {
+      "title": "The Project",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "path",
+        "kind"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "title": "Absolute path on the Machine",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repository",
+            "bare-repository",
+            "directory"
+          ]
+        }
+      }
+    },
+    "cut_off": {
+      "$ref": "#/$defs/layer"
+    },
+    "layers": {
+      "title": "The Layers in the Archive, in order",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/layer"
+      }
+    },
+    "includes_worktrees": {
+      "type": "boolean"
+    },
+    "rules": {
+      "title": "Text of the Project's Rules file, or empty",
+      "type": "string"
+    },
+    "checkouts": {
+      "title": "Every Checkout that git knows of",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/checkout"
+      }
+    },
+    "git": {
+      "$ref": "#/$defs/git"
+    },
+    "files": {
+      "title": "Every file and symlink copied from a Checkout",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "problems": {
+      "title": "What leaves the Archive incomplete",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/notice"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/notice"
+      }
+    }
+  },
+  "$defs": {
+    "layer": {
+      "enum": [
+        "unsaved",
+        "history",
+        "small-private",
+        "everything-else",
+        "extras"
+      ]
+    },
+    "head": {
+      "title": "HEAD of a Checkout, or null if it isn't known",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "branch",
+        "commit",
+        "saved_as"
+      ],
+      "properties": {
+        "branch": {
+          "title": "Full name of the ref, or null if HEAD is detached",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "title": "null if the branch has no commits",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "saved_as": {
+          "title": "The ref in the bundle that holds the commit of a detached HEAD",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "checkout": {
+      "title": "A Checkout",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directory",
+        "worktree",
+        "path",
+        "state",
+        "head"
+      ],
+      "properties": {
+        "directory": {
+          "title": "Where the Archive has its files",
+          "type": "string"
+        },
+        "worktree": {
+          "title": "git's name for a linked worktree, or null for the main checkout",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "title": "Absolute path on the Machine, or null if git doesn't record it",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "included",
+            "left-out",
+            "missing"
+          ]
+        },
+        "head": {
+          "$ref": "#/$defs/head"
+        }
+      }
+    },
+    "git": {
+      "title": "The repository, or null if there is none or git failed",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "object_format",
+        "head",
+        "refs",
+        "symbolic_refs",
+        "remotes",
+        "bundle"
+      ],
+      "properties": {
+        "object_format": {
+          "enum": [
+            "sha1",
+            "sha256"
+          ]
+        },
+        "head": {
+          "$ref": "#/$defs/head"
+        },
+        "refs": {
+          "title": "All refs apart from symbolic ones and stashes",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ref"
+          }
+        },
+        "symbolic_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/symbolic_ref"
+          }
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/remote"
+          }
+        },
+        "bundle": {
+          "$ref": "#/$defs/bundle"
+        }
+      }
+    },
+    "ref": {
+      "title": "A ref",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "object"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "object": {
+          "type": "string"
+        }
+      }
+    },
+    "symbolic_ref": {
+      "title": "A ref that stands for another one",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "target"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      }
+    },
+    "remote": {
+      "title": "A remote, without credentials",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "url"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "bundle": {
+      "title": "The git bundle, or null if the Cut-off leaves it out or there are no refs",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "size",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "file": {
+      "title": "A file or symlink",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "layer",
+        "reason",
+        "rule",
+        "rule_line",
+        "size",
+        "sha256",
+        "link_target"
+      ],
+      "properties": {
+        "path": {
+          "title": "Path in the Archive",
+          "type": "string"
+        },
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rule": {
+          "title": "The pattern of the Rule that decided the Layer",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule_line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "title": "Checksum of the content in the Archive, or null for a symlink",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link_target": {
+          "title": "Where a symlink leads, or null for a file",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "notice": {
+      "title": "Something to know about the Archive",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "checkout",
+        "path",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "title": "Stable, unlike the message",
+          "type": "string"
+        },
+        "checkout": {
+          "title": "Its directory in the Archive, or null for the whole Project",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "title": "Path in the Checkout, or null",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
