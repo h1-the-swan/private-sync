@@ -138,16 +138,17 @@ class Backups:
     def verify(self, archive: Path, *options: str) -> Outcome:
         """Run `verify`, with the key unless there are options. Leaves nothing."""
         options = options or ("--key", str(self.key_file))
-        outcome = self._outcome("verify", str(archive), *options)
+        outcome = self.outcome("verify", str(archive), *options)
         assert self.leftovers() == []
         return outcome
 
     def restore(self, archive: Path, directory: Path, *options: str) -> Outcome:
         """Run `restore`, with the key unless there are options."""
         options = options or ("--key", str(self.key_file))
-        return self._outcome("restore", str(archive), str(directory), *options)
+        return self.outcome("restore", str(archive), str(directory), *options)
 
-    def _outcome(self, *arguments: str) -> Outcome:
+    def outcome(self, *arguments: str) -> Outcome:
+        """Run `verify` or `restore` with these arguments."""
         code = main(list(arguments))
         captured = self._capsys.readouterr()
         assert (captured.err == "") is (code != 2)

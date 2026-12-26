@@ -1,4 +1,8 @@
-"""Let one backup of a Project run at a time, and clean up after killed ones."""
+"""Let one backup of a Project run at a time, and clean up after killed runs.
+
+Everything in the cache directory belongs to a lock file there. The system releases the
+lock when the process ends, however that happens, so what has a free lock is left over.
+"""
 
 from __future__ import annotations
 
@@ -6,12 +10,18 @@ import fcntl
 import hashlib
 import json
 import os
+import secrets
 import shutil
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from private_sync.user_directories import cache_directory, private_directory
+from private_sync.user_directories import cache_directory
+
+# Begins the names of what `private_directory` creates.
+_PRIVATE = "run-"
+_LOCK = ".lock"
 
 
 class AlreadyRunning(Exception):
@@ -57,13 +67,13 @@ class ExclusiveRun:
 def exclusive_run(root: Path, outside_of: Collection[Path]) -> Iterator[ExclusiveRun]:
     """Lock the Project at `root`, and remove what killed runs on it left behind.
 
-    The system releases the lock when the process ends, however that happens. Only runs
-    with the same cache directory exclude each other. Raises AlreadyRunning, and OSError
-    also if the cache is inside one of the directories in `outside_of`.
+    Only runs with the same cache directory exclude each other. Raises AlreadyRunning,
+    and OSError also if the cache is inside one of the directories in `outside_of`.
     """
     cache = cache_directory(outside_of)
+    _remove_private_leftovers(cache)
     key = hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
-    lock_file = cache / f"backup-{key}.lock"
+    lock_file = cache / f"backup-{key}{_LOCK}"
     prefix = f"backup-{key}-"
     descriptor = _lock(lock_file)
     run = ExclusiveRun(descriptor)
@@ -74,7 +84,7 @@ def exclusive_run(root: Path, outside_of: Collection[Path]) -> Iterator[Exclusiv
                 shutil.rmtree(path, ignore_errors=True)
         run.remove_unfinished()
         run.save()
-        with private_directory(outside_of, prefix) as directory:
+        with _temporary_directory(cache, prefix) as directory:
             run.directory = directory
             yield run
     finally:
@@ -84,6 +94,56 @@ def exclusive_run(root: Path, outside_of: Collection[Path]) -> Iterator[Exclusiv
             else:
                 run.save()
         os.close(descriptor)
+
+
+@contextmanager
+def private_directory() -> Iterator[Path]:
+    """An empty directory only the user can read, removed afterwards.
+
+    Also removes those of runs that were killed. Raises OSError.
+    """
+    cache = cache_directory()
+    _remove_private_leftovers(cache)
+    while True:
+        name = f"{_PRIVATE}{secrets.token_hex(8)}"
+        lock_file = cache / f"{name}{_LOCK}"
+        try:
+            descriptor = _lock(lock_file)
+            break
+        except AlreadyRunning:
+            continue  # Another run takes the new file for a leftover, and removes it.
+    try:
+        with _temporary_directory(cache, f"{name}-") as directory:
+            yield directory
+    finally:
+        with suppress(OSError):  # The next run removes it.
+            lock_file.unlink(missing_ok=True)
+        os.close(descriptor)
+
+
+def _remove_private_leftovers(cache: Path) -> None:
+    """Remove what `private_directory` left behind in runs that were killed."""
+    found: dict[str, list[Path]] = {}
+    for path in cache.glob(f"{_PRIVATE}*"):
+        name = path.name.removeprefix(_PRIVATE).removesuffix(_LOCK).partition("-")[0]
+        found.setdefault(name, []).append(path)
+    for name, paths in found.items():
+        lock_file = cache / f"{_PRIVATE}{name}{_LOCK}"
+        with suppress(AlreadyRunning, OSError):
+            descriptor = _lock(lock_file)
+            for path in paths:
+                if path != lock_file:
+                    shutil.rmtree(path, ignore_errors=True)
+            lock_file.unlink(missing_ok=True)
+            os.close(descriptor)
+
+
+@contextmanager
+def _temporary_directory(cache: Path, prefix: str) -> Iterator[Path]:
+    with TemporaryDirectory(
+        dir=cache, prefix=prefix, ignore_cleanup_errors=True
+    ) as path:
+        yield Path(path)
 
 
 def _lock(path: Path) -> int:

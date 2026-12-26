@@ -398,8 +398,9 @@ def _report_backup(backup: Backup, end: str = "") -> bool:
 
 def _verify(args: argparse.Namespace) -> int:
     try:
-        verification = verify_archive(args.archive, args.key)
-    except (ArchiveError, EncryptionError) as exc:
+        with stop_signals():
+            verification = verify_archive(args.archive, args.key)
+    except (ArchiveError, EncryptionError, Stopped) as exc:
         message = without_keys(printable(str(exc)))
         print(f"private-sync: error: not verified: {message}", file=sys.stderr)
         return 2
@@ -409,8 +410,14 @@ def _verify(args: argparse.Namespace) -> int:
 
 def _restore(args: argparse.Namespace) -> int:
     try:
-        restoration = restore_archive(args.archive, args.directory, args.key)
-    except (ArchiveError, EncryptionError) as exc:
+        with stop_signals() as signals:
+            restoration = restore_archive(
+                args.archive,
+                args.directory,
+                args.key,
+                before_finishing=signals.postpone,
+            )
+    except (ArchiveError, EncryptionError, Stopped) as exc:
         message = without_keys(printable(str(exc)))
         print(f"private-sync: error: nothing was restored: {message}", file=sys.stderr)
         return 2

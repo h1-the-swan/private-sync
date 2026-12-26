@@ -7,6 +7,7 @@ from pathlib import Path
 
 from private_sync.archive_reader import ArchiveError, NoSpaceError
 from private_sync.checked_archive import open_archive
+from private_sync.exclusive_run import private_directory
 from private_sync.git_settings import read_settings
 from private_sync.git_status import GitError
 from private_sync.manifest_reader import Manifest
@@ -19,7 +20,6 @@ from private_sync.saved_state import (
     operations,
 )
 from private_sync.state_restorer import load_index
-from private_sync.user_directories import private_directory
 
 
 @dataclass

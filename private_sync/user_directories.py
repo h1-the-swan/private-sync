@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Collection, Iterator
-from contextlib import contextmanager
+from collections.abc import Collection
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 _NAME = "private-sync"
 
@@ -29,21 +27,6 @@ def cache_directory(outside_of: Collection[Path] = ()) -> Path:
             )
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return parent
-
-
-@contextmanager
-def private_directory(
-    outside_of: Collection[Path] = (), prefix: str = "run-"
-) -> Iterator[Path]:
-    """An empty directory only the user can read, removed afterwards.
-
-    It is in the cache directory, and raises OSError like `cache_directory`.
-    """
-    parent = cache_directory(outside_of)
-    with TemporaryDirectory(
-        dir=parent, prefix=prefix, ignore_cleanup_errors=True
-    ) as path:
-        yield Path(path)
 
 
 def _base(variable: str, default: str) -> Path:

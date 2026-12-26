@@ -251,6 +251,9 @@ def test_content_that_does_not_match_the_manifest(
 
     expect("missing: main/.env", lambda it: it.remove("main/.env"))
     expect("missing: git/history.bundle", lambda it: it.remove("git/history.bundle"))
+    expect("missing: git/config", lambda it: it.remove("git/config"))
+    expect("changed: git/config", lambda it: it.replace("git/config", b"[a]\n\tb\n"))
+    expect("not in the manifest: git/x", lambda it: it.add("git/x"))
     expect("missing: RESTORE.md", lambda it: it.remove("RESTORE.md"))
     expect("no manifest.json", lambda it: it.remove("manifest.json"))
     expect("changed: main/.env", lambda it: it.replace("main/.env", b"TOKEN=2"))

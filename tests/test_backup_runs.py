@@ -4,13 +4,12 @@ import os
 import shutil
 import signal
 import subprocess
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from backup_helpers import Backups
-from project_helpers import git, make_repo, stand_in_program, write
+from project_helpers import git, make_repo, stand_in_program, wait_for, write
 
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("age") is None,
@@ -70,13 +69,6 @@ def paused(tmp_path: Path, while_copying, backups: Backups) -> Iterator[Paused]:
     while_copying(paused.action)
     yield paused
     paused.close()
-
-
-def wait_for(condition) -> None:
-    deadline = time.monotonic() + 30
-    while not condition():
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
 
 
 def kill(process: subprocess.Popen) -> None:
