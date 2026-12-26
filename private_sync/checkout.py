@@ -89,9 +89,12 @@ class CheckoutScan:
 
 
 def scan_checkout(
-    root: Path, rules: Rules, *, is_linked_worktree: bool = False
+    root: Path, rules: Rules, *, is_linked_worktree: bool = False, within: str = ""
 ) -> CheckoutScan:
     """Assign every file below `root`, a resolved path. The result is sorted by path.
+
+    With `within`, a path relative to `root`, only that file or directory is looked at.
+    It is listed in the result even if a directory above it is Ignored.
 
     If git fails, that is a problem in the result, and the files are assigned like those
     of a plain directory.
@@ -103,7 +106,7 @@ def scan_checkout(
             git_view = _GitView(root)
         except GitError as exc:
             scan.problems.append(git_failure(exc))
-    _Walk(scan, git_view, rules, is_linked_worktree).run()
+    _Walk(scan, git_view, rules, is_linked_worktree, within).run()
     for found in (scan.files, scan.ignored, scan.problems, scan.notes):
         found.sort(key=lambda item: item.path)
     return scan
@@ -164,6 +167,11 @@ class _GitView:
         )
 
 
+def _is_in(path: str, directory: str) -> bool:
+    """Whether a path is a directory or something in it. "" is the whole Checkout."""
+    return not directory or path == directory or path.startswith(f"{directory}/")
+
+
 def _with_parents(paths: Iterable[str]) -> set[str]:
     found: set[str] = set()
     for path in paths:
@@ -197,11 +205,13 @@ class _Walk:
         git_view: _GitView | None,
         rules: Rules,
         is_linked_worktree: bool,
+        within: str,
     ) -> None:
         self._scan = scan
         self._git = git_view
         self._rules = rules
         self._is_linked_worktree = is_linked_worktree
+        self._within = within
         self._root = str(scan.root)
 
     def run(self) -> None:
@@ -217,8 +227,8 @@ class _Walk:
     def _visit(self, directory: _Directory) -> list[_Directory]:
         """Record a directory's files, and return its subdirectories to visit."""
         was_ignored = directory.is_ignored
-        directory = self._apply_rules(directory)
-        if directory.is_ignored and not was_ignored:
+        directory = self._look_up(directory)
+        if directory.is_ignored and (not was_ignored or directory.path == self._within):
             self._ignore(directory)
         if directory.is_ignored and not self._may_hold_files_to_list(directory):
             return []
@@ -245,15 +255,20 @@ class _Walk:
             if entry.name == ".git" and (directory.path or self._scan.is_repository):
                 continue
             path = directory.child(entry.name)
+            if not (_is_in(path, self._within) or _is_in(self._within, path)):
+                continue
             if entry.is_dir(follow_symlinks=False):
                 subdirectories.append(replace(directory, path=path))
             else:
                 self._add_file(entry, path, directory)
         return subdirectories
 
-    def _apply_rules(self, directory: _Directory) -> _Directory:
+    def _look_up(self, directory: _Directory) -> _Directory:
+        """Apply what git and the Rules say about a directory by its path."""
         if not directory.path:
             return directory  # A pattern can't match the Checkout itself.
+        if self._git and directory.path in self._git.gitignored_directories:
+            directory = replace(directory, git_state=GitState.GITIGNORED)
         rule = self._rules.match_entry(
             directory.path, is_directory=True, above=directory.rule
         )
@@ -262,7 +277,9 @@ class _Walk:
         return replace(directory, rule=rule, is_ignored=rule.layer is None)
 
     def _may_hold_files_to_list(self, ignored: _Directory) -> bool:
-        """Whether an Ignored directory may hold files that are in a Layer."""
+        """Whether an Ignored directory may hold files that the result lists."""
+        if ignored.path != self._within and _is_in(self._within, ignored.path):
+            return True
         if ignored.rule and self._git and self._git.holds_clean_files(ignored.path):
             return True
         return self._rules.may_include_below(ignored.path, ignored.rule)
@@ -270,8 +287,6 @@ class _Walk:
     def _look_inside(self, directory: _Directory, has_git: bool) -> _Directory:
         path = directory.path
         state = directory.git_state
-        if self._git and path in self._git.gitignored_directories:
-            state = GitState.GITIGNORED
         is_submodule = self._git is not None and path in self._git.submodules
         if is_submodule or (has_git and state is GitState.UNTRACKED):
             state = GitState.NESTED
@@ -309,6 +324,7 @@ class _Walk:
         rule = self._rules.match_entry(path, is_directory=False, above=directory.rule)
         if (
             directory.is_ignored
+            and path != self._within
             and state is not GitState.CLEAN
             and (rule is None or rule.layer is None)
         ):

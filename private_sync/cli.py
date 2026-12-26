@@ -5,9 +5,10 @@ import logging
 import sys
 from pathlib import Path
 
+from private_sync.explain import ExplainError, explain_path
 from private_sync.old_usage import replacement_message
 from private_sync.plan import ProjectError, plan_project
-from private_sync.report import render_plan
+from private_sync.report import render_explanation, render_plan
 from private_sync.rules import RulesError
 
 
@@ -40,6 +41,16 @@ def _preview(args: argparse.Namespace) -> int:
     return 1 if plan.has_problems else 0
 
 
+def _explain(args: argparse.Namespace) -> int:
+    try:
+        explanation = explain_path(args.path, args.project)
+    except (ExplainError, ProjectError, RulesError) as exc:
+        print(f"private-sync: error: {exc}", file=sys.stderr)
+        return 2
+    _print(render_explanation(explanation))
+    return 1 if explanation.problems else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(
@@ -70,6 +81,24 @@ def main(argv: list[str] | None = None) -> int:
         "project", type=Path, help="a git repository or a plain directory"
     )
     preview.set_defaults(run=_preview)
+
+    explain = commands.add_parser(
+        "explain",
+        help="show the Layer of one path, and why",
+        description="Show the Layer of a file, or of the files in a directory, and the "
+        "Rule or other reason that put it there. Changes nothing.",
+        epilog="Exit codes: 0, the path is explained; 1, it is explained, but has a "
+        "problem that would leave a backup incomplete; 2, it can't be explained.",
+    )
+    explain.add_argument("path", type=Path, help="a file or directory in a Project")
+    explain.add_argument(
+        "--project",
+        type=Path,
+        metavar="DIR",
+        help="the Project to look at. The default is the nearest git repository, or "
+        "else the nearest directory with a Rules file",
+    )
+    explain.set_defaults(run=_explain)
 
     message = replacement_message(argv, commands.choices)
     if message is not None:
