@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.checkout import GIT_FAILED, Notice
-from private_sync.discovery import is_repo
+from private_sync.discovery import is_git_directory, is_repo
 from private_sync.errors import CodedError, path_error_code
 from private_sync.git_status import GitError, run_git
 from private_sync.paths import display_path
@@ -112,7 +112,7 @@ def resolve_project(path: Path) -> Project:
         message = f"can't read {display_path(str(path))}: {reason}"
         raise ProjectError(message, path_error_code(exc)) from exc
     has_git = is_repo(start)
-    if not has_git and not _looks_like_git_directory(start):
+    if not has_git and not is_git_directory(start):
         return Project(start, None, Checkout(start))
     try:
         return _resolve_repository(start)
@@ -122,11 +122,45 @@ def resolve_project(path: Path) -> Project:
         return Project(start, start, None)
 
 
-def _looks_like_git_directory(path: Path) -> bool:
-    return (
-        (path / "HEAD").is_file()
-        and (path / "objects").is_dir()
-        and (path / "refs").is_dir()
+def combine_projects(projects: Sequence[Project]) -> Project:
+    """One Project from those that several paths with the same git directory gave.
+
+    A path can know what git has no record of: the new place of a moved worktree, or the
+    main checkout of a git directory that is kept elsewhere.
+    """
+    combined = next((item for item in projects if item.main is not None), projects[0])
+    for project in projects:
+        if project is combined:
+            continue
+        for notice in project.problems:
+            if notice not in combined.problems:
+                combined.problems.append(notice)
+        for notice in project.notes:
+            if notice not in combined.notes:
+                combined.notes.append(notice)
+        if project.main is not None and project.main != combined.main:
+            combined.problems.append(_unlisted(project.main.path))
+        for checkout in project.worktrees:
+            if checkout in combined.worktrees:
+                continue
+            name = checkout.worktree
+            if any(item.worktree == name for item in combined.worktrees):
+                combined.problems.append(_unlisted(checkout.path))
+                continue
+            combined.worktrees.append(checkout)
+            combined.missing = [
+                item for item in combined.missing if item.worktree != name
+            ]
+    combined.worktrees.sort(key=lambda checkout: checkout.worktree or "")
+    return combined
+
+
+def _unlisted(path: Path) -> Notice:
+    return Notice(
+        UNLISTED_CHECKOUT,
+        "",
+        f"{display_path(str(path))} isn't in git's list of worktrees, so its "
+        "files aren't counted. It may be a copy of another Checkout",
     )
 
 
@@ -157,14 +191,7 @@ def _resolve_repository(start: Path) -> Project:
     if project.is_bare:
         _note_files_outside_checkouts(project)
     elif dot_git.exists() and all(start != item.path for item in project.checkouts):
-        project.problems.append(
-            Notice(
-                UNLISTED_CHECKOUT,
-                "",
-                f"{display_path(str(start))} isn't in git's list of worktrees, so its "
-                "files aren't counted. It may be a copy of another Checkout",
-            )
-        )
+        project.problems.append(_unlisted(start))
     return project
 
 

@@ -22,7 +22,8 @@ from private_sync.layers import (
     GitState,
     layers_from,
 )
-from private_sync.paths import display_path
+from private_sync.old_archives import OldArchives
+from private_sync.paths import display_path, printable
 from private_sync.plan import Plan
 from private_sync.preview import Preview
 from private_sync.project import Project
@@ -76,6 +77,33 @@ def render_preview(preview: Preview) -> str:
     lines += _notices(
         "Problems, which leave a backup incomplete", plan.problems, problems
     )
+    return "\n".join(lines) + "\n"
+
+
+def render_short_preview(preview: Preview) -> str:
+    """The preview of one of several Projects, without what can wait for its own."""
+    plan = preview.plan
+    lines = [_project_line(plan.project)]
+    if plan.project.is_repository:
+        lines += _project_facts(plan)
+    lines += _layer_table(preview)
+    large, more = preview.large_items, len(preview.more_large_items)
+    if large:
+        lines += ["Large content:", *map(_large_item_line, large)]
+        if more:
+            lines.append(f"  and {more:,} more")
+    others = [
+        (len(preview.rule_warnings) + preview.has_very_large_history, "warning"),
+        (len(preview.databases.found), "SQLite database"),
+        (len(plan.project.notes) + sum(len(it.notes) for it in plan.checkouts), "note"),
+    ]
+    counts = [_count(number, noun) for number, noun in others if number]
+    if counts:
+        lines.append(f"Not shown here: {', '.join(counts)}")
+    problems = [(scan, problem) for scan in plan.checkouts for problem in scan.problems]
+    lines += _notices(
+        "Problems, which leave a backup incomplete", plan.problems, problems
+    )[1:]
     return "\n".join(lines) + "\n"
 
 
@@ -190,14 +218,18 @@ def _large_content(preview: Preview) -> list[str]:
     return lines
 
 
-def _large_item(item: LargeItem) -> list[str]:
+def _large_item_line(item: LargeItem) -> str:
     name = f"{display_path(item.path)}{_in_checkouts(len(item.contents))}"
     size = f"{format_size(item.size)} (~{format_size(item.compressed_size)})"
     layers = ", ".join(
         f"{layer} {format_size(size)}" for layer, size in item.sizes_by_layer().items()
     )
     files = _count(len(item.all_contents), "file")
-    lines = [f"  {name}: {size} in {files}. {layers}"]
+    return f"  {name}: {size} in {files}. {layers}"
+
+
+def _large_item(item: LargeItem) -> list[str]:
+    lines = [_large_item_line(item)]
     large = item.large_files
     if large:
         count = _count(len(large), "file")
@@ -456,7 +488,43 @@ def render_backup(backup: Backup) -> str:
         backup.problems,
         document,
     )
+    lines += old_archives_lines(backup.old_archives)
     return "\n".join(lines) + "\n"
+
+
+def old_archives_lines(old: OldArchives | None) -> list[str]:
+    """What `keep` did. Every deleted Archive is listed, however many there are."""
+    if old is None:
+        return []
+    lines = []
+    if old.deleted:
+        lines += [
+            "",
+            f"Deleted older Archives. The Target keeps {old.keep:,} of this kind:",
+            *(f"  {display_path(name)}" for name in old.deleted),
+        ]
+    if old.failed:
+        lines += [
+            "",
+            "Older Archives that couldn't be deleted. The next run tries again:",
+            *(f"  {display_path(name)}: {reason}" for name, reason in old.failed),
+        ]
+    if old.waiting:
+        lines += [
+            "",
+            f"Stopped before deleting {_count(old.waiting, 'older Archive')}. The next "
+            "run does that.",
+        ]
+    if old.not_older:
+        lines += [
+            "",
+            f"Kept {_count(old.not_older, 'other Archive')} of this kind without an "
+            "earlier date than the new one.",
+            "Unless another run made them just now, check this computer's clock.",
+        ]
+    if old.error is not None:
+        lines += ["", f"No older Archives were deleted: {printable(old.error)}"]
+    return lines
 
 
 def render_key_pair(path: Path, public_key: str) -> str:

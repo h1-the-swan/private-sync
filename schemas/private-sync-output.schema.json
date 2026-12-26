@@ -8,6 +8,9 @@
       "$ref": "#/$defs/preview_document"
     },
     {
+      "$ref": "#/$defs/previews_document"
+    },
+    {
       "$ref": "#/$defs/explanation_document"
     },
     {
@@ -46,6 +49,40 @@
         },
         "preview": {
           "$ref": "#/$defs/preview"
+        }
+      }
+    },
+    "previews_document": {
+      "description": "Printed by `preview --multi-project --json`. The exit code is the highest of all Projects: 2 if a Project has an `error`, else 1 if `has_problems`, else 0. An error that affects all Projects is printed as an `error` document instead",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "private_sync_version",
+        "assignment_rules_version",
+        "document",
+        "previews"
+      ],
+      "properties": {
+        "schema_version": {
+          "description": "Version of this schema. The first number is raised for a change that a reader of older documents can't handle. Fields and codes may be added without that",
+          "const": "1.0"
+        },
+        "private_sync_version": {
+          "description": "Version of the program",
+          "type": "string"
+        },
+        "assignment_rules_version": {
+          "description": "Version of the logic that assigns files to Layers. Compare two documents only if it is the same in both",
+          "type": "integer",
+          "minimum": 1
+        },
+        "document": {
+          "description": "Names the field with the content",
+          "const": "previews"
+        },
+        "previews": {
+          "$ref": "#/$defs/previews"
         }
       }
     },
@@ -365,6 +402,142 @@
               }
             }
           }
+        }
+      }
+    },
+    "previews": {
+      "description": "What backups of all Projects under one directory would contain",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directory",
+        "projects",
+        "total",
+        "has_problems",
+        "problems",
+        "notes"
+      ],
+      "properties": {
+        "directory": {
+          "description": "Absolute path of the directory that was searched",
+          "$ref": "#/$defs/path"
+        },
+        "projects": {
+          "description": "Every Project once, sorted by path. This list is never cut",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/previewed_project"
+          }
+        },
+        "total": {
+          "description": "All Projects together",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projects",
+            "failed",
+            "cut_offs"
+          ],
+          "properties": {
+            "projects": {
+              "description": "How many Projects were found",
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "description": "How many of them have an `error`. They aren't in `cut_offs`",
+              "type": "integer",
+              "minimum": 0
+            },
+            "cut_offs": {
+              "description": "The sizes for each Cut-off, added up",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/cut_off_total"
+              }
+            }
+          }
+        },
+        "has_problems": {
+          "description": "Whether any preview has problems, or there are `problems` here",
+          "type": "boolean"
+        },
+        "problems": {
+          "description": "Directories that couldn't be searched, so Projects in them may be missing. Paths are relative to `directory`. At least 20 are listed, whatever `--top` is",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/problem"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "notes": {
+          "description": "Files and directories under `directory` that are in none of the Projects. Paths are relative to it. At least 20 are listed, whatever `--top` is",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/note"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        }
+      }
+    },
+    "previewed_project": {
+      "description": "One Project. Either `preview` or `error` is null",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "preview",
+        "error"
+      ],
+      "properties": {
+        "path": {
+          "description": "Absolute path that identifies the Project, or where it was found if that couldn't be told",
+          "$ref": "#/$defs/path"
+        },
+        "preview": {
+          "description": "The same as in the document for this Project alone",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/preview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -1638,6 +1811,18 @@
           "description": "The path can't be read, or isn't a directory where one is needed"
         },
         {
+          "const": "no-projects",
+          "description": "`--multi-project` found no git repository under the directory"
+        },
+        {
+          "const": "directory-is-project",
+          "description": "The directory given with `--multi-project` is a git repository itself"
+        },
+        {
+          "const": "git-not-found",
+          "description": "git isn't installed, and `--multi-project` can't tell Projects apart without it"
+        },
+        {
           "const": "project-not-found",
           "description": "`explain` found no Project for the path. Name it with `--project`"
         },
@@ -1710,6 +1895,10 @@
         {
           "const": "outside-checkouts",
           "description": "Files beside a bare repository are in no Checkout, so they aren't saved"
+        },
+        {
+          "const": "outside-projects",
+          "description": "With `--multi-project`, a file or directory that is in no git repository, so it isn't in any preview or backup"
         },
         {
           "const": "special-file",

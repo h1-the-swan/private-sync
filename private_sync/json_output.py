@@ -11,6 +11,7 @@ import os
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TypeVar
 
 from private_sync import __version__
@@ -36,6 +37,7 @@ from private_sync.large_items import LargeItem, Suggestion, Withheld
 from private_sync.layers import (
     ASSIGNMENT_RULES_VERSION,
     HISTORY,
+    LAYERS,
     NEVER,
     Assignment,
     Layer,
@@ -47,6 +49,7 @@ from private_sync.plan import Plan
 from private_sync.preview import VERY_LARGE_HISTORY, Preview
 from private_sync.project import Project
 from private_sync.rules import RULES_FILE_NAME, exact_pattern
+from private_sync.several_projects import FoundProjects
 
 _Entry = TypeVar("_Entry")
 
@@ -59,16 +62,68 @@ _MAX_LISTED = 20
 
 
 def error_document(code: str, message: str) -> str:
-    message = _message(without_keys(message))
-    return _document("error", {"code": code, "message": message})
+    return _document("error", _error(code, message))
 
 
 def preview_document(preview: Preview) -> str:
     return _document("preview", _preview(preview))
 
 
+def previews_document(
+    found: FoundProjects, entries: Sequence[dict], *, has_problems: bool, top: int
+) -> str:
+    """`entries` are from `preview_entry` and `error_entry`, one for each Project."""
+    previews = [entry["preview"] for entry in entries if entry["preview"]]
+    lists = {"limit": max(top, _MAX_LISTED), "top": top}
+    content = {
+        "directory": portable_path(str(found.directory)),
+        "projects": list(entries),
+        "total": {
+            "projects": len(entries),
+            "failed": len(entries) - len(previews),
+            "cut_offs": [
+                {
+                    "cut_off": layer.name,
+                    "size": sum(total["size"] for total in totals),
+                    "size_is_estimate": any(it["size_is_estimate"] for it in totals),
+                    "estimated_archive_size": sum(
+                        total["estimated_archive_size"] for total in totals
+                    ),
+                }
+                for layer, totals in (
+                    (layer, [preview["cut_offs"][place] for preview in previews])
+                    for place, layer in enumerate(LAYERS)
+                )
+            ],
+        },
+        "has_problems": has_problems,
+        "problems": _notices(found.problems, [], **lists),
+        "notes": _notices(found.notes, [], **lists),
+    }
+    return _document("previews", content)
+
+
+def preview_entry(preview: Preview) -> dict:
+    """One Project in the document for several."""
+    path = portable_path(str(preview.plan.project.root))
+    return {"path": path, "preview": _preview(preview), "error": None}
+
+
+def error_entry(path: Path, code: str, message: str) -> dict:
+    """A Project without a preview in the document for several."""
+    return {
+        "path": portable_path(str(path)),
+        "preview": None,
+        "error": _error(code, message),
+    }
+
+
 def explanation_document(explanation: Explanation) -> str:
     return _document("explanation", _explanation(explanation))
+
+
+def _error(code: str, message: str) -> dict:
+    return {"code": code, "message": _message(without_keys(message))}
 
 
 def _document(kind: str, content: dict) -> str:

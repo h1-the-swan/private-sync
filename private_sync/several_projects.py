@@ -1,0 +1,183 @@
+"""Find all Projects under a directory, and work on one after the other."""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Generic, TypeVar
+
+from private_sync.checkout import UNREADABLE, Notice
+from private_sync.discovery import discover_repos, search_below
+from private_sync.errors import (
+    GIT_NOT_FOUND,
+    NO_PROJECTS,
+    CodedError,
+    path_error_code,
+)
+from private_sync.paths import display_path
+from private_sync.project import Project, combine_projects, resolve_project
+from private_sync.stop_signals import Stopped, StopSignals, stop_signals
+
+OUTSIDE_PROJECTS = "outside-projects"
+
+_Done = TypeVar("_Done")
+
+
+@dataclass(frozen=True)
+class FoundProject:
+    """A Project, or the error that came up when looking at `path`."""
+
+    path: Path
+    project: Project | None = None
+    error: Exception | None = None
+
+
+@dataclass
+class FoundProjects:
+    """The Projects under `directory`, a resolved path, sorted by path.
+
+    `problems` are directories that couldn't be searched, and `notes` are files and
+    directories in none of the Projects. Paths in both are relative to `directory`.
+    """
+
+    directory: Path
+    projects: list[FoundProject]
+    problems: list[Notice] = field(default_factory=list)
+    notes: list[Notice] = field(default_factory=list)
+
+    def short_path(self, path: Path) -> str:
+        """A path relative to `directory`, if it is inside."""
+        if path.is_relative_to(self.directory):
+            path = path.relative_to(self.directory)
+        return str(path)
+
+
+def find_projects(directory: Path) -> FoundProjects:
+    """Find every Project that has a Checkout or bare repository under a directory.
+
+    Raises CodedError if there is none, or if the directory or git can't be used.
+    """
+    try:
+        source = directory.resolve(strict=True)
+        next(source.iterdir(), None)
+        discovery = discover_repos(source)
+    except (OSError, RuntimeError) as exc:
+        reason = getattr(exc, "strerror", None) or exc
+        message = f"can't read {display_path(str(directory))}: {reason}"
+        raise CodedError(message, path_error_code(exc)) from exc
+    if shutil.which("git") is None:
+        # Without it, each worktree would look like a Project of its own.
+        raise CodedError("git isn't installed, or not in the PATH", GIT_NOT_FOUND)
+
+    starts = list(discovery.repos)
+    unreadable = list(discovery.unreadable)
+    projects: list[Project] = []
+    failed: list[FoundProject] = []
+    seen: set[Path] = set()
+    while starts:
+        start = starts.pop(0)
+        if start.resolve() in seen:
+            continue
+        seen.add(start.resolve())
+        try:
+            project = resolve_project(start)
+        except Exception as exc:
+            failed.append(FoundProject(start, error=exc))
+            continue
+        projects.append(project)
+        is_beside = project.is_bare and project.root != project.git_directory
+        if is_beside and start.resolve() == project.root:
+            # Unlike a main checkout, this directory has no content of the Project, so
+            # an independent repository in it isn't a nested one.
+            beside = search_below(start)
+            starts += beside.repos
+            unreadable += beside.unreadable
+
+    found = [FoundProject(project.root, project) for project in _unique(projects)]
+    result = FoundProjects(
+        source,
+        sorted(
+            [*found, *failed],
+            key=lambda item: (
+                item.path,
+                str(item.project.git_directory) if item.project else "",
+            ),
+        ),
+    )
+    for path, reason in unreadable:
+        message = f"can't be read: {reason}. Any Project in it is missing"
+        result.problems.append(Notice(UNREADABLE, result.short_path(path), message))
+    for path in discovery.outside:
+        message = "in no git repository, so not included"
+        result.notes.append(Notice(OUTSIDE_PROJECTS, path, message))
+    if not result.projects:
+        message = f"there is no git repository under {display_path(str(source))}"
+        if result.problems:
+            first = result.problems[0]
+            message += f". {display_path(first.path)} {first.message}"
+        raise CodedError(message, NO_PROJECTS)
+    return result
+
+
+def _unique(projects: list[Project]) -> list[Project]:
+    """Each Project once, although several of its Checkouts were found."""
+    groups: dict[Path | None, list[Project]] = {}
+    for project in projects:
+        groups.setdefault(project.git_directory, []).append(project)
+    combined = [combine_projects(group) for group in groups.values()]
+    # A worktree with a damaged `.git` looks like a Project, but git lists it.
+    linked = {checkout.path for project in combined for checkout in project.worktrees}
+    return [project for project in combined if project.root not in linked]
+
+
+@dataclass
+class Result(Generic[_Done]):
+    """What became of a Project. `done` is what the work on it returned.
+
+    If the run was stopped, `done` and `error` are both None for the Project it was at,
+    and `was_started` is False for those after it.
+    """
+
+    path: Path
+    was_started: bool = False
+    done: _Done | None = None
+    error: Exception | None = None
+
+
+def work_on_each(
+    found: FoundProjects,
+    work: Callable[[Project, StopSignals], _Done],
+    report_error: Callable[[Path, Exception], None],
+) -> tuple[list[Result[_Done]], str | None]:
+    """Work on every Project in turn, whatever happens to the others.
+
+    `work` can raise anything, and gets the signals to postpone when it is nearly done.
+    `report_error` is called at once for a Project that failed. Returns the results, and
+    what stopped the run early, or None.
+    """
+    results: list[Result[_Done]] = [Result(item.path) for item in found.projects]
+    try:
+        for item, result in zip(found.projects, results, strict=True):
+            with stop_signals() as signals:
+                result.was_started = True
+                if item.project is None:
+                    result.error = item.error
+                else:
+                    try:
+                        result.done = work(item.project, signals)
+                    except Exception as exc:
+                        result.error = exc
+                signals.postpone()
+                if result.error is not None:
+                    report_error(result.path, result.error)
+            if signals.received is not None:
+                is_interrupt = signals.received == "SIGINT"
+                by = "Ctrl-C" if is_interrupt else signals.received
+                return results, f"stopped by {by}"
+    except Stopped as exc:
+        return results, str(exc)
+    except KeyboardInterrupt:
+        return results, "stopped by Ctrl-C"
+    return results, None
