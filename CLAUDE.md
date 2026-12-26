@@ -52,6 +52,8 @@ binary in `tmp_path` and skip if it's missing.
   form and removed options, also after a subcommand, and says what replaces them. Don't
   reuse a removed option's name.
 - Commands are added in `main`, and the help lists a command only once it exists.
+- Print error messages that may quote the config or `age` through `without_keys` in
+  `encryption.py`. A private key must never be shown, and a public one only by `keygen`.
 - `preview` exits with 1 when the plan has a problem, because a backup of it would.
   `explain` does so for a problem with its path, or if git fails.
 
@@ -101,6 +103,49 @@ binary in `tmp_path` and skip if it's missing.
 - `conversion_message` in `old_ignore_file.py` stops the run if the directory the Rules are
   read from has a `.private-sync-ignore`.
 
+### Encryption and config (`encryption.py`, `config.py`)
+
+- Only `encryption.py` knows that the tool is `age`. That includes its file suffix, the
+  command in the restore instructions and what counts as a valid key.
+- `age` exits with 0 even if it received only part of the input. `encrypting` compares the
+  size of its output with what the file format prescribes for the number of bytes written.
+- The public key reaches `age` through a pipe, because arguments show up in the process list.
+  `age` runs without a `PATH`, so it can't use a plugin.
+- `age-keygen` makes post-quantum keys by default only since 1.4.0, so `-pq` is passed.
+- A version that can't be read, such as `(devel)`, is accepted. `check_encryption` tries the
+  key before anything is written.
+- The whole config must be valid, not only the Target in use. A setting that isn't known is an
+  error, so add a new one to `_SETTINGS` or `_TARGET_SETTINGS`.
+
+### Writing an Archive (`backup.py`, `archive.py`, `git_history.py`)
+
+- `create_backup` checks everything it can and makes the bundle before the first write to the
+  Target. `writing_archive` renames the `.partial` file only after its context has ended
+  without an error.
+- The `.partial` file is created with `O_EXCL` and reserves the final name. After that,
+  `_reserve` checks that no Archive has the name.
+- `ArchiveWriter.copy` reports what happened to a file as a `CopyResult`. The size of a file
+  comes first in a tar entry, so a file that shrinks is filled up with zeros. The checksum is
+  that of the content in the Archive.
+- `Backup` in `backup_record.py` is what the documents in the Archive (`manifest.py`,
+  `archive_documents.py`) and the report are made from. `NOT-INCLUDED.md` and the manifest
+  are written last.
+- Tar entries use the PAX format, with owner 0 and no names. File names that aren't UTF-8 are
+  written with `hdrcharset=BINARY`, which GNU tar warns about but unpacks correctly.
+  Directories get entries for their modes, always with full access for the owner.
+- A bundle is made in a temporary bare repository that borrows the source's objects.
+  `packed-refs` is written directly, so refs that differ only in case can't clash.
+  `create_bundle` compares the refs in the bundle with those it was given, because git skips
+  some without failing.
+- `for-each-ref` skips a damaged ref with only a warning, so `read_git_record` treats that
+  warning as a failure.
+- A detached HEAD is saved under a ref in `refs/private-sync/`, or a longer name if the source
+  has refs there. `Head.saved_as` has the name.
+- `tests/test_backup_git.py` runs the commands in `RESTORE.md`. Keep each block runnable with
+  `sh` from the unpacked directory.
+- Not saved yet: shallow and partial clones and damaged repositories are refused if the
+  history is included, and nested repositories and files with a git filter are problems.
+
 ### Finding a Project's Checkouts (`project.py`)
 
 - `Project.root` identifies a Project: the main checkout, or the bare directory of a bare
@@ -142,8 +187,8 @@ binary in `tmp_path` and skip if it's missing.
 - Run git through `run_git`. It passes `--no-optional-locks` so `git status` doesn't write
   the index, turns off `core.fsmonitor`, whose daemon or hook can write into `.git`, and
   blocks every transport, because a partial clone fetches missing objects on demand. It
-  removes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR` from the
-  environment so running from a git hook queries the right repo.
+  removes the variables in `_GIT_REPO_ENV` from the environment, so running from a git hook
+  queries the right repo.
 - git still runs the repository's own filters (`filter.<name>.clean`) when it has to compare
   a file's content. What such a program writes is outside private-sync's control.
 - git skips a damaged `.git` directory and uses a parent repository instead.

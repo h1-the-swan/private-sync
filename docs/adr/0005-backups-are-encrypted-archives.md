@@ -27,6 +27,27 @@ private-sync therefore accepts only the hybrid keys that start with `age1pq1`, w
 ML-KEM-768 with X25519. Any other key type is refused with the reason, and `keygen` creates
 a key pair of the right type.
 
+## The `age` program does the encryption
+
+private-sync runs the `age` program, version 1.3.0 or later. The Python package `pyrage`
+would have avoided a separate installation, but as of December 2026 no released version
+supports post-quantum keys. Both use the same file format, so a later change of tool doesn't
+affect existing Archives.
+
+- `age` exits with 0 even when its input was cut short, so private-sync also checks that the
+  size of the output matches the input.
+- The public key is passed through a pipe, because other users of the computer can see a
+  program's arguments.
+- There is no fallback. If `age` is missing, too old or refuses the key, nothing is saved.
+
+## An Archive doesn't show who made it
+
+Anyone who has the public key can make an Archive that opens with the private key. `age`
+[doesn't authenticate the sender](https://words.filippo.io/age-authentication/), so checking
+an Archive shows that it is intact and nothing about its origin. private-sync therefore never
+writes the public key to a Target or a log, and tells the user to keep it private. That makes
+a fake less likely, and isn't a guarantee.
+
 ## Considered options
 
 - **Keep the mirror.** It can be browsed without a tool and copies only what changed, but it
@@ -52,8 +73,9 @@ a key pair of the right type.
   The restore instructions beside the Archives say so.
 - Each Archive is a full copy, so storage grows with every run. Old ones are kept unless the
   user sets a number to keep.
-- Encryption probably brings the first runtime dependency. The "standard library only" rule
-  becomes "keep runtime dependencies minimal". One small module does all encryption, so the
-  tool behind it can change without affecting existing Archives.
+- `age` has to be installed separately, and there is still no Python dependency. The
+  "standard library only" rule becomes "keep runtime dependencies minimal". One small module
+  does all encryption, so the tool behind it can change.
 - An interrupted run must not leave a file that looks finished. Archives are written under a
   temporary name and renamed after every step has succeeded.
+- The time in a name is in UTC, so names sort by age, and a name is never used twice.

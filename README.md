@@ -1,7 +1,8 @@
 # private-sync
 
 > **This version is being rebuilt.** It will save a whole Project as dated, encrypted
-> Archives, but it isn't finished. Apart from [Built-in Ignores](#built-in-ignores),
+> Archives, but it isn't finished. `restore` and `verify` don't exist yet, and stashes and
+> some other git state aren't saved yet. Apart from [Built-in Ignores](#built-in-ignores),
 > [Rules](#rules), [Installation](#installation-editable), [Usage](#usage) and
 > [Development](#development), this page still describes version 0.1.0.
 
@@ -211,6 +212,11 @@ them.
 private-sync needs Python 3.11 or later, and `git` for Projects that are git
 repositories (2.31 or later). There are no Python dependencies.
 
+`backup` and `keygen` need the [`age`](https://age-encryption.org) program, version 1.3.0 or
+later, with its `age-keygen`. Some distributions package an older one: Ubuntu 24.04 has
+1.1.1, which can't use the keys that private-sync needs. The `age` website has downloads.
+`preview` and `explain` work without it.
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
@@ -222,6 +228,48 @@ pip install -e .
 private-sync now has subcommands. `private-sync --help` lists the ones available so far.
 The version 0.1.0 form, `private-sync <source> <target>`, and the options that were removed
 print what replaces them and exit with code 2.
+
+### Set Up Encryption and a Target
+
+Do this once, before the first backup. `preview` and `explain` don't need it.
+
+```bash
+private-sync keygen --output ~/private-sync-key.txt
+```
+
+This writes a new private key to a file that only you can read, and never replaces a file. It
+prints the public key and the line for the config file, `~/.config/private-sync/config.toml`
+(or `private-sync/config.toml` in `$XDG_CONFIG_HOME`):
+
+```toml
+public_key = "age1pq1..."
+
+[targets.usb]
+path = "/mnt/usb/backups"
+
+[targets.cloud]
+path = "~/Dropbox/backups"
+```
+
+A Target is a directory that must already exist, so a run stops if a drive isn't mounted. It
+can have a `public_key` of its own. `encrypt = false` makes the Archives of a Target
+unencrypted, which is the only way to get those. Any other setting is an error.
+
+**The private key opens your Archives.** Move it away from this computer, for example to a
+password manager, and keep a second copy. Without it, every Archive is lost. Making Archives
+doesn't need it.
+
+**Keep the public key private too.** It can't open an Archive, but anyone who has it can make
+one, and could replace yours with a fake. Don't store it next to your Archives. private-sync
+never writes it to a Target or a log. This is a precaution and proves nothing about an
+Archive: `age` doesn't record
+[who encrypted a file](https://words.filippo.io/age-authentication/). The planned `verify`
+command will show that an Archive is intact. It can't show who made it.
+
+Only post-quantum keys, which start with `age1pq1`, are accepted. Files encrypted to older
+`age` keys or to SSH keys
+[may become readable to a future quantum computer](https://age-encryption.org/pq-warning),
+including copies that someone takes today.
 
 ### Preview
 
@@ -298,6 +346,64 @@ see how the outer repository treats a file in a repository nested inside it.
 
 A symlink is explained as a link. The exit code is 0, 1 if the path has a problem that
 would leave a backup incomplete, or 2 if there is nothing to explain.
+
+### Backup
+
+```bash
+private-sync backup ~/code/api --to usb --through small-private
+```
+
+This writes one new Archive with every Layer up to and including `small-private`. Without
+`--through`, all Layers are included. `--no-worktrees` leaves out the files of linked
+worktrees. As with `preview`, you can name any checkout of the Project. Nothing in the
+Project changes, and older Archives are kept.
+
+The Archive goes to
+`<target>/<machine>/<path under your home directory>/<name>_<time in UTC>_<Cut-off>.tar.gz.age`,
+for example
+`/mnt/usb/backups/laptop/code/api/api_2026-01-31T093000Z_small-private.tar.gz.age`.
+`_no-worktrees` follows the Cut-off if you used that option. A Project outside your home
+directory goes to `<target>/<machine>/_root/<absolute path>/`. `<machine>` is the short
+hostname, or the name given with `--machine`. A name that ends in `.partial` belongs to a run
+that hasn't finished, or that was killed.
+
+The exit code is 0 if everything asked for was saved, 1 if an Archive was saved but a problem
+leaves it incomplete, and 2 if nothing was saved. The problems are the ones `preview` lists,
+and also:
+
+- a file that changed while it was copied. The copy may mix old and new content
+- tracked files that go through a git filter, such as Git LFS. Only what git stores in their
+  place is saved so far
+
+A file deleted before it could be copied is a note. So far, `backup` refuses shallow and
+partial clones and repositories where git can't read the history, unless `--through unsaved`
+leaves the history out.
+
+While a Project's history is bundled, a temporary copy of it is kept in a private directory
+under `~/.cache/private-sync` (or `$XDG_CACHE_HOME/private-sync`), which needs that much
+space.
+
+### Open an Archive
+
+`HOW-TO-RESTORE.txt` beside the Archives has the commands. They need only `age` and `tar`:
+
+```bash
+mkdir unpacked
+age --decrypt -i private-sync-key.txt ARCHIVE | tar -xzpf - -C unpacked
+```
+
+An Archive holds:
+
+- `main/` and `worktrees/<name>/`: the saved files of each checkout
+- `git/history.bundle`: a [git bundle](https://git-scm.com/docs/git-bundle) with every
+  branch, tag and other ref, and the commit of each detached HEAD
+- `RESTORE.md`: the commands that rebuild this Project
+- `NOT-INCLUDED.md`: what was left out, and why
+- `manifest.json`: the Layer, reason and SHA-256 checksum of each file, and the refs. Its
+  schema is `schemas/private-sync-manifest.schema.json`
+
+Modes, modification times and symlinks are kept, and owners aren't recorded. GNU `tar` prints
+a harmless warning about `hdrcharset` for file names that aren't UTF-8.
 
 ## Threshold Options
 
