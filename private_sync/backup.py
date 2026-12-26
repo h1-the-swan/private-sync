@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from private_sync.archive import VANISHED, ArchiveName, ArchiveWriter, writing_archive
@@ -14,19 +15,23 @@ from private_sync.backup_record import (
     BackedUpFile,
     Backup,
     checkout_directory,
+    files_size,
     layers_through,
 )
 from private_sync.checkout import UNREADABLE, CheckoutScan, Notice, git_failure
-from private_sync.config import load_target
+from private_sync.config import Target, load_target
+from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
+from private_sync.exclusive_run import AlreadyRunning, exclusive_run
 from private_sync.git_history import GitRecord, create_bundle, read_git_record
 from private_sync.git_status import GitError, filtered_files
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.manifest import manifest_document
 from private_sync.paths import display_path
 from private_sync.plan import Plan, plan_project
+from private_sync.project import resolve_project
 from private_sync.repo_folder import repo_folder
-from private_sync.user_directories import private_directory
+from private_sync.report import format_size
 
 FILTERED_FILES = "filtered-files"
 MISSING_CHECKOUT = "missing-checkout"
@@ -45,29 +50,30 @@ def create_backup(
     machine: str,
     cut_off: Layer = LAYERS[-1],
     include_worktrees: bool = True,
+    max_size: int | None = None,
+    before_finishing: Callable[[], None] = lambda: None,
 ) -> Backup:
     """Write a new Archive of a Project with every Layer up to the Cut-off.
 
-    The Target is written to only once everything else is ready. Raises BackupError,
-    ConfigError, EncryptionError, ProjectError or RulesError if nothing was saved.
-    Anything less is a problem in the result.
+    The Target is written to only once everything else is ready, and the content is
+    known to have at most `max_size` bytes. `before_finishing` is called just before the
+    Archive gets its name. After that, only a failing Target can stop it.
+
+    Raises BackupError, ConfigError, EncryptionError, ProjectError or RulesError if
+    nothing was saved. Anything less is a problem in the result.
     """
     target = load_target(target_name)
-    if not target.path.is_dir():
-        raise BackupError(
-            f"the directory of the Target {target.name} doesn't exist: {target.path}. "
-            "If it is on a drive, check that the drive is mounted"
-        )
+    _check_directory(target)
     if target.public_key is not None:
         check_encryption(target.public_key)
 
-    plan = plan_project(project_path, include_worktrees=include_worktrees)
-    root = plan.project.root
+    project = resolve_project(project_path)
+    root = project.root
     try:
         folder = repo_folder(target.path, root, machine)
     except ValueError as exc:
         raise BackupError(str(exc)) from exc
-    sources = [root, *plan.project.separate_directories]
+    sources = [root, *project.separate_directories]
     for source in sources:
         if folder.resolve().is_relative_to(source):
             raise BackupError(
@@ -78,9 +84,20 @@ def create_backup(
     is_encrypted = target.public_key is not None
     name = ArchiveName(root.name, cut_off.name, include_worktrees, is_encrypted)
     try:
-        with private_directory(outside_of=sources) as temporary:
-            git, bundle = _save_history(plan, cut_off, temporary)
-            with writing_archive(folder, name, target.public_key) as writer:
+        with exclusive_run(root, outside_of=sources) as run:
+            plan = plan_project(project, include_worktrees=include_worktrees)
+            _check_size(plan, cut_off, max_size)
+            git, bundle = _save_history(plan, cut_off, run.directory)
+            _check_size(plan, cut_off, max_size, bundle)
+            databases = databases_left_out(plan, cut_off)
+            _check_directory(target)  # All this can take long enough to unmount it.
+            with writing_archive(
+                folder,
+                name,
+                target.public_key,
+                run=run,
+                before_finishing=before_finishing,
+            ) as writer:
                 backup = Backup(
                     plan,
                     cut_off,
@@ -88,13 +105,51 @@ def create_backup(
                     include_worktrees,
                     writer.path,
                     writer.created,
+                    databases,
                     git,
                 )
                 _write_content(backup, writer, bundle)
-        backup.size = backup.path.stat().st_size
+        backup.size = writer.size
+    except AlreadyRunning as exc:
+        raise BackupError(str(exc)) from exc
     except OSError as exc:
         raise BackupError(f"can't write the Archive: {exc}") from exc
     return backup
+
+
+def _check_directory(target: Target) -> None:
+    if not target.path.is_dir():
+        raise BackupError(
+            f"the directory of the Target {target.name} doesn't exist: {target.path}. "
+            "If it is on a drive, check that the drive is mounted"
+        )
+
+
+def _check_size(
+    plan: Plan, cut_off: Layer, max_size: int | None, bundle: Path | None = None
+) -> None:
+    """Stop if the content is too large. Before there is a bundle, only files count.
+
+    The estimated size of the history isn't used, because loose objects can take many
+    times the space that they need in a bundle.
+    """
+    if max_size is None:
+        return
+    size = files_size(plan, cut_off)
+    includes = ""
+    if bundle is not None:
+        history = bundle.stat().st_size
+        size += history
+        includes = f", of which the history takes {format_size(history)}"
+    elif plan.project.is_repository and HISTORY in layers_through(cut_off):
+        includes = ", not counting the history"
+    if size > max_size:
+        raise BackupError(
+            f"the content up to {cut_off.name} has {format_size(size)} ({size:,} "
+            f"bytes) before compression{includes}. That is more than --max-size, which "
+            f"is {format_size(max_size)} ({max_size:,} bytes). `private-sync preview` "
+            "shows what is large, and the size at every Cut-off"
+        )
 
 
 def _save_history(

@@ -1,38 +1,21 @@
 """Failures while an Archive is written, and files that change under it."""
 
+import errno
 import os
 import resource
 import shutil
+import stat
+import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from backup_helpers import Backups
-from project_helpers import stand_in_program, write
+from project_helpers import make_repo, stand_in_program, write
 
 pytestmark = pytest.mark.skipif(shutil.which("age") is None, reason="age not installed")
 
 MB = 1024 * 1024
-
-# Acts for `age` while the Archive is written, but not when a key is only tried out. By
-# then the pipe is full, and private-sync waits in the middle of the large file.
-WHILE_COPYING = """
-import fcntl, select, signal, struct, termios, time
-
-def input_is_waiting():
-    size, unchanged = 0, 0
-    while unchanged < 10:
-        time.sleep(0.01)
-        before = size
-        size = struct.unpack("i", fcntl.ioctl(0, termios.FIONREAD, b"    "))[0]
-        unchanged = unchanged + 1 if size and size == before else 0
-        if not size and select.select([0], [], [], 0)[0]:
-            return False  # The input has ended.
-    return True
-
-if "--encrypt" in sys.argv and input_is_waiting():
-    {action}
-os.execv(REAL, sys.argv)
-"""
 
 
 @pytest.fixture
@@ -41,15 +24,6 @@ def project(home: Path) -> Path:
     write(home / "data" / "large.bin", os.urandom(4 * MB))
     write(home / "data" / "last.txt", "last")
     return home / "data"
-
-
-@pytest.fixture
-def while_copying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    def set_action(action: str) -> None:
-        program = WHILE_COPYING.replace("{action}", action)
-        stand_in_program("age", program, tmp_path, monkeypatch)
-
-    return set_action
 
 
 @pytest.mark.parametrize(
@@ -249,3 +223,114 @@ def test_unreadable_file_is_a_problem_only_if_it_was_asked_for(
     assert unpacked.problems == [("unreadable", "main", "large.bin")]
     assert set(unpacked.files) == {"main/last.txt"}
     assert backups.run(project, "--through", "small-private").code == 0
+
+
+# Failures that are put in at one step.
+
+
+def fail_with(error: Exception):
+    def fail(*args: object, **kwargs: object) -> None:
+        raise error
+
+    return fail
+
+
+def test_read_error_is_a_problem(
+    project: Path, tmp_path: Path, backups: Backups, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_open = os.open
+
+    def open_badly(path, flags, *args, **kwargs) -> int:
+        # Reading from a file that is open only for writing is an error.
+        if str(path).endswith("last.txt") and backups.files():
+            flags = flags & ~os.O_ACCMODE | os.O_WRONLY
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_badly)
+
+    run = backups.run(project)
+
+    assert run.code == 1
+    unpacked = run.unpack(tmp_path / "unpacked")
+    assert unpacked.problems == [("unreadable", "main", "last.txt")]
+    assert (unpacked.root / "main" / "last.txt").read_bytes() == b"\0" * 4
+
+
+@pytest.mark.parametrize(
+    ("step", "error"),
+    [
+        # zlib has an error of its own, which isn't an OSError.
+        ("gzip.GzipFile.write", zlib.error("Error -5 while compressing")),
+        ("gzip.GzipFile.write", MemoryError()),
+        ("os.rename", OSError(errno.EIO, "Input/output error")),
+        ("tarfile.TarFile.addfile", OSError(errno.ENOSPC, "No space left on device")),
+    ],
+)
+def test_failed_step_leaves_nothing(
+    step: str,
+    error: Exception,
+    project: Path,
+    backups: Backups,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(step, fail_with(error))
+
+    message = backups.fail(project)
+
+    assert "nothing was saved" in message
+    assert (str(error) or "MemoryError") in message
+
+
+@pytest.fixture
+def fsync_fails(monkeypatch: pytest.MonkeyPatch):
+    fsync = os.fsync
+
+    def set_failure(is_affected: Callable[[os.stat_result], bool], number: int) -> None:
+        def fail_for_some(descriptor: int) -> None:
+            if is_affected(os.fstat(descriptor)):
+                raise OSError(number, os.strerror(number))
+            fsync(descriptor)
+
+        monkeypatch.setattr(os, "fsync", fail_for_some)
+
+    return set_failure
+
+
+@pytest.mark.parametrize(
+    "is_affected",
+    [
+        lambda info: info.st_size > MB,  # The Archive.
+        # Its directory is synced last, when the Archive has its final name.
+        lambda info: stat.S_ISDIR(info.st_mode),
+        lambda info: True,
+    ],
+)
+def test_failure_to_sync_leaves_nothing(
+    is_affected, project: Path, backups: Backups, fsync_fails
+) -> None:
+    fsync_fails(is_affected, errno.EIO)
+
+    assert "Input/output error" in backups.fail(project)
+
+
+def test_target_that_cannot_sync_directories(
+    project: Path, backups: Backups, fsync_fails
+) -> None:
+    """Some network and cloud file systems can't, and there is nothing to do."""
+    fsync_fails(lambda info: stat.S_ISDIR(info.st_mode), errno.EINVAL)
+
+    assert backups.run(project).code == 0
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_full_cache_leaves_nothing(home: Path, backups: Backups) -> None:
+    """The bundle of the history is made there first."""
+    repo = make_repo(home / "repo", {"large.bin": os.urandom(4 * MB)})
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MB, limits[1]))
+    try:
+        error = backups.fail(repo)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    assert "can't save the git history" in error
+    assert list(backups.target.iterdir()) == []

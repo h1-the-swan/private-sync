@@ -1,0 +1,52 @@
+"""Stop cleanly when a scheduler or a closed terminal ends the run."""
+
+from __future__ import annotations
+
+import signal
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """A signal asked the run to stop. Like KeyboardInterrupt, it isn't an Exception."""
+
+
+class StopSignals:
+    """`received` is the name of the first signal, once there was one."""
+
+    def __init__(self) -> None:
+        self.received: str | None = None
+        self._is_postponed = False
+
+    def postpone(self) -> None:
+        """From now on only take note of a signal, because the work is nearly done."""
+        self._is_postponed = True
+
+    def handle(self, number: int, frame: object) -> None:
+        # Others tend to follow the first, and would interrupt the cleaning up.
+        if self.received is None:
+            self.received = signal.Signals(number).name
+            if not self._is_postponed:
+                raise Stopped(f"stopped by {self.received}")
+
+
+@contextmanager
+def stop_signals() -> Iterator[StopSignals]:
+    """Raise Stopped in the main thread for a signal that would end the process.
+
+    A signal that is ignored, as `nohup` does, stays ignored.
+    """
+    signals = StopSignals()
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in _SIGNALS:
+            if signal.getsignal(number) == signal.SIG_DFL:
+                previous[number] = signal.signal(number, signals.handle)
+    try:
+        yield signals
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)

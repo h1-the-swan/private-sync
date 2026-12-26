@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,18 @@ class Backups:
         code = main(["backup", str(project), "--to", "usb", *options])
         captured = self._capsys.readouterr()
         return Run(code, captured.out, captured.err, self.key_file)
+
+    def start(self, project: Path, *options: str, **popen: object) -> subprocess.Popen:
+        """Start a backup in a process of its own."""
+        command = [sys.executable, "-m", "private_sync", "backup", str(project)]
+        streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+        return subprocess.Popen(
+            [*command, "--to", "usb", *options], **(streams | popen)
+        )
+
+    def finish(self, process: subprocess.Popen) -> Run:
+        out, err = process.communicate(timeout=60)
+        return Run(process.returncode, out or "", err or "", self.key_file)
 
     def fail(self, project: Path, *options: str) -> str:
         """Run a backup that must save nothing, and return the error."""

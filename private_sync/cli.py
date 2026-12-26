@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
+import traceback
+from contextlib import suppress
 from pathlib import Path
+from typing import TextIO
 
 from private_sync.backup import BackupError, create_backup
 from private_sync.config import ConfigError
@@ -11,17 +15,31 @@ from private_sync.encryption import EncryptionError, create_key_file, without_ke
 from private_sync.explain import ExplainError, explain_path
 from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
+from private_sync.paths import display_path
 from private_sync.plan import plan_project
 from private_sync.preview import preview_plan
 from private_sync.project import ProjectError
 from private_sync.repo_folder import default_machine
 from private_sync.report import (
+    parse_size,
     render_backup,
     render_explanation,
     render_key_pair,
     render_preview,
 )
 from private_sync.rules import RulesError, read_rules
+from private_sync.stop_signals import Stopped, stop_signals
+
+
+def _open_standard_streams() -> None:
+    """Let files that are opened later not take the numbers of closed streams.
+
+    Otherwise an Archive could be what a child process has as its stdout or stderr.
+    """
+    descriptor = os.open(os.devnull, os.O_RDWR)
+    while descriptor <= 2:
+        descriptor = os.dup(descriptor)
+    os.close(descriptor)
 
 
 def _configure_logging(verbose_count: int) -> None:
@@ -43,10 +61,48 @@ def _print(text: str) -> None:
     print(text.encode(encoding, "backslashreplace").decode(encoding), end="")
 
 
+def _try_to_print(text: str) -> bool:
+    """Print text now. False if that isn't possible, such as to a closed pipe."""
+    if sys.stdout is None:
+        return False
+    try:
+        _print(text)
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        _discard(sys.stdout)
+        return False
+    return True
+
+
+def _report(message: str) -> None:
+    """Print a message to stderr. A closed terminal must not change the exit code."""
+    if sys.stderr is None:
+        return
+    try:
+        print(f"private-sync: {message}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        _discard(sys.stderr)
+
+
+def _discard(stream: TextIO) -> None:
+    """Drop what a stream still holds, or Python would fail to write it at exit."""
+    with suppress(OSError, ValueError):
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, stream.fileno())
+        os.close(null)
+
+
 def _count(text: str) -> int:
     if not text.isdecimal():
         raise argparse.ArgumentTypeError(f"{text!r} isn't a whole number from 0 up")
     return int(text)
+
+
+def _size(text: str) -> int:
+    try:
+        return parse_size(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _preview(args: argparse.Namespace) -> int:
@@ -82,28 +138,43 @@ def _keygen(args: argparse.Namespace) -> int:
 
 def _backup(args: argparse.Namespace) -> int:
     try:
-        backup = create_backup(
-            args.project,
-            args.to,
-            machine=args.machine,
-            cut_off=next(layer for layer in LAYERS if layer.name == args.through),
-            include_worktrees=args.worktrees,
-        )
+        with stop_signals() as signals:
+            backup = create_backup(
+                args.project,
+                args.to,
+                machine=args.machine,
+                cut_off=next(layer for layer in LAYERS if layer.name == args.through),
+                include_worktrees=args.worktrees,
+                max_size=args.max_size,
+                before_finishing=signals.postpone,
+            )
     except (
         BackupError,
         ConfigError,
         EncryptionError,
         ProjectError,
         RulesError,
+        Stopped,
     ) as exc:
-        message = without_keys(str(exc))
-        print(f"private-sync: error: nothing was saved: {message}", file=sys.stderr)
+        _report(f"error: nothing was saved: {without_keys(str(exc))}")
         return 2
-    _print(render_backup(backup))
+    except Exception as exc:
+        # Python would exit with 1, which stands for an Archive with a problem.
+        details = without_keys(traceback.format_exc())
+        reason = without_keys(f"{type(exc).__name__}: {exc}")
+        _report(f"{details}private-sync: error: nothing was saved: {reason}")
+        return 2
+    if not _try_to_print(render_backup(backup)):
+        place = display_path(str(backup.path))
+        problems = " There were problems." if backup.has_problems else ""
+        _report(
+            f"can't print the summary, but the Archive was saved: {place}{problems}"
+        )
     return 1 if backup.has_problems else 0
 
 
 def main(argv: list[str] | None = None) -> int:
+    _open_standard_streams()
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(
         prog="private-sync",
@@ -210,6 +281,13 @@ def main(argv: list[str] | None = None) -> int:
         default=LAYERS[-1].name,
         metavar="LAYER",
         help="the last Layer to include: %(choices)s. The default is all of them",
+    )
+    backup.add_argument(
+        "--max-size",
+        type=_size,
+        metavar="SIZE",
+        help="save nothing if the content has more than SIZE before compression, such "
+        "as 500MB or 1.5GB. The units are those of `preview`",
     )
     backup.add_argument(
         "--no-worktrees",

@@ -90,9 +90,9 @@ class Plan:
 
 
 def plan_project(
-    path: Path, *, rules: Rules | None = None, include_worktrees: bool = True
+    path: Path | Project, *, rules: Rules | None = None, include_worktrees: bool = True
 ) -> Plan:
-    """Plan a backup of the Project that `path` belongs to.
+    """Plan a backup of a Project, or of the one that a path belongs to.
 
     `rules` take the place of the Project's own. Without `include_worktrees`, the files
     of linked worktrees are left out, but the history still covers their commits and
@@ -101,7 +101,7 @@ def plan_project(
     Raises ProjectError if `path` can't be read at all, and RulesError if the Rules
     can't be used. Anything less is a problem in the plan.
     """
-    project = resolve_project(path)
+    project = path if isinstance(path, Project) else resolve_project(path)
     if rules is None:
         rules = load_rules(project.root)
         project.notes.extend(unused_ignore_file(project.root))

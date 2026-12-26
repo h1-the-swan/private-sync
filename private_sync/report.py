@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable
+from decimal import Decimal
 from pathlib import Path
 
-from private_sync.backup_record import Backup
+from private_sync.backup_record import NOT_INCLUDED, Backup
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
 from private_sync.databases import SEARCH_LIMIT, Database, Databases
 from private_sync.explain import Explanation
@@ -26,8 +28,11 @@ from private_sync.preview import Preview
 from private_sync.project import Project
 from private_sync.user_directories import config_file
 
+_MAX_DATABASES = 10
 _MAX_IGNORED = 10
 _MAX_NOTICES = 20
+# With more paths than this, only the first is named.
+_MAX_NOTICES_ALIKE = 5
 
 
 def format_size(size: int) -> str:
@@ -40,6 +45,18 @@ def format_size(size: int) -> str:
         if amount < 1024:
             return f"{amount:.1f} {unit}"
     return f"{amount / 1024:.1f} TB"
+
+
+def parse_size(text: str) -> int:
+    """Bytes from a size as `format_size` writes it, such as "1.5 GB" or "500MB".
+
+    The unit is required. Raises ValueError.
+    """
+    match = re.fullmatch(r"(\d+(?:\.\d+)?) ?([KMGT]?)B", text.strip(), re.I | re.A)
+    if match is None:
+        raise ValueError(f"{text!r} isn't a size with a unit, such as 500MB or 1.5GB")
+    amount, unit = match.groups()
+    return int(Decimal(amount) * 1024 ** " KMGT".index(unit.upper() or " "))
 
 
 def render_preview(preview: Preview) -> str:
@@ -71,6 +88,14 @@ def _project_line(project: Project) -> str:
 
 
 def _project_facts(plan: Plan) -> list[str]:
+    unpushed = plan.unpushed_commits
+    return [
+        _checkouts_line(plan),
+        f"Commits on no remote: {'unknown' if unpushed is None else f'{unpushed:,}'}",
+    ]
+
+
+def _checkouts_line(plan: Plan) -> str:
     linked = sum(scan.worktree is not None for scan in plan.checkouts)
     left_out = len(plan.project.worktrees) - linked
     parts = ["main checkout"] if plan.project.main else []
@@ -79,11 +104,7 @@ def _project_facts(plan: Plan) -> list[str]:
     checkouts = " and ".join(parts) or "none"
     if left_out:
         checkouts += f" ({_count(left_out, 'linked worktree')} left out)"
-    unpushed = plan.unpushed_commits
-    return [
-        f"Checkouts: {checkouts}",
-        f"Commits on no remote: {'unknown' if unpushed is None else f'{unpushed:,}'}",
-    ]
+    return f"Checkouts: {checkouts}"
 
 
 def _count(number: int, noun: str) -> str:
@@ -250,26 +271,43 @@ def _databases(databases: Databases, top: int) -> list[str]:
         if more:
             size = format_size(sum(database.size for database in more))
             lines.append(f"    and {len(more):,} more, {size} in all")
+    return lines + _partly_searched(databases)
+
+
+def _databases_left_out(databases: Databases) -> list[str]:
+    """SQLite files that one Archive doesn't have."""
+    if not databases.found:
+        return []
+    lines = ["", "SQLite databases that aren't in the Archive:"]
+    for database in databases.found[:_MAX_DATABASES]:
+        path = display_path(database.path) + _in_checkouts(len(database.sizes))
+        place = "Ignored" if database.layer is None else f"in {database.layer}"
+        lines.append(f"  {path}: {format_size(database.size)}, {place}")
+    more = databases.found[_MAX_DATABASES:]
+    if more:
+        size = format_size(sum(database.size for database in more))
+        lines.append(f"  and {len(more):,} more, {size} in all")
+    return lines + _partly_searched(databases)
+
+
+def _partly_searched(databases: Databases) -> list[str]:
     # Directories with a built-in ignore, such as `node_modules`, go without saying.
     paths = {
         ignored.path: None
         for _, ignored in databases.partly_searched
         if ignored.assignment.rule_line is not None
     }
-    for path in paths:
-        lines.append(
-            f"  Only the first {SEARCH_LIMIT:,} entries of {display_path(path)} were "
-            "searched"
-        )
-    return lines
+    return [
+        f"  Only the first {SEARCH_LIMIT:,} entries of {display_path(path)} were "
+        "searched"
+        for path in paths
+    ]
 
 
 def _ignored(ignored: list[IgnoredPath]) -> list[str]:
     if not ignored:
         return []
-    rules = Counter(_rule_text(path.assignment) for path in ignored)
-    by_rule = ", ".join(f"{rule} ({count:,})" for rule, count in sorted(rules.items()))
-    lines = ["", f"Ignored, and in no Layer: {by_rule}"]
+    lines = ["", _ignored_by_rule(ignored)]
     # The same path tends to be Ignored in every Checkout. The most common come first.
     paths = sorted(
         Counter(path.path for path in ignored).items(),
@@ -280,6 +318,12 @@ def _ignored(ignored: list[IgnoredPath]) -> list[str]:
     if len(paths) > _MAX_IGNORED:
         lines.append(f"  and {len(paths) - _MAX_IGNORED:,} more")
     return lines
+
+
+def _ignored_by_rule(ignored: list[IgnoredPath]) -> str:
+    rules = Counter(_rule_text(path.assignment) for path in ignored)
+    by_rule = ", ".join(f"{rule} ({count:,})" for rule, count in sorted(rules.items()))
+    return f"Ignored, and in no Layer: {by_rule}"
 
 
 def _rule_text(assignment: Assignment) -> str:
@@ -299,27 +343,50 @@ def _notices(
     title: str,
     of_project: Iterable[Notice],
     of_checkouts: Iterable[tuple[CheckoutScan, Notice]],
+    all_listed_in: str | None = None,
 ) -> list[str]:
-    """A section of notices, where the same one in several Checkouts takes one line."""
+    """A section of notices, where the same one in several Checkouts takes one line.
+
+    So do many paths with the same message in the same Checkouts. What affects the most
+    Checkouts comes first.
+
+    `all_listed_in` is where to look for those that are cut off.
+    """
     places: dict[Notice, list[CheckoutScan]] = {}
     for scan, notice in of_checkouts:
         places.setdefault(notice, []).append(scan)
-
-    lines = [_notice("", notice) for notice in of_project]
+    groups: dict[tuple[str, tuple[str | None, ...]], list[Notice]] = {}
     for notice, scans in places.items():
-        path = display_path(notice.path) if notice.path else ""
-        if len(scans) > 1:
-            where = (path or "all files") + _in_checkouts(len(scans))
-        elif scans[0].worktree is not None:
-            name = f"worktree {display_path(scans[0].worktree)}"
+        checkouts = tuple(scan.worktree for scan in scans)
+        groups.setdefault((notice.message, checkouts), []).append(notice)
+    rows: list[tuple[tuple[str | None, ...], list[Notice]]] = []
+    for (_, checkouts), notices in groups.items():
+        if len(notices) > _MAX_NOTICES_ALIKE:
+            rows.append((checkouts, notices))
+        else:
+            rows += [(checkouts, [notice]) for notice in notices]
+
+    lines = [(_notice("", notice), 1) for notice in of_project]
+    for checkouts, notices in sorted(rows, key=lambda row: -len(row[0])):
+        path = display_path(notices[0].path) if notices[0].path else ""
+        if len(notices) > 1:
+            path += f" and {len(notices) - 1:,} more"
+        if len(checkouts) > 1:
+            where = (path or "all files") + _in_checkouts(len(checkouts))
+        elif checkouts[0] is not None:
+            name = f"worktree {display_path(checkouts[0])}"
             where = f"{name}, {path}" if path else name
         else:
             where = path
-        lines.append(_notice(where, notice))
-    if len(lines) > _MAX_NOTICES:
-        more = len(lines) - _MAX_NOTICES
-        lines = [*lines[:_MAX_NOTICES], f"  and {more:,} more"]
-    return ["", f"{title}:", *lines] if lines else []
+        lines.append((_notice(where, notices[0]), len(notices) * len(checkouts)))
+    if not lines:
+        return []
+    shown = [line for line, _ in lines[:_MAX_NOTICES]]
+    more = sum(number for _, number in lines[_MAX_NOTICES:])
+    if more:
+        place = f", all listed in {all_listed_in}" if all_listed_in else ""
+        shown.append(f"  and {more:,} more{place}")
+    return ["", f"{title}:", *shown]
 
 
 def _notice(where: str, notice: Notice) -> str:
@@ -361,28 +428,37 @@ def render_explanation(explanation: Explanation) -> str:
 
 
 def render_backup(backup: Backup) -> str:
-    project = backup.plan.project
+    plan, project = backup.plan, backup.plan.project
     lines = [
         _project_line(project),
+        *([_checkouts_line(plan)] if project.is_repository else []),
         f"Archive: {display_path(str(backup.path))}",
-        f"Size: {format_size(backup.size)}",
+        f"Size: {format_size(backup.size)} ({format_size(backup.content_size)} before "
+        "compression)",
         f"Layers: {', '.join(layer.name for layer in backup.layers)}",
     ]
-    totals = {total.layer: total for total in backup.plan.layer_totals()}
+    totals = {total.layer: total for total in plan.layer_totals()}
     for layer in backup.layers_left_out:
         total = totals[layer]
         files = "" if layer == HISTORY else f"{_count(total.files, 'file')}, "
         lines.append(f"Left out: {layer.name} ({files}{format_size(total.size)})")
+    ignored = [path for scan in plan.checkouts for path in scan.ignored]
+    if ignored:
+        lines.append(_ignored_by_rule(ignored))
     if project.is_repository:
         lines.append(
             "Not saved yet: stashes, staged content and other git state, as listed in "
             "NOT-INCLUDED.md in the Archive"
         )
-    lines += _notices("Notes", project.notes, backup.notes)
+    lines += _databases_left_out(backup.databases)
+    # Problems come last, where they are seen first.
+    document = f"{NOT_INCLUDED} in the Archive"
+    lines += _notices("Notes", project.notes, backup.notes, document)
     lines += _notices(
         "Problems, which leave the Archive incomplete",
-        backup.plan.problems,
+        plan.problems,
         backup.problems,
+        document,
     )
     return "\n".join(lines) + "\n"
 

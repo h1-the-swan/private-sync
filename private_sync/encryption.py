@@ -261,8 +261,11 @@ def _start_encrypting(public_key: str, output: BinaryIO | int) -> subprocess.Pop
 def _stop(process: subprocess.Popen, seconds_to_finish: float | None = 0) -> bytes:
     """End a process, giving it time to finish by itself, and return its errors.
 
-    None waits for as long as it takes.
+    None waits for as long as it takes, and 0 ends it at once.
     """
+    if seconds_to_finish == 0:
+        # Closing its input would wait until it has read what is still buffered.
+        process.kill()
     if process.stdin is not None:
         with suppress(BrokenPipeError):
             process.stdin.close()

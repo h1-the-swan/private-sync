@@ -9,6 +9,7 @@ from pathlib import Path
 
 from private_sync.archive import CopyResult, SavedFile
 from private_sync.checkout import CheckoutScan, Notice, ScannedFile
+from private_sync.databases import Databases
 from private_sync.git_history import GitRecord
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.plan import Plan
@@ -40,7 +41,8 @@ class Backup:
     `git` is None for a plain directory, and if git failed where no history was asked
     for. `bundle` is None if the Cut-off leaves the history out, or there are no
     commits. `problems` and `notes` are about single Checkouts and their files, and come
-    in addition to those of the Project in `plan`.
+    in addition to those of the Project in `plan`. `databases` are those that the
+    Archive doesn't have, and `size` is that of the Archive.
     """
 
     plan: Plan
@@ -49,6 +51,7 @@ class Backup:
     include_worktrees: bool
     path: Path
     created: datetime
+    databases: Databases
     git: GitRecord | None = None
     bundle: SavedFile | None = None
     size: int = 0
@@ -65,6 +68,12 @@ class Backup:
         return LAYERS[len(self.layers) :]
 
     @property
+    def content_size(self) -> int:
+        """The bytes of the content before compression, as `--max-size` counts them."""
+        files = files_size(self.plan, self.cut_off)
+        return files + (self.bundle.size if self.bundle else 0)
+
+    @property
     def includes_history(self) -> bool:
         return HISTORY in self.layers
 
@@ -76,6 +85,16 @@ class Backup:
         """The files of a Checkout that need a copy, as the history has the others."""
         names = {layer.name for layer in self.layers} - {HISTORY.name}
         return (file for file in scan.files if file.assignment.layer in names)
+
+
+def files_size(plan: Plan, cut_off: Layer) -> int:
+    """The bytes of all files that are copied one by one."""
+    layers = layers_through(cut_off)
+    return sum(
+        total.size
+        for total in plan.layer_totals()
+        if total.layer in layers and total.layer != HISTORY
+    )
 
 
 def layers_through(cut_off: Layer) -> tuple[Layer, ...]:

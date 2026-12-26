@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import io
@@ -9,8 +10,8 @@ import os
 import stat
 import tarfile
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -19,6 +20,7 @@ from typing import BinaryIO
 
 from private_sync import encryption
 from private_sync.checkout import UNREADABLE, Notice
+from private_sync.exclusive_run import ExclusiveRun
 
 CHANGED = "changed"
 VANISHED = "vanished"
@@ -26,6 +28,9 @@ VANISHED = "vanished"
 _BLOCK_SIZE = 1024 * 1024
 _COMPRESSION_LEVEL = 6
 _PARTIAL_SUFFIX = ".partial"
+
+# What a file system says that can't sync a directory.
+_NOT_SUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 @dataclass(frozen=True)
@@ -75,12 +80,14 @@ class ArchiveWriter:
     """Adds entries to an Archive. Names use "/" and can hold any byte.
 
     An OSError from these methods means that the Archive can't be written. One from
-    reading a source file ends up in a CopyResult.
+    reading a source file ends up in a CopyResult. `size` is that of the Archive, once
+    it is complete.
     """
 
     def __init__(self, tar: tarfile.TarFile, path: Path, created: datetime) -> None:
         self.path = path
         self.created = created
+        self.size = 0
         self._tar = tar
         self._directories: dict[str, bool] = {}
 
@@ -246,17 +253,53 @@ def _entry(name: str, info: os.stat_result) -> tarfile.TarInfo:
     return entry
 
 
+class _Sink:
+    """Passes content on until something fails, and drops the rest.
+
+    gzip writes its last bytes even after an error, which could wait forever for a
+    Target that has stopped responding.
+    """
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream: BinaryIO | None = stream
+
+    @contextmanager
+    def stopping_at_errors(self) -> Iterator[None]:
+        try:
+            yield
+        except BaseException:
+            self._stream = None
+            raise
+
+    def write(self, content: bytes) -> int:
+        if self._stream is not None:
+            with self.stopping_at_errors():
+                self._stream.write(content)
+        return len(content)
+
+    def flush(self) -> None:
+        if self._stream is not None:
+            self._stream.flush()
+
+
 @contextmanager
 def writing_archive(
-    folder: Path, name: ArchiveName, public_key: str | None
+    folder: Path,
+    name: ArchiveName,
+    public_key: str | None,
+    *,
+    run: ExclusiveRun,
+    before_finishing: Callable[[], None],
 ) -> Iterator[ArchiveWriter]:
     """Write a new Archive into a Repo Folder, which is created if needed.
 
     If the context ends with an error, nothing is left of the Archive. Raises OSError
     and EncryptionError. Without a public key the Archive isn't encrypted.
+    `before_finishing` is called when only the final name is missing.
     """
     folder.mkdir(parents=True, exist_ok=True)
-    path, partial, output, created = _reserve(folder, name)
+    path, partial, output, created = _reserve(folder, name, run)
+    unfinished = partial
     try:
         with output:
             stream = (
@@ -265,7 +308,8 @@ def writing_archive(
                 else encryption.encrypting(output, public_key)
             )
             with (
-                stream as sink,
+                stream as encrypted,
+                nullcontext(_Sink(encrypted)) as sink,
                 gzip.GzipFile(
                     filename="", mode="wb", fileobj=sink, mtime=0,
                     compresslevel=_COMPRESSION_LEVEL,
@@ -275,27 +319,49 @@ def writing_archive(
                     copybufsize=_BLOCK_SIZE,
                 ) as tar,
             ):  # fmt: skip
-                yield ArchiveWriter(tar, path, created)
+                writer = ArchiveWriter(tar, path, created)
+                with sink.stopping_at_errors():
+                    yield writer
             output.flush()
             os.fsync(output.fileno())
+            writer.size = os.fstat(output.fileno()).st_size
         _write_instructions(folder)
+        before_finishing()
         os.rename(partial, path)
+        unfinished = path
+        _sync_directory(folder)
     except BaseException:
-        partial.unlink(missing_ok=True)
+        with suppress(OSError):  # The Target may be gone. `run` knows about the file.
+            unfinished.unlink(missing_ok=True)
         raise
 
 
-def _reserve(folder: Path, name: ArchiveName) -> tuple[Path, Path, BinaryIO, datetime]:
+def _sync_directory(path: Path) -> None:
+    """Make a new name in a directory last, where the file system can do that."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    except OSError as exc:
+        if exc.errno not in _NOT_SUPPORTED:
+            raise
+    finally:
+        os.close(descriptor)
+
+
+def _reserve(
+    folder: Path, name: ArchiveName, run: ExclusiveRun
+) -> tuple[Path, Path, BinaryIO, datetime]:
     """Choose a name that isn't taken, and create the temporary file for it."""
     while True:
         created = datetime.now(UTC).replace(microsecond=0)
         path = folder / name.at(created)
         partial = path.with_name(path.name + _PARTIAL_SUFFIX)
+        run.add_unfinished(partial)
         try:
             # Another run that wants the same name fails here, or finds it taken below.
             descriptor = os.open(partial, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
-            pass
+            run.forget_unfinished(partial)
         else:
             if not os.path.lexists(path):
                 return path, partial, open(descriptor, "w+b"), created

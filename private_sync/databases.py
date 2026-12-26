@@ -8,10 +8,11 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from private_sync.checkout import CheckoutScan, IgnoredPath
-from private_sync.contents import CheckoutContents
+from private_sync.contents import CheckoutContents, Content
 from private_sync.ignored_content import walk_ignored
 from private_sync.layers import HISTORY, LAYERS, Layer
-from private_sync.sampling import is_sqlite_file
+from private_sync.plan import Plan
+from private_sync.sampling import Sample, is_sqlite_file
 
 SQLITE_LEFT_OUT = "sqlite-left-out"
 
@@ -95,6 +96,31 @@ def find_databases(
         key=lambda database: (len(database.left_out_by), -database.size, database.path),
     )
     return Databases(databases, partly_searched)
+
+
+def databases_left_out(plan: Plan, cut_off: Layer) -> Databases:
+    """What `find_databases` finds outside the Layers up to a Cut-off.
+
+    Reads only the first bytes of files that a backup leaves out.
+    """
+    later = {layer.name for layer in LAYERS[LAYERS.index(cut_off) + 1 :]}
+    contents = [
+        CheckoutContents(
+            scan,
+            [
+                Content(file, Sample(0, _is_database(scan, file.path, file.facts.size)))
+                for file in scan.files
+                if file.assignment.layer in later - {HISTORY.name}
+            ],
+        )
+        for scan in plan.checkouts
+    ]
+    separate = {str(path) for path in plan.project.separate_directories}
+    databases = find_databases(contents, separate)
+    databases.found = [
+        database for database in databases.found if cut_off in database.left_out_by
+    ]
+    return databases
 
 
 def _is_database(scan: CheckoutScan, path: str, size: int) -> bool:

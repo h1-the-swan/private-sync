@@ -5,9 +5,30 @@ from pathlib import Path
 
 import pytest
 from backup_helpers import Backups
-from project_helpers import Preview
+from project_helpers import Preview, stand_in_program
 
 from private_sync.cli import main
+
+# Acts for `age` while the Archive is written, but not when a key is only tried out. By
+# then the pipe is full, and private-sync waits in the middle of the large file.
+WHILE_COPYING = """
+import fcntl, select, signal, struct, termios, time
+
+def input_is_waiting():
+    size, unchanged = 0, 0
+    while unchanged < 10:
+        time.sleep(0.01)
+        before = size
+        size = struct.unpack("i", fcntl.ioctl(0, termios.FIONREAD, b"    "))[0]
+        unchanged = unchanged + 1 if size and size == before else 0
+        if not size and select.select([0], [], [], 0)[0]:
+            return False  # The input has ended.
+    return True
+
+if "--encrypt" in sys.argv and input_is_waiting():
+    {action}
+os.execv(REAL, sys.argv)
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -60,3 +81,19 @@ def preview(capsys: pytest.CaptureFixture[str]) -> Callable[..., Preview]:
         return Preview(code, captured.out)
 
     return run
+
+
+@pytest.fixture
+def while_copying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], None]:
+    """Sets Python code that runs in the middle of writing an Archive.
+
+    That is while the second of several MB of content is read.
+    """
+
+    def set_action(action: str) -> None:
+        program = WHILE_COPYING.replace("{action}", action)
+        stand_in_program("age", program, tmp_path, monkeypatch)
+
+    return set_action
