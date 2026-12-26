@@ -397,7 +397,7 @@
       ],
       "properties": {
         "code": {
-          "title": "Stable, unlike the message",
+          "title": "Stable, unlike the message. private-sync-output.schema.json describes each code, in problem_code, note_code and archive_notice_code",
           "type": "string"
         },
         "checkout": {
