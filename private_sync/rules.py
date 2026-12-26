@@ -77,6 +77,13 @@ class Rules:
                 return True
         return False
 
+    def may_match_below(self, directory: str) -> bool:
+        """Whether any Rule could match something below a directory."""
+        encoded = os.fsencode(directory)
+        return any(
+            pattern.may_match_below(encoded) for _, pattern in self._latest_first
+        )
+
 
 def load_rules(directory: Path) -> Rules:
     """Read the Rules file in a directory. Without one, there are no Rules.
@@ -104,6 +111,19 @@ def read_rules(source: str) -> Rules:
     if source == "-":
         return parse_rules(sys.stdin.buffer.read(), "standard input")
     return parse_rules(_read(Path(source)), display_path(source))
+
+
+def exact_pattern(path: str) -> str | None:
+    """A pattern that matches one path in each Checkout and nothing else.
+
+    A path that ends in "/" is a directory. Without it, the pattern matches a file or a
+    directory. Returns None for a path that can't be shown as plain text on one line.
+    """
+    if not path.isprintable():
+        return None
+    escaped = re.sub(r"([\\*?\[])", r"\\\1", path)
+    name = escaped.rstrip(" ")
+    return "/" + name + "\\ " * (len(escaped) - len(name))
 
 
 def _read(path: Path) -> bytes:

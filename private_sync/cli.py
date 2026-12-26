@@ -8,8 +8,9 @@ from pathlib import Path
 from private_sync.explain import ExplainError, explain_path
 from private_sync.old_usage import replacement_message
 from private_sync.plan import plan_project
+from private_sync.preview import preview_plan
 from private_sync.project import ProjectError
-from private_sync.report import render_explanation, render_plan
+from private_sync.report import render_explanation, render_preview
 from private_sync.rules import RulesError, read_rules
 
 
@@ -32,6 +33,12 @@ def _print(text: str) -> None:
     print(text.encode(encoding, "backslashreplace").decode(encoding), end="")
 
 
+def _count(text: str) -> int:
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a whole number from 0 up")
+    return int(text)
+
+
 def _preview(args: argparse.Namespace) -> int:
     try:
         rules = read_rules(args.rules) if args.rules is not None else None
@@ -39,7 +46,7 @@ def _preview(args: argparse.Namespace) -> int:
     except (ProjectError, RulesError) as exc:
         print(f"private-sync: error: {exc}", file=sys.stderr)
         return 2
-    _print(render_plan(plan))
+    _print(render_preview(preview_plan(plan, top=args.top)))
     return 1 if plan.has_problems else 0
 
 
@@ -95,6 +102,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="use the Rules in FILE, or from standard input for `-`, in place of the "
         "Project's own",
+    )
+    preview.add_argument(
+        "--top",
+        type=_count,
+        default=10,
+        metavar="N",
+        help="show at most N large files and directories (default: %(default)s)",
     )
     preview.set_defaults(run=_preview)
 

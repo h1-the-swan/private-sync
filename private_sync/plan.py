@@ -63,6 +63,13 @@ class Plan:
     def has_problems(self) -> bool:
         return bool(self.problems) or any(scan.problems for scan in self.checkouts)
 
+    @property
+    def checkouts_not_looked_at(self) -> int:
+        """How many Checkouts are missing, or were left out on request."""
+        project = self.project
+        known = len(project.checkouts) + len(project.missing)
+        return known - len(self.checkouts)
+
     def layer_totals(self) -> list[LayerTotal]:
         files: Counter[str] = Counter()
         sizes: Counter[str] = Counter({HISTORY.name: self.history_size or 0})

@@ -1,0 +1,325 @@
+"""Find what takes the most space in a plan, and suggest Rules for it."""
+
+from __future__ import annotations
+
+import os
+import stat
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator
+from dataclasses import dataclass, field
+
+from private_sync.checkout import GIT_FAILED, NESTED_REPOSITORY, UNREADABLE
+from private_sync.contents import CheckoutContents, Content
+from private_sync.ignored_content import walk_ignored
+from private_sync.layers import EXTRAS, LAYERS, NEVER, is_unsaved
+from private_sync.paths import display_path
+from private_sync.rules import Rules, exact_pattern
+from private_sync.sampling import sample_files
+
+LARGE_DIRECTORY = "large-directory"
+LARGE_FILE = "large-file"
+MOVE_TO_EXTRAS = "move-to-extras"
+LEAVE_OUT = "leave-out"
+
+# In bytes. Anything over this size is large.
+LARGE_SIZE = 100 * 1024 * 1024
+# A directory must also hold at least one part in this many of its Layer.
+_LAYER_SHARE = 10
+
+# A move that saves less than one part in this many of an item isn't worth a suggestion.
+_MIN_MOVE_SHARE = 100
+
+# A move may bring back this many Ignored files, if they are at most one part in
+# `_BROUGHT_BACK_SHARE` of the size of what is moved.
+_MAX_BROUGHT_BACK = 1000
+_BROUGHT_BACK_SHARE = 100
+
+
+@dataclass(frozen=True, slots=True)
+class Saving:
+    """What a suggestion takes out of a backup with this Cut-off, in bytes.
+
+    `archive_size` is an estimate. Both are negative if the backup grows.
+    """
+
+    cut_off: str
+    size: int
+    archive_size: int
+
+
+@dataclass(frozen=True, slots=True)
+class Suggestion:
+    """A line to add at the end of a Project's Rules, and what it saves on its own.
+
+    `needs_confirmation` means that the content would be in no backup, so the user must
+    say that it can be recreated. `savings` has one entry for each Cut-off.
+    """
+
+    code: str
+    rule: str
+    savings: tuple[Saving, ...]
+    needs_confirmation: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Withheld:
+    """Why the suggestion with this code isn't made."""
+
+    code: str
+    reason: str
+
+
+@dataclass
+class LargeItem:
+    """A large file or directory at one path, in every Checkout that has it.
+
+    The path of a directory ends in "/". `contents` has an entry for each Checkout with
+    anything at the path. `large_files` are the large files in a directory, largest
+    first.
+    """
+
+    path: str
+    contents: list[tuple[CheckoutContents, list[Content]]]
+    suggestions: list[Suggestion] = field(default_factory=list)
+    withheld: list[Withheld] = field(default_factory=list)
+
+    @property
+    def code(self) -> str:
+        return LARGE_DIRECTORY if self.path.endswith("/") else LARGE_FILE
+
+    @property
+    def all_contents(self) -> list[Content]:
+        return [content for _, contents in self.contents for content in contents]
+
+    @property
+    def size(self) -> int:
+        return sum(content.size for content in self.all_contents)
+
+    @property
+    def compressed_size(self) -> int:
+        return sum(content.compressed_size for content in self.all_contents)
+
+    @property
+    def large_files(self) -> list[Content]:
+        if self.code == LARGE_FILE:
+            return []
+        large = [content for content in self.all_contents if content.size > LARGE_SIZE]
+        return sorted(large, key=lambda content: (-content.size, content.path))
+
+    def sizes_by_layer(self) -> dict[str, int]:
+        sizes = _by_layer(self.all_contents, lambda content: content.size)
+        return {name: size for name, size in sizes.items() if size}
+
+
+def find_large_items(checkouts: list[CheckoutContents]) -> list[LargeItem]:
+    """The large files and directories of each Layer, largest first.
+
+    Sizes are added up over all Checkouts. Of nested directories, the deepest one that
+    holds more than half of the outermost is chosen, and large files in it aren't listed
+    on their own.
+    """
+    sizes: dict[str, Counter[str]] = {layer.name: Counter() for layer in LAYERS}
+    for checkout in checkouts:
+        for content in checkout.contents:
+            of_layer = sizes[content.layer]
+            path = content.path
+            while path:
+                of_layer[path] += content.size
+                path = _parent(path)
+            of_layer[""] += content.size
+    paths = {path for of_layer in sizes.values() for path in _choose(of_layer)}
+    items: list[LargeItem] = []
+    for path in paths:
+        matching = [(checkout, checkout.matching(path)) for checkout in checkouts]
+        items.append(LargeItem(path, [found for found in matching if found[1]]))
+    return sorted(items, key=lambda item: (-item.size, item.path))
+
+
+def _parent(path: str) -> str:
+    """The directory that a path is in, ending in "/", or "" for the Checkout."""
+    directory, slash, _ = path.removesuffix("/").rpartition("/")
+    return directory + slash
+
+
+def _choose(sizes: Counter[str]) -> Iterator[str]:
+    """Choose from the sizes of one Layer's paths, where "" is the whole Layer."""
+    inside: dict[str, list[str]] = {}
+    for path, size in sizes.items():
+        if path and size > LARGE_SIZE:
+            inside.setdefault(_parent(path), []).append(path)
+
+    def is_large(path: str) -> bool:
+        return not path.endswith("/") or sizes[path] * _LAYER_SHARE >= sizes[""]
+
+    to_visit = [*inside.get("", [])]
+    while to_visit:
+        outermost = to_visit.pop()
+        # Each path here holds more than half of the outermost one.
+        nested = [outermost]
+        while deeper := [
+            path
+            for path in inside.get(nested[-1], [])
+            if sizes[path] * 2 > sizes[outermost]
+        ]:
+            nested += deeper
+        chosen = next((path for path in reversed(nested) if is_large(path)), None)
+        if chosen is not None:
+            yield chosen
+            del nested[nested.index(chosen) :]
+        to_visit += [
+            path
+            for directory in nested
+            for path in inside.get(directory, [])
+            if path not in nested and path != chosen
+        ]
+
+
+def add_suggestions(
+    item: LargeItem,
+    checkouts: list[CheckoutContents],
+    rules: Rules,
+    separate_directories: Collection[str],
+) -> None:
+    """Suggest Rules for an item, or say why not.
+
+    `separate_directories` is as for `walk_ignored`.
+    """
+    pattern = exact_pattern(item.path)
+    if pattern is None:
+        reason = "its name has characters that can't be shown in a Rules line"
+        item.withheld += [Withheld(MOVE_TO_EXTRAS, reason), Withheld(LEAVE_OUT, reason)]
+        return
+    sizes = _by_layer(item.all_contents, lambda content: content.size)
+    archive_sizes = _by_layer(
+        item.all_contents, lambda content: content.compressed_size
+    )
+    saved_by_move = sum(sizes.values()) - sizes[EXTRAS.name]
+    if saved_by_move * _MIN_MOVE_SHARE >= item.size:
+        try:
+            back, archive_back = _brought_back(
+                item, checkouts, rules, separate_directories
+            )
+        except _TooMuchBroughtBack as exc:
+            path = display_path(str(exc))
+            reason = f"it would bring back Ignored content, such as {path}"
+            item.withheld.append(Withheld(MOVE_TO_EXTRAS, reason))
+        else:
+            # Everything is still in the last Layer.
+            moved = {**sizes, EXTRAS.name: sizes[EXTRAS.name] - sum(sizes.values())}
+            moved[EXTRAS.name] -= back
+            archive_moved = {**archive_sizes}
+            archive_moved[EXTRAS.name] -= sum(archive_sizes.values()) + archive_back
+            item.suggestions.append(
+                Suggestion(
+                    MOVE_TO_EXTRAS,
+                    f"{EXTRAS.name} {pattern}",
+                    _savings(moved, archive_moved),
+                    needs_confirmation=False,
+                )
+            )
+    reason = _reason_to_keep(item)
+    if reason is not None:
+        item.withheld.append(Withheld(LEAVE_OUT, reason))
+    else:
+        item.suggestions.append(
+            Suggestion(
+                LEAVE_OUT,
+                f"{NEVER} {pattern}",
+                _savings(sizes, archive_sizes),
+                needs_confirmation=True,
+            )
+        )
+
+
+def _is_matched(path: str, item_path: str) -> bool:
+    """Whether a Rule for exactly an item matches a path. Either may be a directory,
+    whose path ends in "/"."""
+    if item_path.endswith("/"):
+        return path.startswith(item_path)
+    return path == item_path or path.startswith(f"{item_path}/")
+
+
+def _by_layer(
+    contents: Iterable[Content], measure: Callable[[Content], int]
+) -> dict[str, int]:
+    sizes = dict.fromkeys((layer.name for layer in LAYERS), 0)
+    for content in contents:
+        sizes[content.layer] += measure(content)
+    return sizes
+
+
+def _savings(
+    sizes: dict[str, int], archive_sizes: dict[str, int]
+) -> tuple[Saving, ...]:
+    """Add up what each Layer loses to what each Cut-off saves."""
+    savings: list[Saving] = []
+    size = archive_size = 0
+    for layer in LAYERS:
+        size += sizes[layer.name]
+        archive_size += archive_sizes[layer.name]
+        savings.append(Saving(layer.name, size, archive_size))
+    return tuple(savings)
+
+
+def _reason_to_keep(item: LargeItem) -> str | None:
+    """Why the item may hold work that isn't saved anywhere else, or None."""
+    if any(
+        is_unsaved(content.file.facts, content.file.assignment)
+        for content in item.all_contents
+    ):
+        return "it holds unsaved content"
+    for checkout, _ in item.contents:
+        for problem in checkout.scan.problems:
+            if problem.code == GIT_FAILED:
+                return "it may hold unsaved content, because git failed"
+            path = display_path(problem.path)
+            if problem.code == NESTED_REPOSITORY:
+                nested = f"{problem.path}/"
+                if _is_matched(nested, item.path) or item.path.startswith(nested):
+                    return f"the nested repository {path} may hold unsaved content"
+            if problem.code == UNREADABLE and _is_matched(problem.path, item.path):
+                return f"{path} can't be read, and may hold unsaved content"
+    return None
+
+
+class _TooMuchBroughtBack(Exception):
+    """A move would bring back much Ignored content, or some that a Rule leaves out."""
+
+
+def _brought_back(
+    item: LargeItem,
+    checkouts: list[CheckoutContents],
+    rules: Rules,
+    separate_directories: Collection[str],
+) -> tuple[int, int]:
+    """The size of the Ignored files that a Rule for the item puts in a Layer, and an
+    estimate of it compressed."""
+    path = item.path.removesuffix("/")
+    rule = rules.match(path, is_directory=path != item.path)
+    is_kept_by_rule = rule is not None and rule.layer is not None
+    limit = item.size // _BROUGHT_BACK_SHARE
+    found: list[tuple[str, int]] = []
+    total = 0
+    for checkout in checkouts:
+        for ignored in checkout.scan.ignored:
+            if _is_matched(ignored.path, item.path):
+                if ignored.assignment.rule_line is not None:
+                    raise _TooMuchBroughtBack(ignored.path)
+                for file, info in walk_ignored(
+                    checkout.scan, ignored.path, separate_directories
+                ):
+                    # What can't be read, or is a repository, may become a problem.
+                    if info is None or os.path.basename(file) == ".git":
+                        raise _TooMuchBroughtBack(ignored.path)
+                    if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                        absolute = os.path.join(checkout.scan.root, file)
+                        found.append((absolute, info.st_size))
+                        total += info.st_size
+                    if len(found) > _MAX_BROUGHT_BACK or total > limit:
+                        raise _TooMuchBroughtBack(ignored.path)
+            elif ignored.path.endswith("/") and path.startswith(ignored.path):
+                exists = os.path.lexists(os.path.join(checkout.scan.root, path))
+                if exists and not is_kept_by_rule:
+                    raise _TooMuchBroughtBack(ignored.path)
+    samples = sample_files(found)
+    return total, sum(sample.compressed_size for sample in samples)

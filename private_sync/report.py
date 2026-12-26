@@ -6,8 +6,11 @@ from collections import Counter
 from collections.abc import Iterable
 
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
+from private_sync.databases import SEARCH_LIMIT, Database, Databases
 from private_sync.explain import Explanation
+from private_sync.large_items import LEAVE_OUT, LargeItem, Saving, Suggestion
 from private_sync.layers import (
+    EXTRAS,
     HISTORY,
     LAYERS,
     NEVER,
@@ -17,6 +20,7 @@ from private_sync.layers import (
 )
 from private_sync.paths import display_path
 from private_sync.plan import Plan
+from private_sync.preview import Preview
 from private_sync.project import Project
 
 _MAX_IGNORED = 10
@@ -35,14 +39,16 @@ def format_size(size: int) -> str:
     return f"{amount / 1024:.1f} TB"
 
 
-def render_plan(plan: Plan) -> str:
+def render_preview(preview: Preview) -> str:
+    plan = preview.plan
     project = plan.project
     lines = [_project_line(project)]
     if project.is_repository:
         lines += _project_facts(plan)
-    lines += ["", *_layer_table(plan)]
-    if project.is_repository:
-        lines += ["", *_history_explanation(plan)]
+    lines += ["", *_layer_table(preview), "", *_table_explanation(plan)]
+    lines += _warnings(preview)
+    lines += _large_content(preview)
+    lines += _databases(preview.databases, preview.top)
     lines += _ignored([path for scan in plan.checkouts for path in scan.ignored])
     notes = [(scan, note) for scan in plan.checkouts for note in scan.notes]
     lines += _notices("Notes", project.notes, notes)
@@ -81,8 +87,10 @@ def _count(number: int, noun: str) -> str:
     return f"{number:,} {noun}{'' if number == 1 else 's'}"
 
 
-def _layer_table(plan: Plan) -> list[str]:
-    rows = [("Layer", "Files", "Size", "Total so far")]
+def _layer_table(preview: Preview) -> list[str]:
+    plan = preview.plan
+    archive_sizes = preview.archive_sizes()
+    rows = [("Layer", "Files", "Size", "Total so far", "As Archive")]
     estimated = False
     for total in plan.layer_totals():
         files, size = str(total.files), format_size(total.size)
@@ -90,14 +98,21 @@ def _layer_table(plan: Plan) -> list[str]:
             estimated = plan.history_size is not None
             files, size = "-", f"~{size}" if estimated else "-"
         through = ("~" if estimated else "") + format_size(total.size_through)
-        rows.append((total.layer.name, files, size, through))
+        archive = f"~{format_size(archive_sizes[total.layer.name])}"
+        rows.append((total.layer.name, files, size, through, archive))
     return [
-        f"{name:<17}{files:>9}  {size:>11}  {through:>12}"
-        for name, files, size, through in rows
+        f"{name:<17}{files:>9}  {size:>11}  {through:>12}  {archive:>11}"
+        for name, files, size, through, archive in rows
     ]
 
 
-def _history_explanation(plan: Plan) -> list[str]:
+def _table_explanation(plan: Plan) -> list[str]:
+    lines = [
+        '~ marks an estimate. "As Archive" is the size of an Archive with that Layer',
+        "as its Cut-off, estimated by compressing samples of each file.",
+    ]
+    if not plan.project.is_repository:
+        return lines
     unchanged = sum(
         file.assignment.layer == HISTORY.name
         for scan in plan.checkouts
@@ -105,9 +120,145 @@ def _history_explanation(plan: Plan) -> list[str]:
     )
     files = _count(unchanged, "tracked and unchanged file")
     return [
-        "~ marks an estimate. The size of history is what git's objects take on disk.",
+        *lines,
+        "The size of history is what git's objects take on disk.",
         f"history also covers {files}.",
     ]
+
+
+def _warnings(preview: Preview) -> list[str]:
+    lines: list[str] = []
+    if preview.has_very_large_history:
+        size = format_size(preview.plan.history_size or 0)
+        lines.append(
+            f"  history is very large (~{size}). Only the Cut-off unsaved leaves it out"
+        )
+    for warning in preview.rule_warnings:
+        rule = display_path(str(warning.rule))
+        lines.append(f"  line {warning.rule.line}: {rule} {warning.message}")
+    return ["", "Warnings:", *lines] if lines else []
+
+
+def _large_content(preview: Preview) -> list[str]:
+    more = preview.more_large_items
+    if not (preview.large_items or more):
+        return []
+    lines = ["", "Large content, with lines to consider for the Rules:"]
+    for item in preview.large_items:
+        lines += _large_item(item)
+    if more:
+        size = format_size(sum(item.size for item in more))
+        lines.append(f"  and {len(more):,} more, {size} in all")
+    if any(item.suggestions for item in preview.large_items):
+        lines += [
+            "Each saving is for that line alone, with the compressed estimate in "
+            "brackets.",
+            "A Cut-off that isn't named saves nothing. `never` leaves content out of "
+            "every backup,",
+            "so use it only for what you can get back or make again.",
+        ]
+        unseen = preview.plan.checkouts_not_looked_at
+        if unseen:
+            lines.append(
+                f"Rules also apply to {_count(unseen, 'Checkout')} not looked at here, "
+                "which may hold unsaved content."
+            )
+    return lines
+
+
+def _large_item(item: LargeItem) -> list[str]:
+    name = f"{display_path(item.path)}{_in_checkouts(len(item.contents))}"
+    size = f"{format_size(item.size)} (~{format_size(item.compressed_size)})"
+    layers = ", ".join(
+        f"{layer} {format_size(size)}" for layer, size in item.sizes_by_layer().items()
+    )
+    files = _count(len(item.all_contents), "file")
+    lines = [f"  {name}: {size} in {files}. {layers}"]
+    large = item.large_files
+    if large:
+        count = _count(len(large), "file")
+        path, size = display_path(large[0].path), format_size(large[0].size)
+        lines.append(f"    holds {count} over 100 MB, the largest {path} ({size})")
+    for suggestion in item.suggestions:
+        lines += [f"    {suggestion.rule}", f"      {_savings(suggestion)}"]
+        if suggestion.code == LEAVE_OUT and _is_also_in_main(item):
+            lines.append("      also leaves out the copy in the main checkout")
+    reasons = {withheld.reason for withheld in item.withheld}
+    if not item.suggestions and len(reasons) == 1 < len(item.withheld):
+        lines.append(f"    No Rule is suggested, because {reasons.pop()}")
+    else:
+        for withheld in item.withheld:
+            layer = NEVER if withheld.code == LEAVE_OUT else EXTRAS.name
+            lines.append(f"    `{layer}` isn't suggested, because {withheld.reason}")
+    return lines
+
+
+def _is_also_in_main(item: LargeItem) -> bool:
+    """Whether the main checkout has the item, and a linked worktree does too."""
+    return len(item.contents) > 1 and any(
+        checkout.scan.worktree is None for checkout, _ in item.contents
+    )
+
+
+def _savings(suggestion: Suggestion) -> str:
+    """What a suggestion saves, where Cut-offs next to each other share an amount."""
+    amounts: list[tuple[Saving, Saving]] = []  # The first and last with an amount.
+    for saving in suggestion.savings:
+        if amounts and amounts[-1][0].size == saving.size:
+            amounts[-1] = (amounts[-1][0], saving)
+        else:
+            amounts.append((saving, saving))
+    parts: list[str] = []
+    for first, last in amounts:
+        if first == last:
+            where = f"at {first.cut_off}"
+        elif last == suggestion.savings[-1]:
+            where = f"from {first.cut_off} on"
+        else:
+            where = f"from {first.cut_off} to {last.cut_off}"
+        size = format_size(abs(first.size))
+        text = f"{size} (~{format_size(abs(first.archive_size))}) {where}"
+        if first.size > 0:
+            parts.append(text)
+        elif first.size < 0:
+            parts.append(f"adds {text}, because it brings back Ignored files")
+    return f"saves {', '.join(parts)}"
+
+
+def _databases(databases: Databases, top: int) -> list[str]:
+    """SQLite files, grouped by the Cut-offs that leave them out."""
+    groups: dict[str | None, list[Database]] = {}
+    for database in databases.found:
+        groups.setdefault(database.layer, []).append(database)
+    if not groups:
+        return []
+    lines = ["", "SQLite databases that a Cut-off leaves out:"]
+    for layer, group in groups.items():
+        if layer is None:
+            lines.append("  Left out by every Cut-off, because they are Ignored:")
+        else:
+            *names, last = (cut_off.name for cut_off in group[0].left_out_by)
+            cut_offs = f"{', '.join(names)} and {last}" if names else last
+            lines.append(f"  Left out by {cut_offs}:")
+        for database in group[:top]:
+            path = display_path(database.path) + _in_checkouts(len(database.sizes))
+            lines.append(f"    {path}: {format_size(database.size)}")
+        more = group[top:]
+        if more:
+            size = format_size(sum(database.size for database in more))
+            lines.append(f"    and {len(more):,} more, {size} in all")
+    # Directories with a built-in ignore, such as `node_modules`, go without saying.
+    paths = {
+        ignored.path: None
+        for _, ignored in databases.partly_searched
+        if ignored.assignment.rule_line is not None
+    }
+    for path in paths:
+        lines.append(
+            f"  Only the first {SEARCH_LIMIT:,} entries of {display_path(path)} were "
+            "searched"
+        )
+    return lines
 
 
 def _ignored(ignored: list[IgnoredPath]) -> list[str]:

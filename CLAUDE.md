@@ -53,7 +53,8 @@ binary in `tmp_path` and skip if it's missing.
   reuse a removed option's name.
 - Commands are added in `main`, and the help lists a command only once it exists.
 - `preview` exits with 1 when the plan has a problem, because a backup of it would.
-  `explain` does so for a problem with its path, or if git fails.
+  `explain` does so for a problem with its path, or if git fails. Warnings about size,
+  databases and Rules don't change the exit code.
 
 ### Planning (`layers.py`, `checkout.py`, `plan.py`, `report.py`)
 
@@ -65,6 +66,7 @@ binary in `tmp_path` and skip if it's missing.
   Checkouts inside it. `plan_project` in `plan.py` combines Checkouts and the history
   estimate, and is what every command that needs to know a Project's content should use.
   Only `report.py` formats text.
+- `preview_plan` in `preview.py` adds what only `preview` needs, as data with stable codes.
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
   `_GitView`), so a large `node_modules` costs one directory listing.
@@ -94,12 +96,36 @@ binary in `tmp_path` and skip if it's missing.
   Nothing else in it is listed, and nested repositories in it aren't looked at. Entering a
   directory because of a Rule must not change anything that no Rule matches.
 - `FileFacts.rule` is the Rule that matches a file, even where it has no effect because the
-  file is clean and tracked. Only the deciding Rule is recorded, so one that later Rules
-  always override isn't found in a scan.
+  file is clean and tracked. Only the deciding Rule is recorded. `check_rules` in
+  `rule_checks.py` compares the others with all paths, to tell a Rule that matches nothing
+  from one that later Rules always override.
 - A `never` Rule also silences problems with what it leaves out, such as an unreadable file or
   a nested repository.
 - `conversion_message` in `old_ignore_file.py` stops the run if the directory the Rules are
-  read from has a `.private-sync-ignore`.
+  read from has a `.private-sync-ignore` and no Rules file. With both, the run continues with
+  a note. `preview --rules` looks at neither.
+
+### Estimates and suggestions (`preview.py` and the modules it uses)
+
+- The estimate for a file depends only on its size and content, and those of all files are
+  added up. That makes the saving of a suggestion exact: previewing again with the line
+  added gives the numbers it names. Compressing similar files together would be more
+  accurate, but would break this. `tests/test_preview_large_content.py` applies each
+  suggestion.
+- `sampling.py` compresses each sample with the 32 KB before it as a dictionary, because
+  samples compressed on their own come out too large. More threads than it uses made it
+  slower.
+- `exact_pattern` in `rules.py` writes the pattern for one path. It gives up on names that
+  can't be printed on a line. The pattern for a file also matches a directory with that name
+  in another Checkout, so `CheckoutContents.matching` counts that too.
+- Suggest `never` only if nothing in the item is unsaved. `is_unsaved` in `layers.py` also
+  finds unsaved files that a Rule has moved, and `_reason_to_keep` in `large_items.py` covers
+  places where git's state is unknown.
+- A Rule that names a Layer for a directory also brings back what is Ignored in it.
+  `_brought_back` measures that, or withholds the suggestion.
+- SQLite files are recognised by signature and never opened as databases, because that can
+  create files beside them. `find_databases` searches only part of an Ignored directory, so
+  that a large `node_modules` stays cheap.
 
 ### Finding a Project's Checkouts (`project.py`)
 

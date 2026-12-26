@@ -40,9 +40,8 @@ def repo(tmp_path: Path) -> Path:
 def test_rules_from_a_file_or_stdin_work_like_the_same_file_in_the_project(
     repo: Path, tmp_path: Path, preview, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rules = b"never data/\r\nextras *.env\nnever no-such-file\nnever latin-\xe9"
-    # Only this file's size counts, so that the content is the same in all three runs.
-    write(repo / ".private-sync-rules", b"#" * len(rules))
+    rules = b"never /.private-sync-rules\nnever data/\r\nextras *.env\nnever latin-\xe9"
+    write(repo / ".private-sync-rules", "never *\n")
     elsewhere = write(tmp_path / "other-rules", rules)
     before = tree_state(repo)
 
