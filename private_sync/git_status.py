@@ -114,7 +114,8 @@ def run_git(
         # `git fsck` reports missing objects on its standard output.
         reason = stderr or proc.stdout.decode(errors="replace").strip()
         message = f"`git {' '.join(args)}` failed: {reason}"
-        raise GitError(message, proc.returncode, reason)
+        output = hide_credentials(reason)
+        raise GitError(hide_credentials(message), proc.returncode, output)
     return os.fsdecode(proc.stdout)
 
 
@@ -255,6 +256,59 @@ def filtered_files(repo_path: Path, paths: Iterable[str]) -> list[str]:
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class GitignoreRule:
+    """A line that makes git ignore something.
+
+    `source` is the file it is in, relative to the Checkout or absolute.
+    """
+
+    source: str
+    line: int
+    pattern: str
+
+
+def gitignore_rules(
+    root: Path, paths: Iterable[str], *, include_tracked: bool = False
+) -> dict[str, GitignoreRule]:
+    """The line that makes git ignore each of the paths, relative to a Checkout.
+
+    Paths that git doesn't ignore are left out. With `include_tracked`, a path that
+    matches a line is included even if it is tracked, or is a directory that holds
+    tracked files. One call for 100,000 paths takes a fraction of a second. Raises
+    GitError.
+    """
+    options = ["--no-index"] if include_tracked else []
+    # With "./", a name that starts with ":" isn't taken for special syntax.
+    names = "".join(f"./{path}\0" for path in paths)
+    try:
+        output = run_git(
+            root,
+            "check-ignore",
+            *options,
+            "-v",
+            "-z",
+            "--stdin",
+            stdin=os.fsencode(names),
+        )
+    except GitError as exc:
+        if exc.exit_code == 1:  # Nothing is ignored.
+            return {}
+        raise
+    fields = iter(output.split("\0"))
+    found: dict[str, GitignoreRule] = {}
+    for source, line, pattern, path in zip(
+        fields, fields, fields, fields, strict=False
+    ):
+        if pattern.startswith("!"):
+            continue  # It brings the path back.
+        if source.startswith(".git/"):
+            # Linked worktrees share this file, and get its absolute path.
+            source = os.path.join(root, source)
+        found[path.removeprefix("./")] = GitignoreRule(source, int(line), pattern)
+    return found
+
+
 def remote_urls(repo_path: Path) -> dict[str, str]:
     """The URL of each remote, by name, without any credentials."""
     return {
@@ -281,6 +335,16 @@ def without_credentials(url: str) -> str:
     if at and user and scheme.endswith("ssh"):
         host = f"{user}@{host}"
     return f"{scheme}://{host}{slash}{path}"
+
+
+def hide_credentials(text: str) -> str:
+    """A message with everything removed that may be a password or token in a URL.
+
+    What is between the start of a URL and the last "@" on its line goes, because a
+    password can hold any character.
+    """
+    text = re.sub(r"(?<=://)[^\n]*@", "[removed]@", text)
+    return re.sub(r"(://[^\s'\"?#]*[?#])[^\s'\"]+", r"\1[removed]", text)
 
 
 def _config_values(repo_path: Path, pattern: str) -> dict[str, list[str]]:

@@ -3,14 +3,30 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import traceback
+from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 from private_sync.archive_reader import ArchiveError
 from private_sync.archive_report import render_restoration, render_verification
 from private_sync.backup import BackupError, create_backup
 from private_sync.config import ConfigError
 from private_sync.encryption import EncryptionError, create_key_file, without_keys
-from private_sync.explain import ExplainError, explain_path
+from private_sync.errors import (
+    INTERNAL_ERROR,
+    INTERRUPTED,
+    OLD_USAGE,
+    USAGE,
+    CodedError,
+)
+from private_sync.explain import explain_path
+from private_sync.git_status import hide_credentials
+from private_sync.json_output import (
+    error_document,
+    explanation_document,
+    preview_document,
+)
 from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
 from private_sync.paths import printable
@@ -54,25 +70,76 @@ def _count(text: str) -> int:
     return int(text)
 
 
-def _preview(args: argparse.Namespace) -> int:
-    try:
-        rules = read_rules(args.rules) if args.rules is not None else None
-        plan = plan_project(args.project, rules=rules, include_worktrees=args.worktrees)
-    except (ProjectError, RulesError) as exc:
-        print(f"private-sync: error: {exc}", file=sys.stderr)
-        return 2
-    _print(render_preview(preview_plan(plan, top=args.top)))
-    return 1 if plan.has_problems else 0
+class _UsageError(CodedError):
+    """The command line is wrong. `parser` is the one that refused it."""
+
+    def __init__(self, message: str, code: str, parser: _Parser) -> None:
+        super().__init__(message, code)
+        self.parser = parser
 
 
-def _explain(args: argparse.Namespace) -> int:
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise _UsageError(message, USAGE, self)
+
+
+def _asks_for_json(argv: list[str]) -> bool:
+    """Whether `--json` is there, also shortened as argparse allows, without parsing
+    the rest, which may be wrong."""
+    options = argv[: argv.index("--")] if "--" in argv else argv
+    names = [option.partition("=")[0] for option in options]
+    return any(len(name) > 2 and "--json".startswith(name) for name in names)
+
+
+def _as_text(report: Callable[..., tuple[str, int]]) -> Callable[..., int]:
+    """A command that prints what `report` returns, or its error."""
+
+    def run(args: argparse.Namespace) -> int:
+        try:
+            text, code = report(args)
+        except CodedError as exc:
+            print(f"private-sync: error: {without_keys(str(exc))}", file=sys.stderr)
+            return 2
+        _print(text)
+        return code
+
+    return run
+
+
+def _report_as_json(argv: list[str]) -> int:
+    """Print one JSON document, whatever happens."""
     try:
-        explanation = explain_path(args.path, args.project)
-    except (ExplainError, ProjectError, RulesError) as exc:
-        print(f"private-sync: error: {exc}", file=sys.stderr)
-        return 2
-    _print(render_explanation(explanation))
-    return 1 if explanation.problems else 0
+        args = _parse_arguments(argv)
+        _configure_logging(args.verbose)
+        text, code = args.report(args)
+    except CodedError as exc:
+        text, code = error_document(exc.code, str(exc)), 2
+    except KeyboardInterrupt:
+        text, code = error_document(INTERRUPTED, "stopped before it was done"), 2
+    except Exception as exc:
+        details = hide_credentials(without_keys(traceback.format_exc()))
+        print(details, file=sys.stderr, end="")
+        message = f"unexpected {type(exc).__name__}, with details on standard error"
+        text, code = error_document(INTERNAL_ERROR, message), 2
+    _print(text)
+    return code
+
+
+def _preview(args: argparse.Namespace) -> tuple[str, int]:
+    rules = read_rules(args.rules) if args.rules is not None else None
+    plan = plan_project(args.project, rules=rules, include_worktrees=args.worktrees)
+    preview = preview_plan(plan, top=args.top)
+    text = preview_document(preview) if args.json else render_preview(preview)
+    return text, 1 if plan.has_problems else 0
+
+
+def _explain(args: argparse.Namespace) -> tuple[str, int]:
+    explanation = explain_path(args.path, args.project)
+    if args.json:
+        text = explanation_document(explanation)
+    else:
+        text = render_explanation(explanation)
+    return text, 1 if explanation.problems else 0
 
 
 def _keygen(args: argparse.Namespace) -> int:
@@ -142,7 +209,20 @@ def _add_archive_arguments(command: argparse.ArgumentParser) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    parser = argparse.ArgumentParser(
+    if _asks_for_json(argv):
+        return _report_as_json(argv)
+    try:
+        args = _parse_arguments(argv)
+    except _UsageError as exc:
+        exc.parser.print_usage(sys.stderr)
+        exc.parser.exit(2, f"{exc.parser.prog}: error: {exc}\n")
+    _configure_logging(args.verbose)
+    return args.run(args)
+
+
+def _parse_arguments(argv: list[str]) -> argparse.Namespace:
+    """Raises _UsageError, and SystemExit after printing help."""
+    parser = _Parser(
         prog="private-sync",
         description="Save a whole Project as dated, encrypted Archives.",
         epilog="This version is still being built. More commands are coming.",
@@ -155,7 +235,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Increase logging verbosity (-v, -vv).",
     )
     # Each command's parser sets `run`, a function from the parsed arguments to the exit
-    # code, with `set_defaults`.
+    # code, with `set_defaults`. One with `--json` also sets `report`, which returns the
+    # text to print and the exit code.
     commands = parser.add_subparsers(
         title="commands", dest="command", metavar="COMMAND", required=True
     )
@@ -190,7 +271,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N",
         help="show at most N large files and directories (default: %(default)s)",
     )
-    preview.set_defaults(run=_preview)
+    _add_json(preview)
+    preview.set_defaults(run=_as_text(_preview), report=_preview)
 
     explain = commands.add_parser(
         "explain",
@@ -208,7 +290,8 @@ def main(argv: list[str] | None = None) -> int:
         help="the Project to look at. The default is the nearest git repository, or "
         "else the nearest directory with a Rules file",
     )
-    explain.set_defaults(run=_explain)
+    _add_json(explain)
+    explain.set_defaults(run=_as_text(_explain), report=_explain)
 
     keygen = commands.add_parser(
         "keygen",
@@ -292,8 +375,14 @@ def main(argv: list[str] | None = None) -> int:
 
     message = replacement_message(argv, commands.choices)
     if message is not None:
-        parser.error(message)
+        raise _UsageError(message, OLD_USAGE, parser)
+    return parser.parse_args(argv)
 
-    args = parser.parse_args(argv)
-    _configure_logging(args.verbose)
-    return args.run(args)
+
+def _add_json(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON document, also for an error. Its schema is "
+        "schemas/private-sync-output.schema.json",
+    )

@@ -15,6 +15,15 @@ from private_sync.checkout import (
     scan_checkout,
 )
 from private_sync.discovery import is_repo
+from private_sync.errors import (
+    NESTED_GIT_DATA,
+    PATH_NOT_FOUND,
+    PATH_OUTSIDE_PROJECT,
+    PATH_UNREADABLE,
+    PROJECT_NOT_FOUND,
+    CodedError,
+    path_error_code,
+)
 from private_sync.layers import HISTORY, Assignment
 from private_sync.paths import display_path
 from private_sync.plan import unused_ignore_file
@@ -22,7 +31,7 @@ from private_sync.project import Checkout, Project, resolve_project
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
 
 
-class ExplainError(Exception):
+class ExplainError(CodedError):
     """There is nothing to explain at the path."""
 
 
@@ -64,7 +73,8 @@ def explain_path(path: Path, project_path: Path | None = None) -> Explanation:
         is_directory = stat.S_ISDIR(os.lstat(absolute).st_mode)
     except (OSError, RuntimeError) as exc:
         reason = getattr(exc, "strerror", None) or exc
-        raise ExplainError(f"{display_path(str(path))}: {reason}") from exc
+        message = f"{display_path(str(path))}: {reason}"
+        raise ExplainError(message, path_error_code(exc)) from exc
     project = resolve_project(project_path or _find_project(absolute))
     checkout = _find_checkout(project, absolute)
     rules = load_rules(project.root)
@@ -76,7 +86,8 @@ def explain_path(path: Path, project_path: Path | None = None) -> Explanation:
         if parts[0] != ".git" or not is_repo(checkout.path):
             raise ExplainError(
                 f"{display_path(str(absolute))} is git data of a nested repository, "
-                "which isn't looked at yet"
+                "which isn't looked at yet",
+                NESTED_GIT_DATA,
             )
         explanation.assignment = Assignment(
             HISTORY.name, "git's own data, saved as part of the history"
@@ -115,8 +126,11 @@ def _scan(explanation: Explanation) -> None:
     if found is not None:
         explanation.assignment = found.assignment
     elif not any(note.code == SPECIAL_FILE for note in scan.notes):
-        reason = scan.problems[-1].message if scan.problems else "it has just vanished"
-        raise ExplainError(f"{display_path(path)}: {reason}")
+        if scan.problems:
+            message = f"{display_path(path)}: {scan.problems[-1].message}"
+            raise ExplainError(message, PATH_UNREADABLE)
+        message = f"{display_path(path)}: it has just vanished"
+        raise ExplainError(message, PATH_NOT_FOUND)
 
 
 def _without_symlinks_above(path: Path) -> Path:
@@ -136,7 +150,8 @@ def _find_project(path: Path) -> Path:
             return directory
     raise ExplainError(
         f"{display_path(str(path))} isn't in a git repository. If it is in a plain "
-        "directory that you back up, name that directory with --project"
+        "directory that you back up, name that directory with --project",
+        PROJECT_NOT_FOUND,
     )
 
 
@@ -148,6 +163,7 @@ def _find_checkout(project: Project, path: Path) -> Checkout:
     if not holders:
         raise ExplainError(
             f"{display_path(str(path))} isn't in a Checkout of the Project "
-            f"{display_path(str(project.root))}"
+            f"{display_path(str(project.root))}",
+            PATH_OUTSIDE_PROJECT,
         )
     return max(holders, key=lambda checkout: len(checkout.path.parts))

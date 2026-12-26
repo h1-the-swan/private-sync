@@ -39,11 +39,13 @@ class ScannedFile:
     """A file or symlink in a Layer. `path` is relative to the Checkout, with "/".
 
     A file in the `history` Layer is covered by git's history and needs no copy.
+    `modified_ns` is its modification time, which is only for information.
     """
 
     path: str
     facts: FileFacts
     assignment: Assignment
+    modified_ns: int = field(compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,7 +375,7 @@ class _Walk:
                 )
             )
             return
-        self._scan.files.append(ScannedFile(path, facts, assignment))
+        self._scan.files.append(ScannedFile(path, facts, assignment, info.st_mtime_ns))
         if (
             is_regular
             and assignment.layer != HISTORY.name

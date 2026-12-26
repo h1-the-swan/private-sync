@@ -8,6 +8,12 @@ import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from private_sync.errors import (
+    OLD_IGNORE_FILE,
+    RULES_INVALID,
+    RULES_UNREADABLE,
+    CodedError,
+)
 from private_sync.layers import HISTORY, LAYERS, NEVER, Rule
 from private_sync.old_ignore_file import conversion_message
 from private_sync.paths import display_path
@@ -21,7 +27,7 @@ _DESTINATIONS = {
 _BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 
 
-class RulesError(Exception):
+class RulesError(CodedError):
     """The Rules can't be used. The message names each line that is wrong."""
 
 
@@ -96,10 +102,11 @@ def load_rules(directory: Path) -> Rules:
     if not os.path.lexists(path):
         old_file = conversion_message(directory, RULES_FILE_NAME)
         if old_file is not None:
-            raise RulesError(old_file)
+            raise RulesError(old_file, OLD_IGNORE_FILE)
         return Rules()
     if not path.is_file():
-        raise RulesError(f"can't read {display_path(str(path))}: not a file")
+        message = f"can't read {display_path(str(path))}: not a file"
+        raise RulesError(message, RULES_UNREADABLE)
     return parse_rules(_read(path))
 
 
@@ -131,7 +138,8 @@ def _read(path: Path) -> bytes:
         return path.read_bytes()
     except OSError as exc:
         reason = exc.strerror or exc
-        raise RulesError(f"can't read {display_path(str(path))}: {reason}") from exc
+        message = f"can't read {display_path(str(path))}: {reason}"
+        raise RulesError(message, RULES_UNREADABLE) from exc
 
 
 def parse_rules(content: bytes, source: str = RULES_FILE_NAME) -> Rules:
@@ -156,7 +164,8 @@ def parse_rules(content: bytes, source: str = RULES_FILE_NAME) -> Rules:
         else:
             rules.append(Rule(number, _DESTINATIONS[name], pattern))
     if errors:
-        raise RulesError("\n  ".join([f"can't use the Rules in {source}:", *errors]))
+        message = "\n  ".join([f"can't use the Rules in {source}:", *errors])
+        raise RulesError(message, RULES_INVALID)
     return Rules(os.fsdecode(content), source, rules)
 
 

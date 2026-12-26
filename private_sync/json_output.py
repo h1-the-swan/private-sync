@@ -1,0 +1,600 @@
+"""Write the result of `preview` or `explain` as one JSON document.
+
+The schema is `schemas/private-sync-output.schema.json`, which also describes every
+stable code. Lists are in a fixed order, so the same result gives the same bytes.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import TypeVar
+
+from private_sync import __version__
+from private_sync.backup_record import checkout_directory
+from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
+from private_sync.databases import SQLITE_LEFT_OUT, Database, Databases
+from private_sync.encryption import without_keys
+from private_sync.explain import Explanation
+from private_sync.file_facts import (
+    Amount,
+    by_assignment,
+    by_extension,
+    by_gitignore_rule,
+)
+from private_sync.git_status import (
+    GitError,
+    GitignoreRule,
+    gitignore_rules,
+    hide_credentials,
+    remote_urls,
+)
+from private_sync.large_items import LargeItem, Suggestion, Withheld
+from private_sync.layers import (
+    ASSIGNMENT_RULES_VERSION,
+    HISTORY,
+    NEVER,
+    Assignment,
+    Layer,
+    Rule,
+    layers_from,
+)
+from private_sync.paths import portable_path
+from private_sync.plan import Plan
+from private_sync.preview import VERY_LARGE_HISTORY, Preview
+from private_sync.project import Project
+from private_sync.rules import RULES_FILE_NAME, exact_pattern
+
+_Entry = TypeVar("_Entry")
+
+# Raise the first number for a change that readers of older documents can't handle.
+SCHEMA_VERSION = "1.0"
+
+_MAX_EXTENSIONS = 5
+# For `explain`, and at least this many notices for `preview`.
+_MAX_LISTED = 20
+
+
+def error_document(code: str, message: str) -> str:
+    message = _message(without_keys(message))
+    return _document("error", {"code": code, "message": message})
+
+
+def preview_document(preview: Preview) -> str:
+    return _document("preview", _preview(preview))
+
+
+def explanation_document(explanation: Explanation) -> str:
+    return _document("explanation", _explanation(explanation))
+
+
+def _document(kind: str, content: dict) -> str:
+    document = {
+        "schema_version": SCHEMA_VERSION,
+        "private_sync_version": __version__,
+        "assignment_rules_version": ASSIGNMENT_RULES_VERSION,
+        "document": kind,
+        kind: content,
+    }
+    # ASCII can be printed whatever the encoding of the output is.
+    return json.dumps(document, indent=1, ensure_ascii=True) + "\n"
+
+
+def _message(text: str) -> str:
+    """Text for people, without credentials. A byte that isn't UTF-8 is escaped."""
+    return hide_credentials(text).encode("utf-8", "backslashreplace").decode()
+
+
+def _cut(
+    found: Sequence[_Entry],
+    limit: int,
+    describe: Callable[[_Entry], object],
+    size: Callable[[_Entry], int] | None = None,
+) -> dict:
+    """The start of a list, with how much was cut. Without `size`, that isn't known."""
+    return {
+        "items": [describe(entry) for entry in found[:limit]],
+        "omitted": _omitted(found[limit:], size),
+    }
+
+
+def _omitted(entries: Sequence[_Entry], size: Callable[[_Entry], int] | None) -> dict:
+    return {
+        "count": len(entries),
+        "size": None if size is None else sum(map(size, entries)),
+    }
+
+
+# The parts that both commands use.
+
+
+def _project(project: Project) -> dict:
+    return {"path": portable_path(str(project.root)), "kind": project.kind}
+
+
+def _checkout_name(worktree: str | None) -> str:
+    return portable_path(checkout_directory(worktree))
+
+
+def _checkout_names(worktrees: Iterable[str | None], limit: int) -> dict:
+    return _cut(list(worktrees), limit, _checkout_name)
+
+
+def _rule(line: int | None, layer: str | None, pattern: str) -> dict:
+    return {
+        "source": "built-in" if line is None else "project",
+        "line": line,
+        "destination": layer or NEVER,
+        "pattern": portable_path(pattern),
+    }
+
+
+def _project_rule(rule: Rule | None) -> dict | None:
+    return None if rule is None else _rule(rule.line, rule.layer, rule.pattern)
+
+
+def _deciding_rule(assignment: Assignment) -> dict | None:
+    if assignment.rule is None:
+        return None
+    return _rule(assignment.rule_line, assignment.layer, assignment.rule)
+
+
+def _gitignore_rule(rule: GitignoreRule | None) -> dict | None:
+    if rule is None:
+        return None
+    return {
+        "source": portable_path(rule.source),
+        "line": rule.line,
+        "pattern": portable_path(rule.pattern),
+    }
+
+
+def _amount(amount: Amount) -> dict:
+    return {"files": amount.files, "size": amount.size}
+
+
+def _newest_time(files: Iterable[ScannedFile]) -> str | None:
+    newest = max((file.modified_ns for file in files), default=None)
+    if newest is None:
+        return None
+    try:
+        time = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=newest // 10**9)
+    except OverflowError:
+        return None
+    return time.isoformat().replace("+00:00", "Z")
+
+
+def _content(files: Sequence[ScannedFile]) -> dict:
+    return {
+        "files": len(files),
+        "size": sum(file.facts.size for file in files),
+        "newest_modification_time": _newest_time(files),
+        "extensions": _cut(
+            by_extension(files),
+            _MAX_EXTENSIONS,
+            lambda entry: {"extension": portable_path(entry[0]), **_amount(entry[1])},
+            lambda entry: entry[1].size,
+        ),
+        "assignments": [
+            {
+                "layer": assignment.layer,
+                "reason": assignment.reason,
+                "rule": _deciding_rule(assignment),
+                "git_state": git_state.name.lower().replace("_", "-"),
+                **_amount(amount),
+            }
+            for assignment, git_state, amount in by_assignment(files)
+        ],
+    }
+
+
+def _notices(
+    of_project: Iterable[Notice],
+    of_checkouts: Iterable[tuple[CheckoutScan, Notice]],
+    *,
+    limit: int,
+    top: int,
+) -> dict:
+    """At most `limit` notices, where the same one in several Checkouts is one entry."""
+    places: dict[Notice, list[str | None]] = {}
+    for scan, notice in of_checkouts:
+        places.setdefault(notice, []).append(scan.worktree)
+    found = [*((notice, None) for notice in of_project), *places.items()]
+
+    def describe(entry: tuple[Notice, list[str | None] | None]) -> dict:
+        notice, worktrees = entry
+        return {
+            "code": notice.code,
+            "path": portable_path(notice.path) if notice.path else None,
+            "message": _message(notice.message),
+            "checkouts": worktrees and _checkout_names(worktrees, top),
+        }
+
+    return _cut(found, limit, describe)
+
+
+def _ignored_path(path: str, assignment: Assignment, checkouts: dict | None) -> dict:
+    return {
+        "path": portable_path(path),
+        "rule": _deciding_rule(assignment),
+        "checkouts": checkouts,
+    }
+
+
+# What `preview` shows.
+
+
+def _preview(preview: Preview) -> dict:
+    plan, top = preview.plan, preview.top
+    project = plan.project
+    problems = [(scan, problem) for scan in plan.checkouts for problem in scan.problems]
+    notes = [(scan, note) for scan in plan.checkouts for note in scan.notes]
+    limit = max(top, _MAX_LISTED)
+    return {
+        "project": _project(project),
+        "checkouts": _checkouts(preview),
+        "remotes": _remotes(project),
+        "commits_on_no_remote": plan.unpushed_commits,
+        "unchanged_tracked_files": sum(
+            file.assignment.layer == HISTORY.name
+            for scan in plan.checkouts
+            for file in scan.files
+        ),
+        "rules": _rules(plan),
+        **_totals(preview),
+        "has_problems": plan.has_problems,
+        "problems": _notices(plan.problems, problems, limit=limit, top=top),
+        "notes": _notices(project.notes, notes, limit=limit, top=top),
+        "warnings": _warnings(preview),
+        "top": top,
+        "large_items": _large_items(preview),
+        "databases": _databases(preview.databases, top),
+        "databases_partly_searched": _partly_searched(preview.databases, top),
+        "ignored": _ignored(plan, top),
+    }
+
+
+def _checkouts(preview: Preview) -> list[dict]:
+    project = preview.plan.project
+    included = {checkout.scan.worktree: checkout for checkout in preview.contents}
+    found = [
+        *((item.worktree, item.path, "left-out") for item in project.checkouts),
+        *((item.worktree, item.path, "missing") for item in project.missing),
+    ]
+    checkouts = []
+    # The main checkout sorts first.
+    for worktree, path, state in sorted(found, key=lambda item: item[0] or ""):
+        content = included.get(worktree)
+        files = size = None
+        if content is not None:
+            state = "included"
+            files = len(content.contents)
+            size = sum(file.size for file in content.contents)
+        checkouts.append(
+            {
+                "checkout": _checkout_name(worktree),
+                "path": None if path is None else portable_path(str(path)),
+                "state": state,
+                "files": files,
+                "size": size,
+            }
+        )
+    return checkouts
+
+
+def _remotes(project: Project) -> list[dict] | None:
+    if project.git_directory is None:
+        return None
+    try:
+        urls = remote_urls(project.git_directory)
+    except GitError:
+        return None
+    return [
+        {"name": portable_path(name), "url": portable_path(url)}
+        for name, url in sorted(urls.items())
+    ]
+
+
+def _rules(plan: Plan) -> dict:
+    file = plan.project.root / RULES_FILE_NAME
+    return {
+        "file": portable_path(str(file)),
+        "file_exists": os.path.lexists(file),
+        "source": _message(plan.rules.source),
+        "rules": [_project_rule(rule) for rule in plan.rules.rules],
+    }
+
+
+def _totals(preview: Preview) -> dict:
+    archive_sizes = preview.archive_sizes()
+    has_estimate = preview.plan.history_size is not None
+    layers, cut_offs = [], []
+    is_estimate = False
+    for total in preview.plan.layer_totals():
+        is_history = total.layer == HISTORY
+        is_estimate = is_estimate or (is_history and has_estimate)
+        layers.append(
+            {
+                "layer": total.layer.name,
+                "files": None if is_history else total.files,
+                "size": total.size,
+                "size_is_estimate": is_history and has_estimate,
+            }
+        )
+        cut_offs.append(
+            {
+                "cut_off": total.layer.name,
+                "size": total.size_through,
+                "size_is_estimate": is_estimate,
+                "estimated_archive_size": archive_sizes[total.layer.name],
+            }
+        )
+    return {"layers": layers, "cut_offs": cut_offs}
+
+
+def _warnings(preview: Preview) -> list[dict]:
+    warnings = []
+    if preview.has_very_large_history:
+        message = "the history is very large. Only the Cut-off unsaved leaves it out"
+        warnings.append(
+            {
+                "code": VERY_LARGE_HISTORY,
+                "message": message,
+                "rule": None,
+                "size": preview.plan.history_size,
+            }
+        )
+    for warning in preview.rule_warnings:
+        warnings.append(
+            {
+                "code": warning.code,
+                "message": _message(f"line {warning.rule.line} {warning.message}"),
+                "rule": _project_rule(warning.rule),
+                "size": None,
+            }
+        )
+    return warnings
+
+
+def _large_items(preview: Preview) -> dict:
+    items = preview.large_items
+    return {
+        "items": [
+            _large_item(item, preview, rules)
+            for item, rules in zip(items, by_gitignore_rule(items), strict=True)
+        ],
+        "omitted": _omitted(preview.more_large_items, lambda item: item.size),
+    }
+
+
+def _large_item(
+    item: LargeItem,
+    preview: Preview,
+    rules: list[tuple[GitignoreRule, Amount]] | None,
+) -> dict:
+    top = preview.top
+    in_checkouts = [
+        (checkout.scan, [content.file for content in contents])
+        for checkout, contents in item.contents
+    ]
+    in_checkouts.sort(key=lambda entry: -_size(entry[1]))
+    with_content = {scan.worktree for scan, _ in in_checkouts}
+    present, absent = [], []
+    for scan in preview.plan.checkouts:
+        if scan.worktree not in with_content:
+            path = os.path.join(scan.root, item.path.removesuffix("/"))
+            (present if os.path.lexists(path) else absent).append(scan.worktree)
+    return {
+        "code": item.code,
+        "path": portable_path(item.path),
+        "pattern": exact_pattern(item.path),
+        "content": _content([content.file for content in item.all_contents]),
+        "estimated_archive_size": item.compressed_size,
+        "gitignore_rules": (
+            rules
+            if rules is None
+            else _cut(
+                rules,
+                top,
+                lambda entry: {"rule": _gitignore_rule(entry[0]), **_amount(entry[1])},
+                lambda entry: entry[1].size,
+            )
+        ),
+        "in_main_checkout": None in with_content,
+        "checkouts": _cut(
+            in_checkouts,
+            top,
+            lambda entry: {
+                "checkout": _checkout_name(entry[0].worktree),
+                "files": len(entry[1]),
+                "size": _size(entry[1]),
+                "newest_modification_time": _newest_time(entry[1]),
+            },
+            lambda entry: _size(entry[1]),
+        ),
+        "present_without_content": _checkout_names(present, top),
+        "absent_from": _checkout_names(absent, top),
+        "large_files": _cut(
+            item.large_files,
+            top,
+            lambda entry: {
+                "checkout": _checkout_name(entry[0].worktree),
+                "path": portable_path(entry[1].path),
+                "size": entry[1].size,
+            },
+            lambda entry: entry[1].size,
+        ),
+        "suggestions": [_suggestion(suggestion) for suggestion in item.suggestions],
+        "withheld": [_withheld(withheld) for withheld in item.withheld],
+    }
+
+
+def _size(files: Iterable[ScannedFile]) -> int:
+    return sum(file.facts.size for file in files)
+
+
+def _suggestion(suggestion: Suggestion) -> dict:
+    return {
+        "code": suggestion.code,
+        "line": suggestion.rule,
+        "needs_confirmation": suggestion.needs_confirmation,
+        "savings": [
+            {
+                "cut_off": saving.cut_off,
+                "size": saving.size,
+                "estimated_archive_size": saving.archive_size,
+            }
+            for saving in suggestion.savings
+        ],
+    }
+
+
+def _withheld(withheld: Withheld) -> dict:
+    return {
+        "code": withheld.code,
+        "reason_code": withheld.reason_code,
+        "message": _message(withheld.reason),
+    }
+
+
+def _databases(databases: Databases, top: int) -> list[dict]:
+    groups: dict[str | None, list[Database]] = {}
+    for database in databases.found:
+        groups.setdefault(database.layer, []).append(database)
+    return [
+        {
+            "code": SQLITE_LEFT_OUT,
+            "layer": layer,
+            "left_out_by": _names(group[0].left_out_by),
+            "databases": _cut(
+                group,
+                top,
+                lambda database: {
+                    "path": portable_path(database.path),
+                    "size": database.size,
+                    "checkouts": _checkout_names(
+                        (scan.worktree for scan, _ in database.sizes), top
+                    ),
+                },
+                lambda database: database.size,
+            ),
+        }
+        for layer, group in groups.items()
+    ]
+
+
+def _names(layers: Iterable[Layer]) -> list[str]:
+    return [layer.name for layer in layers]
+
+
+def _partly_searched(databases: Databases, top: int) -> dict:
+    places: dict[str, list[str | None]] = {}
+    for scan, ignored in databases.partly_searched:
+        places.setdefault(ignored.path, []).append(scan.worktree)
+    return _cut(
+        list(places.items()),
+        top,
+        lambda entry: {
+            "path": portable_path(entry[0]),
+            "checkouts": _checkout_names(entry[1], top),
+        },
+    )
+
+
+def _ignored(plan: Plan, top: int) -> dict:
+    by_rule: Counter[Assignment] = Counter()
+    places: dict[IgnoredPath, list[str | None]] = {}
+    for scan in plan.checkouts:
+        for ignored in scan.ignored:
+            by_rule[ignored.assignment] += 1
+            places.setdefault(ignored, []).append(scan.worktree)
+
+    def rule_order(assignment: Assignment) -> tuple[int, str]:
+        return assignment.rule_line or 0, assignment.rule or ""
+
+    paths = sorted(
+        places.items(),
+        key=lambda entry: (
+            -len(entry[1]),
+            entry[0].path,
+            rule_order(entry[0].assignment),
+        ),
+    )
+    return {
+        "by_rule": [
+            {"rule": _deciding_rule(assignment), "paths": by_rule[assignment]}
+            for assignment in sorted(by_rule, key=rule_order)
+        ],
+        "paths": _cut(
+            paths,
+            top,
+            lambda entry: _ignored_path(
+                entry[0].path,
+                entry[0].assignment,
+                _checkout_names(entry[1], top),
+            ),
+        ),
+    }
+
+
+# What `explain` shows.
+
+
+def _explanation(explanation: Explanation) -> dict:
+    assignment, file = explanation.assignment, explanation.file
+    layer = assignment.layer if assignment else None
+    if explanation.is_directory:
+        path_type = "directory"
+        path = f"{explanation.path or '.'}/"
+        pattern = exact_pattern(path) if explanation.path else None
+    else:
+        path_type = "special-file" if explanation.is_special_file else "file"
+        path = explanation.path
+        is_git_data = file is None and layer == HISTORY.name
+        pattern = None if is_git_data else exact_pattern(path)
+    has_no_effect = file is not None and layer == HISTORY.name
+    files = [file] if file is not None else explanation.files
+    lists = {"limit": _MAX_LISTED, "top": _MAX_LISTED}
+    return {
+        "project": _project(explanation.project),
+        "checkout": _checkout_name(explanation.checkout.worktree),
+        "checkout_path": portable_path(str(explanation.checkout.path)),
+        "path": portable_path(path),
+        "path_type": path_type,
+        "pattern": pattern,
+        "layer": layer,
+        "ignored": assignment is not None and layer is None,
+        "reason": assignment.reason if assignment else None,
+        "rule": _deciding_rule(assignment) if assignment else None,
+        "included_by": _names(layers_from(layer)),
+        "rule_without_effect": (
+            _project_rule(file.facts.rule) if has_no_effect else None
+        ),
+        "gitignore_rule": _gitignore_rule(_find_gitignore_rule(explanation)),
+        "content": _content(files),
+        "ignored_paths": _cut(
+            explanation.ignored,
+            _MAX_LISTED,
+            lambda ignored: _ignored_path(ignored.path, ignored.assignment, None),
+        ),
+        "problems": _notices(explanation.problems, [], **lists),
+        "notes": _notices(explanation.notes, [], **lists),
+    }
+
+
+def _find_gitignore_rule(explanation: Explanation) -> GitignoreRule | None:
+    project, path = explanation.project, explanation.path
+    if not project.is_repository or not path:
+        return None
+    try:
+        rules = gitignore_rules(
+            explanation.checkout.path,
+            [path],
+            include_tracked=explanation.is_directory,
+        )
+    except GitError:
+        return None
+    return rules.get(path)

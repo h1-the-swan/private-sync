@@ -31,6 +31,21 @@ def printable(text: str) -> str:
     )
 
 
+def portable_path(path: str) -> str:
+    """The path as text that stands for exactly one path, for programs.
+
+    That is the path itself, unless it isn't valid UTF-8 or starts with a double quote.
+    Then it is quoted.
+    """
+    if path.startswith('"'):
+        return quote_path(path)
+    try:
+        path.encode()
+    except UnicodeEncodeError:
+        return quote_path(path)
+    return path
+
+
 def _escape_byte(byte: int) -> str:
     if byte in _ESCAPES:
         return _ESCAPES[byte]

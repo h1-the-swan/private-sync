@@ -401,6 +401,71 @@ see how the outer repository treats a file in a repository nested inside it.
 A symlink is explained as a link. The exit code is 0, 1 if the path has a problem that
 would leave a backup incomplete, or 2 if there is nothing to explain.
 
+### For AI Agents
+
+`preview --json` and `explain --json` print one JSON document to standard output, and
+nothing else. They change nothing in the Project, need no setup and don't use the network, so
+an agent can run them freely. `backup` and `keygen` do write files, so run those only when the
+user asks for it.
+
+The format is described in
+[`schemas/private-sync-output.schema.json`](schemas/private-sync-output.schema.json), with
+every field and every stable code. Read it before you use the output. In short:
+
+- `document` is `preview`, `explanation` or `error`, and names the field with the content. An
+  error has a `code` and a `message`, and exit code 2. This includes a wrong command line.
+  `--help` still prints text.
+- Act on codes, which are stable. Messages may be reworded.
+- Sizes are bytes. What is an estimate says so.
+- A long list is cut at `--top N`, 10 by default. It has the entries in `items`, and the
+  number and size of the rest in `omitted`.
+- A path that starts with a double quote is quoted like in git's output, because it isn't
+  valid UTF-8 or itself starts with a double quote. The schema says how to turn it back into
+  the name, and into a line for the Rules.
+- Two runs on an unchanged Project print the same bytes, so you can compare them with `diff`.
+
+To help a user choose what to back up:
+
+1. **Look at the Project.** Check `has_problems`, then `cut_offs` for the size of each
+   possible backup, `large_items` for what makes it large, and `databases` for data that a
+   smaller backup would leave out.
+
+   ```bash
+   private-sync preview ~/code/api --json > before.json
+   ```
+
+2. **Look closer** at a path if you need to know what is in it, or why it is in its Layer.
+
+   ```bash
+   private-sync explain ~/code/api/data/raw --json
+   ```
+
+3. **Try Rules without writing them.** Each large item has `suggestions` to start from.
+   `--rules -` takes the place of the Project's own Rules, so put those first. `rules.file` in
+   the preview is where they are, if `file_exists` is true.
+
+   ```bash
+   (cat ~/code/api/.private-sync-rules; echo; echo 'extras /data/raw/') |
+     private-sync preview ~/code/api --json --rules - > after.json
+   ```
+
+4. **Compare** `cut_offs` in the two documents, and check that `warnings` has nothing new. A
+   line can have no effect or match more than you meant. Rules apply to every worktree.
+
+5. **Show the user the lines you propose**, with what each one saves at the Cut-off they use,
+   and write them to the Rules file only if they agree.
+
+**Leave it to the user whether content can be made again.** A suggestion with
+`needs_confirmation` puts the content in no backup at all. Each large item has facts that help
+you explain it: its extensions, its newest modification time, the `.gitignore` line that covers
+it, and which other worktrees have it. They are hints. A gitignored directory of results may
+have taken weeks to compute, and a copy in another worktree may differ. If the user isn't
+sure, propose `extras`, which keeps the content in the largest backup.
+
+File contents never appear in the output, apart from lines of the Rules and of `.gitignore`
+files. Credentials are removed from URLs. Names of files, worktrees and remotes do
+appear.
+
 ### Backup
 
 ```bash
