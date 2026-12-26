@@ -37,6 +37,7 @@ from private_sync.preview import preview_plan
 from private_sync.project import ProjectError
 from private_sync.repo_folder import default_machine
 from private_sync.report import (
+    old_archives_lines,
     parse_size,
     render_backup,
     render_explanation,
@@ -217,6 +218,7 @@ def _backup(args: argparse.Namespace) -> int:
                 include_worktrees=args.worktrees,
                 max_size=args.max_size,
                 before_finishing=signals.postpone,
+                should_stop=lambda: signals.received is not None,
             )
     except (
         BackupError,
@@ -240,6 +242,7 @@ def _backup(args: argparse.Namespace) -> int:
         problems = " There were problems." if backup.has_problems else ""
         _report(
             f"can't print the summary, but the Archive was saved: {place}{problems}"
+            + "".join(f"\n{line}" for line in old_archives_lines(backup.old_archives))
         )
     return 1 if backup.has_problems else 0
 

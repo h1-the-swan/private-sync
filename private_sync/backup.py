@@ -27,6 +27,7 @@ from private_sync.git_history import GitRecord, create_bundle, read_git_record
 from private_sync.git_status import GitError, filtered_files
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.manifest import manifest_document
+from private_sync.old_archives import delete_old_archives
 from private_sync.paths import display_path
 from private_sync.plan import Plan, plan_project
 from private_sync.project import resolve_project
@@ -52,12 +53,15 @@ def create_backup(
     include_worktrees: bool = True,
     max_size: int | None = None,
     before_finishing: Callable[[], None] = lambda: None,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> Backup:
     """Write a new Archive of a Project with every Layer up to the Cut-off.
 
     The Target is written to only once everything else is ready, and the content is
     known to have at most `max_size` bytes. `before_finishing` is called just before the
-    Archive gets its name. After that, only a failing Target can stop it.
+    Archive gets its name. After that, only a failing Target can stop it. Then old
+    Archives are deleted if the Target has a number to keep and this Archive has no
+    problems, for as long as `should_stop` returns False.
 
     Raises BackupError, ConfigError, EncryptionError, ProjectError or RulesError if
     nothing was saved. Anything less is a problem in the result.
@@ -109,7 +113,17 @@ def create_backup(
                     git,
                 )
                 _write_content(backup, writer, bundle)
-        backup.size = writer.size
+            backup.size = writer.size
+            if target.keep is not None and not backup.has_problems:
+                backup.old_archives = delete_old_archives(
+                    target.path,
+                    backup.path,
+                    backup.size,
+                    name,
+                    backup.created,
+                    target.keep,
+                    should_stop=should_stop,
+                )
     except AlreadyRunning as exc:
         raise BackupError(str(exc)) from exc
     except OSError as exc:

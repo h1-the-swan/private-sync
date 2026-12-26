@@ -99,13 +99,21 @@ def test_missing_public_key(project: Path, backups: Backups) -> None:
         ('targets = "usb"', ["targets must be a table"]),
         ('[targets]\nusb = "/mnt"', ["targets.usb must be a table"]),
         (
-            '[targets.usb]\npath = "/mnt"\nencrypt = "no"\nkeep = 3\n[other]\na = 1',
+            '[targets.usb]\npath = "/mnt"\nencrypt = "no"\nkept = 3\n[other]\na = 1',
             [
                 "targets.usb.encrypt must be true or false",
-                "unknown setting: targets.usb.keep",
+                "unknown setting: targets.usb.kept",
                 "unknown setting: other",
             ],
         ),
+        *(
+            (
+                f'[targets.usb]\npath = "/a"\n[targets.b]\npath = "/b"\nkeep = {keep}',
+                ["targets.b.keep must be a whole number from 1 up"],
+            )
+            for keep in ("0", "-1", "true", "false", "3.0", '"3"', "[3]", "inf")
+        ),
+        ("keep = 3", ["unknown setting: keep"]),
         ("[targets.usb\n", ["at line 1"]),
         ("public_key = 3", ["public_key must be text in quotes"]),
         (

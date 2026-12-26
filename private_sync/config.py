@@ -17,8 +17,13 @@ from private_sync.paths import display_path
 from private_sync.user_directories import config_file
 
 _SETTINGS = {"public_key": str, "targets": dict}
-_TARGET_SETTINGS = {"path": str, "public_key": str, "encrypt": bool}
-_TYPE_NAMES = {str: "text in quotes", bool: "true or false", dict: "a table"}
+_TARGET_SETTINGS = {"path": str, "public_key": str, "encrypt": bool, "keep": int}
+_TYPE_NAMES = {
+    str: "text in quotes",
+    bool: "true or false",
+    int: "a whole number from 1 up",
+    dict: "a table",
+}
 
 
 class ConfigError(Exception):
@@ -27,11 +32,15 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Target:
-    """A place for Archives. `public_key` is None if they aren't to be encrypted."""
+    """A place for Archives. `public_key` is None if they aren't to be encrypted.
+
+    `keep` is how many Archives of one kind to leave there, or None for all of them.
+    """
 
     name: str
     path: Path
     public_key: str | None = field(repr=False)
+    keep: int | None = None
 
 
 def load_target(name: str) -> Target:
@@ -56,7 +65,8 @@ def load_target(name: str) -> Target:
             "key pair with `private-sync keygen --output FILE`, which prints the line "
             "to add. For unencrypted Archives, set `encrypt = false` for the Target"
         )
-    return Target(name, Path(os.path.expanduser(settings["path"])), public_key)
+    path = Path(os.path.expanduser(settings["path"]))
+    return Target(name, path, public_key, settings.get("keep"))
 
 
 def _read() -> dict:
@@ -117,7 +127,7 @@ def _setting_errors(settings: dict, known: dict[str, type], prefix: str) -> list
         where = f"{prefix}{display_path(name)}"
         if name not in known:
             errors.append(f"unknown setting: {where}")
-        elif type(value) is not known[name]:
+        elif type(value) is not known[name] or (name == "keep" and value < 1):
             errors.append(f"{where} must be {_TYPE_NAMES[known[name]]}")
         elif name == "public_key":
             try:

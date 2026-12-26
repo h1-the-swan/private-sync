@@ -12,6 +12,7 @@ from private_sync.checkout import CheckoutScan, Notice, ScannedFile
 from private_sync.databases import Databases
 from private_sync.git_history import GitRecord
 from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.old_archives import OldArchives
 from private_sync.plan import Plan
 
 MANIFEST = "manifest.json"
@@ -42,7 +43,8 @@ class Backup:
     for. `bundle` is None if the Cut-off leaves the history out, or there are no
     commits. `problems` and `notes` are about single Checkouts and their files, and come
     in addition to those of the Project in `plan`. `databases` are those that the
-    Archive doesn't have, and `size` is that of the Archive.
+    Archive doesn't have, and `size` is that of the Archive. `old_archives` is None
+    unless the Target has a number to keep and this Archive has no problems.
     """
 
     plan: Plan
@@ -55,6 +57,7 @@ class Backup:
     git: GitRecord | None = None
     bundle: SavedFile | None = None
     size: int = 0
+    old_archives: OldArchives | None = None
     files: list[BackedUpFile] = field(default_factory=list)
     problems: list[tuple[CheckoutScan, Notice]] = field(default_factory=list)
     notes: list[tuple[CheckoutScan, Notice]] = field(default_factory=list)

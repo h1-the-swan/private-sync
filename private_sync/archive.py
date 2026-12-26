@@ -28,6 +28,7 @@ VANISHED = "vanished"
 _BLOCK_SIZE = 1024 * 1024
 _COMPRESSION_LEVEL = 6
 _PARTIAL_SUFFIX = ".partial"
+_DATE_FORMAT = "%Y-%m-%dT%H%M%SZ"
 
 # What a file system says that can't sync a directory.
 _NOT_SUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
@@ -44,11 +45,26 @@ class ArchiveName:
 
     def at(self, created: datetime) -> str:
         """The name of one Archive. The time is in UTC, so that names sort by age."""
-        parts = [self.project, created.strftime("%Y-%m-%dT%H%M%SZ"), self.cut_off]
-        if not self.include_worktrees:
-            parts.append("no-worktrees")
+        return f"{self._start}{created.strftime(_DATE_FORMAT)}{self._end}"
+
+    def date_in(self, file_name: str) -> datetime | None:
+        """The date and time if `at` gives exactly this file name for it, or None."""
+        date = file_name.removeprefix(self._start).removesuffix(self._end)
+        try:
+            created = datetime.strptime(date, _DATE_FORMAT).replace(tzinfo=UTC)
+        except ValueError:
+            return None
+        return created if self.at(created) == file_name else None
+
+    @property
+    def _start(self) -> str:
+        return f"{self.project}_"
+
+    @property
+    def _end(self) -> str:
+        worktrees = "" if self.include_worktrees else "_no-worktrees"
         suffix = encryption.SUFFIX if self.is_encrypted else ""
-        return f"{'_'.join(parts)}.tar.gz{suffix}"
+        return f"_{self.cut_off}{worktrees}.tar.gz{suffix}"
 
 
 @dataclass(frozen=True, slots=True)

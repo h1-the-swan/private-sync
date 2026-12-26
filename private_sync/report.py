@@ -22,7 +22,8 @@ from private_sync.layers import (
     GitState,
     layers_from,
 )
-from private_sync.paths import display_path
+from private_sync.old_archives import OldArchives
+from private_sync.paths import display_path, printable
 from private_sync.plan import Plan
 from private_sync.preview import Preview
 from private_sync.project import Project
@@ -461,7 +462,43 @@ def render_backup(backup: Backup) -> str:
         backup.problems,
         document,
     )
+    lines += old_archives_lines(backup.old_archives)
     return "\n".join(lines) + "\n"
+
+
+def old_archives_lines(old: OldArchives | None) -> list[str]:
+    """What `keep` did. Every deleted Archive is listed, however many there are."""
+    if old is None:
+        return []
+    lines = []
+    if old.deleted:
+        lines += [
+            "",
+            f"Deleted older Archives. The Target keeps {old.keep:,} of this kind:",
+            *(f"  {display_path(name)}" for name in old.deleted),
+        ]
+    if old.failed:
+        lines += [
+            "",
+            "Older Archives that couldn't be deleted. The next run tries again:",
+            *(f"  {display_path(name)}: {reason}" for name, reason in old.failed),
+        ]
+    if old.waiting:
+        lines += [
+            "",
+            f"Stopped before deleting {_count(old.waiting, 'older Archive')}. The next "
+            "run does that.",
+        ]
+    if old.not_older:
+        lines += [
+            "",
+            f"Kept {_count(old.not_older, 'other Archive')} of this kind without an "
+            "earlier date than the new one.",
+            "Unless another run made them just now, check this computer's clock.",
+        ]
+    if old.error is not None:
+        lines += ["", f"No older Archives were deleted: {printable(old.error)}"]
+    return lines
 
 
 def render_key_pair(path: Path, public_key: str) -> str:
