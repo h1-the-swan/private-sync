@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0004
+---
+
 # Uncommitted Content is Trimmed last
 
 When a Repo exceeds its Size Budget, the planner Trims Committed Content before any
