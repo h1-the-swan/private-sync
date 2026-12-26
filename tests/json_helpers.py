@@ -27,11 +27,19 @@ class JsonRun:
         assert not re.search(
             "[\ud800-\udfff]", json.dumps(self.document, ensure_ascii=False)
         )
-        assert (self.document["document"] == "error") == (code == 2)
+        if self.document["document"] == "previews":
+            failed = any(entry["error"] for entry in self.previews["projects"])
+            assert failed == (code == 2)
+        else:
+            assert (self.document["document"] == "error") == (code == 2)
 
     @property
     def preview(self) -> dict:
         return self.document["preview"]
+
+    @property
+    def previews(self) -> dict:
+        return self.document["previews"]
 
     @property
     def explanation(self) -> dict:

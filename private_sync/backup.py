@@ -30,8 +30,13 @@ from private_sync.manifest import manifest_document
 from private_sync.old_archives import delete_old_archives
 from private_sync.paths import display_path
 from private_sync.plan import Plan, plan_project
-from private_sync.project import resolve_project
-from private_sync.repo_folder import repo_folder
+from private_sync.project import Project, resolve_project
+from private_sync.repo_folder import (
+    RepoFolders,
+    check_home,
+    check_machine,
+    repo_folder,
+)
 from private_sync.report import format_size
 
 FILTERED_FILES = "filtered-files"
@@ -44,9 +49,26 @@ class BackupError(Exception):
     """Nothing was saved."""
 
 
+def prepare_target(name: str, machine: str) -> Target:
+    """Read a Target from the config, and check all that doesn't depend on a Project.
+
+    Raises BackupError, ConfigError or EncryptionError.
+    """
+    target = load_target(name)
+    _check_directory(target)
+    if target.public_key is not None:
+        check_encryption(target.public_key)
+    try:
+        check_machine(machine)
+        check_home()
+    except ValueError as exc:
+        raise BackupError(str(exc)) from exc
+    return target
+
+
 def create_backup(
-    project_path: Path,
-    target_name: str,
+    project: Path | Project,
+    target: Target,
     *,
     machine: str,
     cut_off: Layer = LAYERS[-1],
@@ -54,8 +76,11 @@ def create_backup(
     max_size: int | None = None,
     before_finishing: Callable[[], None] = lambda: None,
     should_stop: Callable[[], bool] = lambda: False,
+    folders: RepoFolders | None = None,
 ) -> Backup:
     """Write a new Archive of a Project with every Layer up to the Cut-off.
+
+    `target` is from `prepare_target`. Projects of the same run share `folders`.
 
     The Target is written to only once everything else is ready, and the content is
     known to have at most `max_size` bytes. `before_finishing` is called just before the
@@ -63,15 +88,12 @@ def create_backup(
     Archives are deleted if the Target has a number to keep and this Archive has no
     problems, for as long as `should_stop` returns False.
 
-    Raises BackupError, ConfigError, EncryptionError, ProjectError or RulesError if
-    nothing was saved. Anything less is a problem in the result.
+    Raises BackupError, EncryptionError, ProjectError or RulesError if nothing was
+    saved. Anything less is a problem in the result.
     """
-    target = load_target(target_name)
     _check_directory(target)
-    if target.public_key is not None:
-        check_encryption(target.public_key)
-
-    project = resolve_project(project_path)
+    if not isinstance(project, Project):
+        project = resolve_project(project)
     root = project.root
     try:
         folder = repo_folder(target.path, root, machine)
@@ -84,6 +106,13 @@ def create_backup(
                 f"the Target {target.name} is inside the Project, in "
                 f"{display_path(str(source))}, where nothing may be written"
             )
+    try:
+        if folders is not None:
+            folders.claim(folder, project)
+    except ValueError as exc:
+        raise BackupError(str(exc)) from exc
+    except OSError as exc:
+        raise BackupError(f"can't write to the Target: {exc}") from exc
 
     is_encrypted = target.public_key is not None
     name = ArchiveName(root.name, cut_off.name, include_worktrees, is_encrypted)

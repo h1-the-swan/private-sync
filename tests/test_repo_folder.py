@@ -112,7 +112,7 @@ def test_discovered_repo_gets_the_same_folder_as_when_named_directly(
     repo = home / "code" / "group" / "api"
     (repo / ".git").mkdir(parents=True)
 
-    [found] = discover_repos(home / "code")
+    [found] = discover_repos(home / "code").repos
 
     expected = tmp_path / "t" / "laptop" / "code" / "group" / "api"
     assert repo_folder.repo_folder(tmp_path / "t", repo, "laptop") == expected

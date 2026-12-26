@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
+import unicodedata
 from pathlib import Path
+
+from private_sync.paths import display_path
+from private_sync.project import Project
 
 OUTSIDE_HOME_MARKER = "_root"
 
@@ -25,6 +30,17 @@ def check_machine(name: str) -> str:
     return name
 
 
+def check_home() -> Path:
+    """Return the resolved home directory, which places every Repo Folder."""
+    home = Path.home().resolve()
+    if home == Path(home.anchor):
+        raise ValueError(
+            "the home directory is the filesystem root; set HOME to a real home "
+            "directory"
+        )
+    return home
+
+
 def repo_folder(target: Path, project_path: Path, machine: str) -> Path:
     """The folder on the Target that holds a Project's Archives.
 
@@ -34,12 +50,7 @@ def repo_folder(target: Path, project_path: Path, machine: str) -> Path:
     """
     check_machine(machine)
     project = project_path.resolve()
-    home = Path.home().resolve()
-    if home == Path(home.anchor):
-        raise ValueError(
-            "the home directory is the filesystem root; set HOME to a real home "
-            "directory"
-        )
+    home = check_home()
     if project == home:
         raise ValueError(
             f"cannot back up the home directory itself as a Project: {project}. Its "
@@ -59,3 +70,39 @@ def repo_folder(target: Path, project_path: Path, machine: str) -> Path:
     if relative == Path(OUTSIDE_HOME_MARKER):
         raise ValueError("cannot back up the filesystem root as a Project")
     return target / machine / relative
+
+
+class RepoFolders:
+    """Keeps two Projects of one run from sharing a Repo Folder."""
+
+    def __init__(self) -> None:
+        self._claimed: dict[str, list[tuple[Path, Project]]] = {}
+
+    def claim(self, folder: Path, project: Project) -> None:
+        """Raise ValueError if an earlier Project has this folder.
+
+        That one keeps it even if its backup failed. The Target must be there. Whether
+        it ignores case or the form of accents only shows by using it, so in case of
+        doubt this creates the folder. Raises OSError if that isn't possible.
+        """
+        key = unicodedata.normalize("NFC", str(folder)).casefold()
+        claimed = self._claimed.setdefault(key, [])
+        for other_folder, other in claimed:
+            if other_folder != folder:
+                if not other_folder.exists():
+                    folder.mkdir(parents=True, exist_ok=True)
+                if not (
+                    folder.exists()
+                    and other_folder.exists()
+                    and os.path.samefile(folder, other_folder)
+                ):
+                    continue
+            place = other.root
+            if place == project.root and other.git_directory is not None:
+                place = other.git_directory
+            raise ValueError(
+                "its Archives would go to the same directory on the Target as those of "
+                f"{display_path(str(place))}, and be mixed up with them. Rename one of "
+                "the two, or back this one up on its own with another --machine"
+            )
+        claimed.append((folder, project))

@@ -80,6 +80,33 @@ def render_preview(preview: Preview) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_short_preview(preview: Preview) -> str:
+    """The preview of one of several Projects, without what can wait for its own."""
+    plan = preview.plan
+    lines = [_project_line(plan.project)]
+    if plan.project.is_repository:
+        lines += _project_facts(plan)
+    lines += _layer_table(preview)
+    large, more = preview.large_items, len(preview.more_large_items)
+    if large:
+        lines += ["Large content:", *map(_large_item_line, large)]
+        if more:
+            lines.append(f"  and {more:,} more")
+    others = [
+        (len(preview.rule_warnings) + preview.has_very_large_history, "warning"),
+        (len(preview.databases.found), "SQLite database"),
+        (len(plan.project.notes) + sum(len(it.notes) for it in plan.checkouts), "note"),
+    ]
+    counts = [_count(number, noun) for number, noun in others if number]
+    if counts:
+        lines.append(f"Not shown here: {', '.join(counts)}")
+    problems = [(scan, problem) for scan in plan.checkouts for problem in scan.problems]
+    lines += _notices(
+        "Problems, which leave a backup incomplete", plan.problems, problems
+    )[1:]
+    return "\n".join(lines) + "\n"
+
+
 def _project_line(project: Project) -> str:
     if project.is_bare:
         kind = "bare git repository"
@@ -191,14 +218,18 @@ def _large_content(preview: Preview) -> list[str]:
     return lines
 
 
-def _large_item(item: LargeItem) -> list[str]:
+def _large_item_line(item: LargeItem) -> str:
     name = f"{display_path(item.path)}{_in_checkouts(len(item.contents))}"
     size = f"{format_size(item.size)} (~{format_size(item.compressed_size)})"
     layers = ", ".join(
         f"{layer} {format_size(size)}" for layer, size in item.sizes_by_layer().items()
     )
     files = _count(len(item.all_contents), "file")
-    lines = [f"  {name}: {size} in {files}. {layers}"]
+    return f"  {name}: {size} in {files}. {layers}"
+
+
+def _large_item(item: LargeItem) -> list[str]:
+    lines = [_large_item_line(item)]
     large = item.large_files
     if large:
         count = _count(len(large), "file")

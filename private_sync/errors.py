@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+DIRECTORY_IS_PROJECT = "directory-is-project"
+GIT_NOT_FOUND = "git-not-found"
 INTERNAL_ERROR = "internal-error"
 INTERRUPTED = "interrupted"
 NESTED_GIT_DATA = "nested-git-data"
+NO_PROJECTS = "no-projects"
 OLD_IGNORE_FILE = "old-ignore-file"
 OLD_USAGE = "old-usage"
 PATH_NOT_FOUND = "path-not-found"

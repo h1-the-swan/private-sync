@@ -23,11 +23,16 @@ TAKES_CODES = {
     "RuleWarning": {0: ("warning_code",)},
     "Suggestion": {0: ("suggestion_code",)},
     "Withheld": {0: ("suggestion_code",), 1: ("withheld_code",)},
+    "CodedError": {1: ("error_code",)},
     "ProjectError": {1: ("error_code",)},
     "RulesError": {1: ("error_code",)},
     "ExplainError": {1: ("error_code",)},
     "error_document": {0: ("error_code",)},
+    "error_entry": {1: ("error_code",)},
 }
+
+# Codes that come from one of the other places.
+ELSEWHERE = ("path_error_code(exc)", "exc.code", "error.code")
 
 
 def described(*definitions: str) -> set[str]:
@@ -57,8 +62,8 @@ def test_every_code_that_can_be_reported_is_described() -> None:
             where = f"{module}: {source}"
             assert len(call.args) > position, f"{where} gives its code by name"
             argument = call.args[position]
-            if ast.unparse(argument) in ("path_error_code(exc)", "exc.code"):
-                continue  # Codes that come from one of the other places.
+            if ast.unparse(argument) in ELSEWHERE:
+                continue
             assert isinstance(argument, ast.Name), f"{where} needs a constant"
             code = names[argument.id]
             assert code in described(*definitions), f"{where} isn't in the schema"

@@ -5,15 +5,16 @@ import logging
 import os
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import NoReturn, TextIO
 
 from private_sync.archive_reader import ArchiveError
 from private_sync.archive_report import render_restoration, render_verification
-from private_sync.backup import BackupError, create_backup
-from private_sync.config import ConfigError
+from private_sync.backup import BackupError, create_backup, prepare_target
+from private_sync.backup_record import Backup
+from private_sync.config import ConfigError, Target
 from private_sync.encryption import EncryptionError, create_key_file, without_keys
 from private_sync.errors import (
     INTERNAL_ERROR,
@@ -26,16 +27,19 @@ from private_sync.explain import explain_path
 from private_sync.git_status import hide_credentials
 from private_sync.json_output import (
     error_document,
+    error_entry,
     explanation_document,
     preview_document,
+    preview_entry,
+    previews_document,
 )
 from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
 from private_sync.paths import display_path, printable
 from private_sync.plan import plan_project
 from private_sync.preview import preview_plan
-from private_sync.project import ProjectError
-from private_sync.repo_folder import default_machine
+from private_sync.project import Project
+from private_sync.repo_folder import RepoFolders, default_machine
 from private_sync.report import (
     old_archives_lines,
     parse_size,
@@ -43,10 +47,23 @@ from private_sync.report import (
     render_explanation,
     render_key_pair,
     render_preview,
+    render_short_preview,
 )
 from private_sync.restore import restore_archive
-from private_sync.rules import RulesError, read_rules
-from private_sync.stop_signals import Stopped, stop_signals
+from private_sync.rules import read_rules
+from private_sync.several_projects import (
+    FoundProjects,
+    Result,
+    find_projects,
+    work_on_each,
+)
+from private_sync.stop_signals import Stopped, StopSignals, stop_signals
+from private_sync.summary_report import (
+    BackupTotals,
+    PreviewTotals,
+    render_backup_summary,
+    render_preview_summary,
+)
 from private_sync.verify import verify_archive
 
 
@@ -172,20 +189,80 @@ def _report_as_json(argv: list[str]) -> int:
     except KeyboardInterrupt:
         text, code = error_document(INTERRUPTED, "stopped before it was done"), 2
     except Exception as exc:
-        details = hide_credentials(without_keys(traceback.format_exc()))
-        print(details, file=sys.stderr, end="")
-        message = f"unexpected {type(exc).__name__}, with details on standard error"
-        text, code = error_document(INTERNAL_ERROR, message), 2
+        text, code = error_document(INTERNAL_ERROR, _unexpected(exc)), 2
     _print(text)
     return code
 
 
+def _unexpected(error: Exception) -> str:
+    """The message for a JSON document. The details go to stderr."""
+    details = "".join(traceback.format_exception(error))
+    print(hide_credentials(without_keys(details)), file=sys.stderr, end="")
+    return f"unexpected {type(error).__name__}, with details on standard error"
+
+
 def _preview(args: argparse.Namespace) -> tuple[str, int]:
+    if args.multi_project:
+        return _previews_as_json(args)
     rules = read_rules(args.rules) if args.rules is not None else None
     plan = plan_project(args.project, rules=rules, include_worktrees=args.worktrees)
     preview = preview_plan(plan, top=args.top)
     text = preview_document(preview) if args.json else render_preview(preview)
     return text, 1 if plan.has_problems else 0
+
+
+def _preview_text(args: argparse.Namespace) -> int:
+    if args.multi_project:
+        return _preview_each(args)
+    return _as_text(_preview)(args)
+
+
+def _previews_as_json(args: argparse.Namespace) -> tuple[str, int]:
+    found = find_projects(args.project)
+    entries: list[dict] = []
+
+    def work(project: Project, signals: StopSignals) -> None:
+        plan = plan_project(project, include_worktrees=args.worktrees)
+        entries.append(preview_entry(preview_plan(plan, top=args.top)))
+
+    def add_error(path: Path, error: Exception) -> None:
+        if isinstance(error, CodedError):
+            entries.append(error_entry(path, error.code, str(error)))
+        else:
+            entries.append(error_entry(path, INTERNAL_ERROR, _unexpected(error)))
+
+    _, stopped = work_on_each(found, work, add_error)
+    if stopped:
+        raise CodedError(f"{stopped} before it was done", INTERRUPTED)
+    previews = [entry["preview"] for entry in entries]
+    has_problems = bool(found.problems) or any(
+        preview["has_problems"] for preview in previews if preview
+    )
+    text = previews_document(found, entries, has_problems=has_problems, top=args.top)
+    return text, 2 if None in previews else int(has_problems)
+
+
+def _preview_each(args: argparse.Namespace) -> int:
+    """Print a short preview of every Project as soon as it is done, and a summary."""
+    try:
+        found = find_projects(args.project)
+    except CodedError as exc:
+        _report(f"error: {_describe(exc)}")
+        return 2
+
+    def work(project: Project, signals: StopSignals) -> PreviewTotals:
+        plan = plan_project(project, include_worktrees=args.worktrees)
+        preview = preview_plan(plan, top=args.top)
+        if not _try_to_print(f"{render_short_preview(preview)}\n"):
+            raise Stopped("stopped, because its output can't be printed")
+        return PreviewTotals.of(preview)
+
+    def report_error(path: Path, error: Exception) -> None:
+        _report_error(error, f"error: {display_path(str(path))}: ")
+
+    results, stopped = work_on_each(found, work, report_error)
+    _try_to_print(render_preview_summary(found, results, _describe, stopped))
+    return _exit_code(found, results)
 
 
 def _explain(args: argparse.Namespace) -> tuple[str, int]:
@@ -207,44 +284,116 @@ def _keygen(args: argparse.Namespace) -> int:
     return 0
 
 
+_EXPECTED_ERRORS = (
+    BackupError,
+    CodedError,
+    ConfigError,
+    EncryptionError,
+    Stopped,
+)
+
+
+def _describe(error: BaseException) -> str:
+    message = str(error)
+    if not isinstance(error, _EXPECTED_ERRORS):
+        message = f"unexpected {type(error).__name__}: {message}"
+    return hide_credentials(without_keys(message))
+
+
+def _report_error(error: BaseException, start: str) -> None:
+    """Print an error, with the details of one that nobody expected."""
+    details = ""
+    if not isinstance(error, _EXPECTED_ERRORS):
+        trace = "".join(traceback.format_exception(error))
+        details = f"{hide_credentials(without_keys(trace))}private-sync: "
+    _report(f"{details}{start}{_describe(error)}")
+
+
+def _save(
+    args: argparse.Namespace,
+    project: Path | Project,
+    target: Target,
+    signals: StopSignals,
+    folders: RepoFolders | None = None,
+) -> Backup:
+    return create_backup(
+        project,
+        target,
+        machine=args.machine,
+        cut_off=next(layer for layer in LAYERS if layer.name == args.through),
+        include_worktrees=args.worktrees,
+        max_size=args.max_size,
+        before_finishing=signals.postpone,
+        should_stop=lambda: signals.received is not None,
+        folders=folders,
+    )
+
+
 def _backup(args: argparse.Namespace) -> int:
+    if args.multi_project:
+        return _backup_each(args)
     try:
         with stop_signals() as signals:
-            backup = create_backup(
-                args.project,
-                args.to,
-                machine=args.machine,
-                cut_off=next(layer for layer in LAYERS if layer.name == args.through),
-                include_worktrees=args.worktrees,
-                max_size=args.max_size,
-                before_finishing=signals.postpone,
-                should_stop=lambda: signals.received is not None,
-            )
-    except (
-        BackupError,
-        ConfigError,
-        EncryptionError,
-        ProjectError,
-        RulesError,
-        Stopped,
-    ) as exc:
-        message = hide_credentials(without_keys(str(exc)))
-        _report(f"error: nothing was saved: {message}")
-        return 2
-    except Exception as exc:
+            target = prepare_target(args.to, args.machine)
+            backup = _save(args, args.project, target, signals)
+    except (Exception, Stopped) as exc:
         # Python would exit with 1, which stands for an Archive with a problem.
-        message = f"error: nothing was saved: unexpected {type(exc).__name__}: {exc}"
-        details = f"{traceback.format_exc()}private-sync: {message}"
-        _report(hide_credentials(without_keys(details)))
+        _report_error(exc, "error: nothing was saved: ")
         return 2
-    if not _try_to_print(render_backup(backup)):
+    _report_backup(backup)
+    return 1 if backup.has_problems else 0
+
+
+def _backup_each(args: argparse.Namespace) -> int:
+    """Back up every Project, and print a summary at the end."""
+    try:
+        with stop_signals():
+            target = prepare_target(args.to, args.machine)
+            found = find_projects(args.project)
+    except (Exception, Stopped) as exc:
+        _report_error(exc, "error: nothing was saved: ")
+        return 2
+    folders = RepoFolders()
+    all_printed = True
+
+    def work(project: Project, signals: StopSignals) -> BackupTotals:
+        nonlocal all_printed
+        backup = _save(args, project, target, signals, folders)
+        try:
+            all_printed = _report_backup(backup, "\n") and all_printed
+        except Exception as exc:  # The Archive is there all the same.
+            _report_error(exc, f"can't describe {display_path(str(backup.path))}: ")
+        return BackupTotals.of(backup)
+
+    def report_error(path: Path, error: Exception) -> None:
+        place = display_path(str(path))
+        _report_error(error, f"error: nothing was saved of {place}: ")
+
+    results, stopped = work_on_each(found, work, report_error)
+    summary = render_backup_summary(found, results, _describe, stopped)
+    if not (all_printed and _try_to_print(summary)):
+        _report(f"can't print to standard output. This is the summary:\n{summary}")
+    return _exit_code(found, results)
+
+
+def _exit_code(found: FoundProjects, results: Sequence[Result]) -> int:
+    """The highest code of all Projects, where one that wasn't done counts as 2."""
+    if any(result.done is None for result in results):
+        return 2
+    return int(bool(found.problems) or any(it.done.problems for it in results))
+
+
+def _report_backup(backup: Backup, end: str = "") -> bool:
+    """Print what a backup saved. False if that has to go to stderr."""
+    if not _try_to_print(render_backup(backup) + end):
         place = display_path(str(backup.path))
         problems = " There were problems." if backup.has_problems else ""
         _report(
             f"can't print the summary, but the Archive was saved: {place}{problems}"
             + "".join(f"\n{line}" for line in old_archives_lines(backup.old_archives))
         )
-    return 1 if backup.has_problems else 0
+        return False
+    return True
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -267,6 +416,16 @@ def _restore(args: argparse.Namespace) -> int:
         return 2
     _print(render_restoration(restoration))
     return 1 if restoration.has_problems else 0
+
+
+def _add_multi_project(command: argparse.ArgumentParser, does: str) -> None:
+    command.add_argument(
+        "--multi-project",
+        action="store_true",
+        help=f"{does} every git repository found below the directory given as "
+        "`project`, each Project once, with a summary at the end. If one fails, the "
+        "others still run, and the exit code is the highest of all",
+    )
 
 
 def _add_archive_arguments(command: argparse.ArgumentParser) -> None:
@@ -331,11 +490,12 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         action="store_false",
         help="leave out the files of linked worktrees",
     )
+    _add_multi_project(preview, "preview")
     preview.add_argument(
         "--rules",
         metavar="FILE",
         help="use the Rules in FILE, or from standard input for `-`, in place of the "
-        "Project's own",
+        "Project's own. Not with --multi-project",
     )
     preview.add_argument(
         "--top",
@@ -345,7 +505,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         help="show at most N large files and directories (default: %(default)s)",
     )
     _add_json(preview)
-    preview.set_defaults(run=_as_text(_preview), report=_preview)
+    preview.set_defaults(run=_preview_text, report=_preview)
 
     explain = commands.add_parser(
         "explain",
@@ -409,7 +569,8 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         type=_size,
         metavar="SIZE",
         help="save nothing if the content has more than SIZE before compression, such "
-        "as 500MB or 1.5GB. The units are those of `preview`",
+        "as 500MB or 1.5GB. The units are those of `preview`. With --multi-project, "
+        "this is the limit for each Project",
     )
     backup.add_argument(
         "--no-worktrees",
@@ -417,6 +578,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         action="store_false",
         help="leave out the files of linked worktrees",
     )
+    _add_multi_project(backup, "back up")
     backup.add_argument(
         "--machine",
         default=default_machine(),
@@ -456,7 +618,10 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     message = replacement_message(argv, commands.choices)
     if message is not None:
         raise _UsageError(message, OLD_USAGE, parser)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "preview" and args.multi_project and args.rules is not None:
+        preview.error("--rules is for one Project, so it can't go with --multi-project")
+    return args
 
 
 def _add_json(command: argparse.ArgumentParser) -> None:
