@@ -213,10 +213,10 @@ them.
 private-sync needs Python 3.11 or later, and `git` for Projects that are git
 repositories (2.31 or later). There are no Python dependencies.
 
-`backup`, `keygen`, `verify` and `restore` need the [`age`](https://age-encryption.org) program, version 1.3.0 or
-later, with its `age-keygen`. Some distributions package an older one: Ubuntu 24.04 has
-1.1.1, which can't use the keys that private-sync needs. The `age` website has downloads.
-`preview` and `explain` work without it.
+`backup`, `keygen`, `verify`, `restore` and `compare` need the
+[`age`](https://age-encryption.org) program, version 1.3.0 or later, with its `age-keygen`.
+Some distributions package an older one: Ubuntu 24.04 has 1.1.1, which can't use the keys that
+private-sync needs. The `age` website has downloads. `preview` and `explain` work without it.
 
 ```bash
 python -m venv .venv
@@ -639,9 +639,9 @@ on the Target and temporary files in the cache directory. The next backup of the
 removes them, once that Target is available. If the cache directory was emptied in the
 meantime, delete the `.partial` file yourself. It can't be used.
 
-[`verify`](#verify) and [`restore`](#restore) stop in the same way. If `verify` is killed,
-what it had decrypted stays in the cache directory until the next `backup` or `verify`, which
-removes it.
+[`verify`](#verify), [`restore`](#restore) and [`compare`](#compare) stop in the same way. If
+`verify` or `compare` is killed, what it had decrypted stays in the cache directory until the
+next run of either, or of `backup`, which removes it.
 
 ### Verify
 
@@ -739,6 +739,106 @@ beside the Project, for example `~/restored/api-not-in-effect`:
 The output lists what is there and prints the commands that turn it on. They are also in
 `HOW-TO-TURN-ON.txt` in that directory. Read the files first, and delete the directory when
 you no longer need it. It doesn't change the exit code.
+
+#### Restore Only Some Files
+
+```bash
+private-sync restore ARCHIVE ~/some-files --key private-sync-key.txt \
+  --only main/notes/todo.txt --only worktrees/feature/.env
+```
+
+This unpacks only the files and directories you name, as plain files without a repository.
+The paths are those used in the Archive: `main/` for the main checkout, or `worktrees/<name>/`
+with git's name for the worktree. They stay the same below the new directory, which must be
+empty, as for a full restore. `--only` can be repeated, and [`compare`](#compare) prints the
+paths ready to paste.
+
+- If the Archive doesn't have one of the paths, nothing is restored. Files that git had
+  without changes are only in the history, so they need a full restore.
+- The whole Archive is still read and checked, but only the named files are written. A small
+  file from a large Archive needs little space.
+- Symlinks are kept as they are, and the output lists them.
+- The exit codes are those of a full restore.
+
+### Compare
+
+```bash
+private-sync compare ARCHIVE ~/code/api --key private-sync-key.txt
+```
+
+After working on two machines, this lists what an Archive from the other one has that the
+Project on this machine doesn't. It changes nothing in the Project and merges nothing. The
+Project can have another name or be in another place here, and you can name any checkout of it.
+
+It lists:
+
+- **Commits** that nothing here leads to: no branch, tag or other ref, no stash, and no `HEAD`
+  of a worktree. They are listed by the branch they were on, with their number and the subjects
+  of a few. A branch that has another name here, or is already merged, isn't listed. The
+  commits of a branch that was rebased here are, because the new ones are different commits.
+- **Stashes** that aren't here, and **staged content** that is in no file and no commit.
+- **Unsaved edits and private files**, the content of the Layers `unsaved` and `small-private`,
+  that are missing here or different. The main checkout is compared with the main checkout, and
+  a worktree with the one that git knows by the same name. If there is none, all of its files
+  count as missing. An edit that the current commit here has isn't listed.
+
+For a file that is different, it says which side is newer. That goes by modification times,
+or by the last commit of the file if it has no uncommitted changes here. Of a directory
+with many such files, only the number and the newest are shown.
+
+Files in the Layers `everything-else` and `extras` are only counted, so that dependencies,
+caches and data don't hide the rest. Deleted files aren't listed, and neither is anything that
+only this machine has.
+
+The output ends with a [`restore --only`](#restore-only-some-files) command for the files it
+lists. It puts them into a new directory beside the Project, where you can look at them and copy
+what you need. Paste it into bash or zsh.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | the Archive was compared, whether or not there are differences |
+| 1 | it was compared, but the list may be incomplete, because the Archive was saved with a problem or a file here can't be read |
+| 2 | it couldn't be compared |
+
+Like `verify`, it works in `~/.cache/private-sync`. It needs room there for about twice the size
+of the git history. It uses what is known of the remotes without fetching, so run `git fetch`
+first if you want to leave out commits that were pushed from the other machine.
+
+#### Bring Commits Over
+
+Restore the whole Archive, and fetch from the copy into refs of their own:
+
+```bash
+private-sync restore ARCHIVE ~/restored --key private-sync-key.txt
+cd ~/code/api
+git fetch --no-tags ~/restored/api 'refs/heads/*:refs/restored/heads/*' \
+  'refs/tags/*:refs/restored/tags/*'
+```
+
+This changes none of your branches or files. The commits can then be used like any others:
+
+```bash
+git log --oneline main..restored/heads/feature
+git branch feature restored/heads/feature    # or merge, or cherry-pick
+```
+
+The commits of a detached `HEAD` come from the directory of its worktree. For a stash, name the
+commit:
+
+```bash
+git fetch --no-tags ~/restored/linked HEAD:refs/restored/linked
+stash=$(git -C ~/restored/api rev-parse 'stash@{1}')
+git fetch --no-tags ~/restored/api "$stash:refs/restored/stash-1"
+git stash apply restored/stash-1
+```
+
+Don't fetch into `refs/remotes`. private-sync takes commits there for commits that are on a
+remote, and would no longer count them as unpushed. When you are done, remove the refs, or they
+will be in every later Archive:
+
+```bash
+git for-each-ref --format='delete %(refname)' refs/restored | git update-ref --stdin
+```
 
 ### Open an Archive by Hand
 
