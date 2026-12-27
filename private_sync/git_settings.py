@@ -278,6 +278,16 @@ def sort_settings(settings: Iterable[Setting]) -> SortedSettings:
     return result
 
 
+def has_only_harmless(settings: Iterable[Setting]) -> bool:
+    """Whether a config can be used as a whole, as it is in its file."""
+    settings = list(settings)
+    # git acts on these, although a restore never copies them.
+    names = {"extensions.partialclone", "extensions.worktreeconfig"}
+    return not sort_settings(settings).others and names.isdisjoint(
+        setting.key for setting in settings
+    )
+
+
 def _harmless_remotes(settings: Iterable[Setting]) -> set[str]:
     """The names of the remotes that git may use.
 

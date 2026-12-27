@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.archive_reader import ArchiveError
+from private_sync.bare_repositories import disarm_repositories
 from private_sync.checked_archive import CheckedArchive, open_archive
 from private_sync.manifest_reader import Manifest
 from private_sync.paths import display_path
@@ -60,6 +61,8 @@ def restore_files(
         for name in sorted({path.partition("/")[0] for path in found}):
             new.created.append(new.destination / name)
             os.replace(new.unfinished / name, new.destination / name)
+        problems = disarm_repositories([new.destination], [])
+        problems += finish_files(checked.unpacked, new.destination.joinpath)
         files = checked.unpacked.files
         return RestoredFiles(
             checked.manifest,
@@ -71,7 +74,7 @@ def restore_files(
                 for path in found
                 if (target := files[path].target) is not None
             },
-            finish_files(checked.unpacked, new.destination.joinpath),
+            problems,
         )
 
 

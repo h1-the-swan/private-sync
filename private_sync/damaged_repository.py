@@ -18,6 +18,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from private_sync.bare_repositories import HEAD, NOT_HEAD
 from private_sync.git_crypt import move_keys
 from private_sync.git_history import GitRecord, Head, Stash, packed_refs, read_refs
 from private_sync.git_names import is_ref_name
@@ -25,7 +26,7 @@ from private_sync.git_settings import read_settings, without_secrets
 from private_sync.git_status import GitError, all_objects, index_entries, run_git
 from private_sync.lfs_objects import move_lfs_objects
 from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW, is_object_file
-from private_sync.paths import display_path
+from private_sync.paths import display_path, name_some
 from private_sync.saved_state import (
     ATTRIBUTES,
     CONFIG,
@@ -51,9 +52,6 @@ _STASH_ENTRY = (
     rf"(?:{_OBJECT_ID}) (?P<commit>{_OBJECT_ID}) (?P<name>[^<>]*) <(?P<email>[^<>]*)> "
     r"(?P<date>\d{1,12} [+-]\d{4})(?:\t(?P<message>.*))?"
 )
-_MAX_REFS = 5
-# What a restored Archive calls a leftover `HEAD`, by which git knows a repository.
-NOT_HEAD = "HEAD-not-in-effect"
 
 
 @dataclass
@@ -135,7 +133,7 @@ def rebuild_damaged(
     }
     head = record.head
     value = f"ref: {head.branch}" if head.branch else head.commit
-    (directory / "HEAD").write_text(f"{value}\n", errors="surrogateescape")
+    (directory / HEAD).write_text(f"{value}\n", errors="surrogateescape")
     return result
 
 
@@ -215,15 +213,13 @@ def _restore_refs(result: DamagedRepository, objects: set[str]) -> None:
             run_git(directory, "symbolic-ref", name, target, isolated=True)
             record.symbolic_refs[name] = target
     if lost:
-        more = f" and {len(lost) - _MAX_REFS:,} more" if len(lost) > _MAX_REFS else ""
         result.problems.append(
             "refs that were damaged, or whose objects are missing, aren't restored: "
-            + ", ".join(map(display_path, lost[:_MAX_REFS]))
-            + more
+            + name_some(lost)
         )
     # The reflogs may show where a lost ref was.
     for name in _files_below(copy / _LOGS):
-        if name == "HEAD" or is_ref_name(name):
+        if name == HEAD or is_ref_name(name):
             _move(copy / _LOGS / name, directory / _LOGS / name)
     read_refs(directory, isolated=True)  # Makes sure that git accepts them.
     record.stashes = _read_stashes(directory, objects)
@@ -271,7 +267,7 @@ def _is_config(file: Path) -> bool:
 
 
 def _read_head(place: Path, record: GitRecord, objects: set[str]) -> Head | None:
-    value = os.fsdecode(_plain(place / "HEAD") or b"").rstrip("\n")
+    value = os.fsdecode(_plain(place / HEAD) or b"").rstrip("\n")
     if value in objects:
         return Head(None, value)
     branch = value.removeprefix("ref: ")
@@ -356,8 +352,8 @@ def set_leftovers_aside(damaged: DamagedRepository, directory: Path) -> bool:
         place.symlink_to(target)
     is_empty = True
     for dirpath, dirnames, filenames in os.walk(damaged.leftovers, topdown=False):
-        for name in {*dirnames, *filenames} & {"HEAD"}:
-            os.replace(os.path.join(dirpath, name), os.path.join(dirpath, NOT_HEAD))
+        if HEAD in (*dirnames, *filenames):
+            os.replace(os.path.join(dirpath, HEAD), os.path.join(dirpath, NOT_HEAD))
         if any(os.scandir(dirpath)):
             is_empty = False
         elif Path(dirpath) != damaged.leftovers:

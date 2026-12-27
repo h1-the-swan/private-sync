@@ -17,6 +17,7 @@ from private_sync.archive_reader import (
     is_git_name,
     plain_name,
 )
+from private_sync.bare_repositories import disarm_repositories
 from private_sync.checked_archive import CheckedArchive, open_archive
 from private_sync.damaged_repository import (
     DamagedRepository,
@@ -36,7 +37,7 @@ from private_sync.missing_content import (
     for_people,
     write_script,
 )
-from private_sync.paths import display_path
+from private_sync.paths import display_path, name_some
 from private_sync.rebuild import (
     BaseMissing,
     find_bases,
@@ -68,8 +69,6 @@ from private_sync.state_restorer import (
 
 # Exists in the destination for as long as a restore isn't complete.
 UNFINISHED = "restore-not-finished"
-
-_MAX_NAMES = 5
 
 # What git, or a tool that works with it, may read or run in a git directory.
 _GIT_DIRECTORY_NAMES = frozenset(
@@ -239,13 +238,14 @@ def _restore(
     restorer = _Restorer(archive, result, places, sources, bases, result.problems)
     restorer.run()
     restorers = [restorer]
-    repositories = archive.repositories[1:]
     # In this order, one that is nested in another comes after it.
-    for repository in sorted(repositories, key=lambda it: it.manifest.path):
+    of_nested = archive.repositories[1:]
+    for repository in sorted(of_nested, key=lambda it: it.manifest.path):
         if not repository.manifest.has_content:
             continue
-        of_nested = places.find_root(repository.manifest)
-        nested = RestoredRepository(repository.manifest, of_nested)
+        nested = RestoredRepository(
+            repository.manifest, places.find_root(repository.manifest)
+        )
         result.nested.append(nested)
         restorer = _Restorer(
             repository, nested, places, sources, bases, result.problems
@@ -254,9 +254,14 @@ def _restore(
         restorers.append(restorer)
     for restorer in restorers:
         restorer.restore_links(result.links)
+    repositories = [result, *result.nested]
+    result.problems += disarm_repositories(
+        [place for it in repositories for place in (it.root, *it.places.values())],
+        places.git_directories,
+    )
     every = {
         name: place
-        for repository in (result, *result.nested)
+        for repository in repositories
         for name, place in repository.places.items()
     }
     result.problems += finish_files(
@@ -529,7 +534,7 @@ class _Restorer:
             names = [f"{name} at {of}" for name, of in repository.lacking.items()]
             self._add_problem(
                 "refs that aren't restored, because their commits aren't on the remote "
-                f"any more: {_names(names)}"
+                f"any more: {name_some(names)}"
             )
         self._result.set_aside = repository.set_aside
         if not manifest.is_bare:
@@ -565,8 +570,8 @@ class _Restorer:
             else:
                 self._add_problem(
                     "files that aren't here, because this is a partial clone and only "
-                    f"its remote has their content: {_names(lacking)}. This gets them "
-                    f"from there: `{for_people(missing.command)}`"
+                    f"its remote has their content: {name_some(lacking)}. This gets "
+                    f"them from there: `{for_people(missing.command)}`"
                 )
         for ref in checkout.extra_refs:
             if ref.stands_for not in (None, INDEX):
@@ -681,12 +686,6 @@ class _Restorer:
                 file.write(self._manifest.rules.encode(errors="surrogateescape"))
 
 
-def _names(paths: list[str]) -> str:
-    names = ", ".join(map(display_path, paths[:_MAX_NAMES]))
-    more = len(paths) - _MAX_NAMES
-    return f"{names} and {more:,} more" if more > 0 else names
-
-
 def finish_files(
     unpacked: UnpackedArchive, new_path: Callable[[str], Path | None]
 ) -> list[str]:
@@ -700,7 +699,7 @@ def finish_files(
     if lost:
         problems.append(
             "files without their mode, because the file system refused it or "
-            f"others could have acted as you: {_names(lost)}"
+            f"others could have acted as you: {name_some(lost)}"
         )
     failed = 0
     directories = unpacked.directories

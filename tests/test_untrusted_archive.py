@@ -521,7 +521,7 @@ def test_remotes_whose_names_are_options(
     git(remote, "config", "receive.denyCurrentBranch", "ignore")
     config = REMOTE.format(name=name, url=remote, promisor=promisor)
     config += REMOTE.format(name="good", url=remote, promisor="false")
-    config += f'''[branch "main"]
+    config += f"""[branch "main"]
 	remote = "{name}"
 	pushRemote = "{name}"
 	merge = refs/heads/main
@@ -531,7 +531,7 @@ def test_remotes_whose_names_are_options(
 	defaultRemote = "{name}"
 [extensions]
 	partialClone = "{name}"
-'''
+"""
     add_git_file(forgery, "git/config", config.encode())
     if is_listed:
         remotes = [{"name": name, "url": str(remote)}]

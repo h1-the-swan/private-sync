@@ -25,7 +25,7 @@ from private_sync.object_files import (
     borrow_objects,
     object_directories,
 )
-from private_sync.paths import display_path
+from private_sync.paths import display_path, name_some
 from private_sync.saved_state import GIT_DIRECTORY
 from private_sync.state_restorer import SetAside, restore_settings, restore_stashes
 from private_sync.unpushed_history import (
@@ -314,11 +314,8 @@ def _check_refs(directory: Path, record: GitRecord) -> None:
         if expected.get(name) != found.get(name)
     )
     if wrong:
-        more = f" and {len(wrong) - 5:,} more" if len(wrong) > 5 else ""
         raise GitError(
-            "the refs in the history aren't those in the manifest: "
-            + ", ".join(map(display_path, wrong[:5]))
-            + more
+            "the refs in the history aren't those in the manifest: " + name_some(wrong)
         )
     heads = [record.head, *record.worktree_heads.values()]
     needed = {head.commit for head in heads if head.commit is not None}

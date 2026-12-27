@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from collections.abc import Sequence
 
 _ESCAPES = {ord('"'): '\\"', ord("\\"): "\\\\", ord("\n"): "\\n", ord("\t"): "\\t"}
 
@@ -19,6 +20,13 @@ def display_path(path: str) -> str:
     if path.isprintable() and path == path.strip() and '"' not in path:
         return path
     return quote_path(path)
+
+
+def name_some(paths: Sequence[str], limit: int = 5) -> str:
+    """The first of some paths, and how many more there are."""
+    names = ", ".join(map(display_path, paths[:limit]))
+    more = len(paths) - limit
+    return f"{names} and {more:,} more" if more > 0 else names
 
 
 def shell_word(path: str) -> str:
