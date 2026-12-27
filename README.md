@@ -826,8 +826,10 @@ saved:
 - Git LFS objects that only commits on a remote need
 - sockets, pipes and devices, which are listed as notes
 - empty directories, owners, extended attributes and access control lists. Hard links become
-  separate files, and setuid and setgid bits are dropped Symlinks are saved as links and never
-  followed, so content they lead to outside the Project isn't saved.
+  separate files, and setuid and setgid bits are dropped
+
+Symlinks are saved as links and never followed, so content they lead to outside the Project
+isn't saved.
 
 ## Sharing a Project
 
