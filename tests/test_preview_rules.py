@@ -4,9 +4,7 @@ from pathlib import Path
 
 import pytest
 from backup_helpers import Backups
-from project_helpers import git, make_repo, tree_state, write
-
-from private_sync.cli import main
+from project_helpers import git, make_repo, preview_error, tree_state, write
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
@@ -18,14 +16,6 @@ def write_rules(project: Path, *rules: str) -> None:
     """Write the Rules file and leave it out itself, so it isn't in any count."""
     lines = ["never /.private-sync-rules", *rules]
     write(project / ".private-sync-rules", "\n".join(lines) + "\n")
-
-
-def error_of(project: Path, capsys: pytest.CaptureFixture[str]) -> str:
-    """What `preview` prints when it can't show anything."""
-    assert main(["preview", str(project)]) == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    return captured.err
 
 
 def test_rules_move_and_leave_out_files(tmp_path: Path, preview) -> None:
@@ -321,7 +311,7 @@ def test_old_ignore_file_counts_only_where_rules_are_read(
     write(repo / ".private-sync-ignore", "a.txt\n")
 
     assert in_linked.code == 0
-    assert str(repo / ".private-sync-ignore") in error_of(linked, capsys)
+    assert str(repo / ".private-sync-ignore") in preview_error(capsys, linked)
 
 
 # The Rules file itself.
@@ -340,7 +330,7 @@ def test_mistakes_in_the_rules_stop_the_run(
     repo = make_repo(tmp_path / "repo", {"a.txt": 1})
     write(repo / ".private-sync-rules", "never a\nhistory b\nsecrets c\n")
 
-    error = error_of(repo, capsys)
+    error = preview_error(capsys, repo)
 
     assert ".private-sync-rules" in error
     assert "line 2: " in error
@@ -358,7 +348,7 @@ def test_rules_that_cannot_be_read_stop_the_run(
     else:
         (project / ".private-sync-rules").symlink_to("nowhere")
 
-    assert "can't read" in error_of(project, capsys)
+    assert "can't read" in preview_error(capsys, project)
 
 
 def test_file_names_that_are_not_utf_8_can_be_matched(tmp_path: Path, preview) -> None:
@@ -399,7 +389,7 @@ def test_old_ignore_file_stops_the_run_and_is_converted(
         "dir:node_modules\nfile:*.pyc\n.git\n.vscode/\n",
     )
 
-    error = error_of(repo, capsys)
+    error = preview_error(capsys, repo)
 
     assert suggested_rules(error) == [
         "never tmp-*/",
@@ -420,7 +410,7 @@ def test_old_ignore_file_with_only_defaults_needs_no_rules(
     project = tmp_path / "plain"
     write(project / ".private-sync-ignore", "dir:build\nfile:.DS_Store\n*.swp\n")
 
-    error = error_of(project, capsys)
+    error = preview_error(capsys, project)
 
     assert suggested_rules(error) == []
     assert "Delete it" in error
@@ -452,7 +442,7 @@ def test_converted_rules_leave_out_the_same_files(
 ) -> None:
     project = tmp_path / "plain"
     old = write(project / ".private-sync-ignore", f"{line}\n")
-    rules = suggested_rules(error_of(project, capsys))
+    rules = suggested_rules(preview_error(capsys, project))
     old.unlink()
     for path in OLD_PATTERNS[line]:
         write(project / path, 1)
@@ -471,7 +461,7 @@ def test_old_patterns_without_an_equivalent_are_named(
     # The first never matched anything, and the second can't be printed as text.
     write(project / ".private-sync-ignore", b"/anchored\nlatin-\xe9\ndir:\nok\n")
 
-    error = error_of(project, capsys)
+    error = preview_error(capsys, project)
 
     assert suggested_rules(error) == ["never ok"]
     assert "line 1: /anchored" in error

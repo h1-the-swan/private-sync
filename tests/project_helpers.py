@@ -1,5 +1,6 @@
 """Build small Projects with real git, and check that a run left them alone."""
 
+import io
 import os
 import random
 import re
@@ -12,6 +13,21 @@ import time
 from pathlib import Path
 
 import pytest
+
+from private_sync.cli import main
+
+
+def give_input(monkeypatch: pytest.MonkeyPatch, content: str | bytes) -> None:
+    content = content.encode() if isinstance(content, str) else content
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(content)))
+
+
+def preview_error(capsys: pytest.CaptureFixture[str], *argv: str | Path) -> str:
+    """What `preview` prints when it can't show anything."""
+    assert main(["preview", *map(str, argv)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    return captured.err
 
 
 def git(repo: Path, *args: str) -> str:

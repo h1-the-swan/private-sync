@@ -1,26 +1,12 @@
-import io
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
-from project_helpers import git, make_repo, tree_state, write
+from project_helpers import git, give_input, make_repo, preview_error, tree_state, write
 
 from private_sync.cli import main
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
-
-
-def give_input(monkeypatch: pytest.MonkeyPatch, content: str | bytes) -> None:
-    content = content.encode() if isinstance(content, str) else content
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(content)))
-
-
-def error_of(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
-    assert main(["preview", *argv]) == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    return captured.err
 
 
 # Trying Rules without writing them to the Project.
@@ -75,14 +61,14 @@ def test_mistakes_in_tried_rules_name_where_they_came_from(
     other = write(tmp_path / "other-rules", "secrets a\n")
     give_input(monkeypatch, "never a\nsecrets a\n")
 
-    from_file = error_of(capsys, str(repo), "--rules", str(other))
-    from_stdin = error_of(capsys, str(repo), "--rules", "-")
+    from_file = preview_error(capsys, str(repo), "--rules", str(other))
+    from_stdin = preview_error(capsys, str(repo), "--rules", "-")
 
     assert f"{other}:\n  line 1: " in from_file
     assert "standard input:\n  line 2: " in from_stdin
-    missing = error_of(capsys, str(repo), "--rules", str(tmp_path / "missing"))
+    missing = preview_error(capsys, str(repo), "--rules", str(tmp_path / "missing"))
     assert "missing: No such file" in missing
-    assert "can't read" in error_of(capsys, str(repo), "--rules", str(tmp_path))
+    assert "can't read" in preview_error(capsys, str(repo), "--rules", str(tmp_path))
 
 
 # The ignore file of older versions, next to a Rules file.
@@ -111,7 +97,7 @@ def test_mistake_in_the_rules_still_stops_next_to_an_old_ignore_file(
     write(repo / ".private-sync-ignore", "*.env\n")
     write(repo / ".private-sync-rules", "secrets a\n")
 
-    assert "line 1: " in error_of(capsys, str(repo))
+    assert "line 1: " in preview_error(capsys, str(repo))
 
 
 def test_tried_rules_bypass_an_old_ignore_file(

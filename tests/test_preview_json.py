@@ -1,7 +1,5 @@
-import io
 import os
 import shutil
-import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +8,7 @@ import pytest
 from json_helpers import JsonRun, run_json
 from project_helpers import (
     git,
+    give_input,
     make_repo,
     random_bytes,
     stand_in_program,
@@ -31,11 +30,6 @@ def preview(capsys: pytest.CaptureFixture[str]) -> Callable[..., JsonRun]:
         return run_json(capsys, "preview", project, "--json", *options)
 
     return run
-
-
-def give_input(monkeypatch: pytest.MonkeyPatch, content: str | bytes) -> None:
-    content = content.encode() if isinstance(content, str) else content
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(content)))
 
 
 def set_time(path: Path, text: str) -> None:
