@@ -224,14 +224,42 @@ binary in `tmp_path` and skip if it's missing.
   `packed-refs` is written directly, so refs that differ only in case can't clash.
   `create_bundle` compares the refs in the bundle with those it was given, because git skips
   some without failing.
+- git copies damaged objects from a pack into a bundle without noticing, so `check_bundle`
+  unpacks a new one. `estimate_history_size` finds missing objects but not damaged ones, so
+  `preview` can't warn of them.
 - `for-each-ref` skips a damaged ref with only a warning, so `read_git_record` treats that
   warning as a failure.
 - A detached HEAD is saved under a ref in `refs/private-sync/`, or a longer name if the source
   has refs there. `Head.saved_as` has the name.
 - `tests/test_backup_git.py` and `tests/test_git_state.py` run the commands in `RESTORE.md`.
   Keep each block runnable with `sh` from the unpacked directory.
-- Not saved yet: shallow and partial clones and damaged repositories are refused if the
-  history is included, and nested repositories and files with a git filter are problems.
+- Not saved yet: nested repositories, which are a problem.
+
+### Repositories without a bundle of all commits (`object_files.py`, `git_directory_copy.py`, `damaged_repository.py`, `unpushed_history.py`)
+
+- `HistoryForm` in `history.py` says how a plan saves the history, and `_add_history` in
+  `plan.py` chooses it, so that every command agrees. If git then fails while `backup` saves
+  it, `_save_usable_history` plans once more, because the repository may just have changed.
+  After that it counts as one that git can't use. A full cache isn't damage
+  (`_is_about_repository`).
+- For a shallow or partial clone, `save_object_files` copies the packs and loose objects, and
+  all else is saved as usual. `object_directories` follows `objects/info/alternates`, so a
+  clone made with `--shared` is complete in the Archive.
+- In a partial clone, asking for a missing object makes git fetch, and die as it may not. Use
+  `all_objects`, and `MAY_LACK_OBJECTS` for `rev-list` and `fsck`. Older versions of git don't
+  know `GIT_NO_LAZY_FETCH`, so `GIT_ALLOW_PROTOCOL` is what counts. Reading a bundle needs
+  `allow_files`.
+- If git can't use a repository, nothing may ask it about a single Checkout: `scan_checkout`
+  gets `asks_git=False`, and `resolve_project` reads the files itself, so that the Project has
+  the same root as when it was intact.
+- `rebuild_damaged` takes only what git reads as data out of a copied git directory, and git
+  writes the index anew, because it checks paths only then. The rest is set aside, and `HEAD`
+  files there get another name, or git would take the git directory of a submodule for a
+  repository.
+- A bundle of unpushed commits leaves out refs that lead to nothing else, so
+  `git/packed-refs` has all of them, and `needed_commits` compares the two. `BaseMissing` means
+  that the repository given for the rest lacks something. The source of truth is the user's
+  config (`load_project_settings`). Never read such a setting from the Project.
 
 ### Git state beside the history (`saved_state.py`, `state_saver.py`, `state_restorer.py`, `git_settings.py`)
 
@@ -259,8 +287,11 @@ binary in `tmp_path` and skip if it's missing.
   branch. Aliases can't be there, because `-c` in one sets anything. What isn't listed is put
   beside the repository, turned off.
 - `without_secrets` cleans every setting before it is saved, also in an encrypted Archive.
-- What can't be saved of one Checkout is a problem. Stashes that can't be read stop the backup,
-  as a damaged history does.
+- What can't be saved of one Checkout is a problem. If stashes can't be read, git can't use the
+  repository.
+- `accept_filtered` makes git take restored files behind a filter for unchanged, with a
+  stand-in filter that prints what the index has. An empty `process` breaks a set `clean`, so
+  leave `process` alone.
 - `git status --porcelain=v2` of the original and the restored Checkout must be the same. The
   tests compare them for each kind of state.
 
@@ -299,7 +330,8 @@ binary in `tmp_path` and skip if it's missing.
 - `compare_history` rebuilds the history in the private directory, and then lets that
   repository borrow the Project's objects with `borrow_objects`. Nothing may write an object to
   it from then on, because git would set the time of the same object in the Project. Commands
-  that write, such as `load_index`, come before.
+  that write, such as `load_index`, come before. An Archive with only unpushed commits borrows
+  them from the start, and `load_index` writes no objects.
 - Commits are looked for from `_tips`, the commits of everything in the Project that leads to
   some. What only a reflog has counts as missing. Tips go to git through stdin, since there can
   be thousands.
@@ -375,8 +407,10 @@ binary in `tmp_path` and skip if it's missing.
   blocks every transport, because a partial clone fetches missing objects on demand. It
   removes the variables in `_GIT_REPO_ENV` from the environment, so running from a git hook
   queries the right repo.
-- git still runs the repository's own filters (`filter.<name>.clean`) when it has to compare
-  a file's content. What such a program writes is outside private-sync's control.
+- `git status` runs filters (`filter.<name>.clean`) when it has to compare a file whose time
+  changed, and those of Git LFS can write into `.git`. Pass `without_filters` in `settings` to
+  every command that compares files. `_look_at_filtered` in `checkout.py` then decides what a
+  difference means.
 - git skips a damaged `.git` directory and uses a parent repository instead.
   `check_checkout` turns that into a `GitError`, so call it before other commands.
 - `git status` doesn't report edits to files flagged `skip-worktree` or `assume-unchanged`.

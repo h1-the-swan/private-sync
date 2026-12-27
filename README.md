@@ -392,7 +392,9 @@ them from standard input. They take the place of the Project's own Rules file, a
 
 None of these change the exit code:
 
-- a history over 500 MB
+- a history over 500 MB, which makes every Archive slow to upload or copy. If most of it is
+  on a remote, the output has the lines for the config that
+  [leave that part out](#unusual-repositories)
 - a Rule that matches no file, matches only tracked files without changes, or is always
   overridden by later Rules
 - SQLite databases, with the Cut-offs that leave them out. They are recognised by their first
@@ -408,7 +410,9 @@ The exit code is 0 if there are no problems, 1 if the preview shows a problem th
 leave a backup incomplete, and 2 if the path can't be previewed. These are problems:
 
 - a file or directory that can't be read
-- a repository where git fails. Its files are then treated like those of a plain directory
+- a repository that git [can't use](#unusual-repositories). Its files are then treated like
+  those of a plain directory. `preview` doesn't notice every kind of damage that `backup`
+  finds, because it doesn't read all of the history
 - a worktree that git knows of but whose files can't be found, because it was deleted, moved
   or is on a drive that isn't mounted. `git worktree prune` makes git forget deleted ones,
   and `git worktree repair` records a new location
@@ -545,18 +549,56 @@ leaves it incomplete, and 2 if nothing was saved. The problems are the ones `pre
 and also:
 
 - a file that changed while it was copied. The copy may mix old and new content
-- tracked files that go through a git filter, such as Git LFS. Only what git stores in their
-  place is saved so far
 - git state other than the history that can't be read, such as a damaged index
 
 A file deleted before it could be copied is a note, and so is a database that the Cut-off
-leaves out. They don't change the exit code. So far, `backup` refuses shallow and
-partial clones and repositories where git can't read the history, unless `--through unsaved`
-leaves the history out.
+leaves out. They don't change the exit code.
 
-While a Project's history is bundled, a temporary copy of it is kept in a private directory
-under `~/.cache/private-sync` (or `$XDG_CACHE_HOME/private-sync`), which needs that much
-space.
+While a Project's history is bundled and the bundle is checked, two temporary copies of it are
+kept in a private directory under `~/.cache/private-sync` (or `$XDG_CACHE_HOME/private-sync`),
+which needs that much space.
+
+#### Unusual Repositories
+
+Nothing here contacts a remote, and none of your git filters are run.
+
+**Files behind a git filter**, such as those of Git LFS or git-crypt, are saved as they are on
+disk, with their full or decrypted content. They are assigned to Layers like gitignored files,
+because git's history has only what the filter made of them. Built-in ignores don't apply to
+them, and Rules do. git can't tell without the filter whether such a file was edited if its
+time has changed. It is then in `unsaved`, unless it is a Git LFS file with the size and
+checksum that git has stored. What Git LFS or git-crypt keeps in the git directory, such as
+the large files of other branches or the key, isn't saved.
+
+**Shallow and partial clones** are saved without the part of the history that they lack.
+`NOT-INCLUDED.md` names the remotes that have it. A partial clone can also lack the content of
+files that you have deleted here. `restore` lists them as a problem.
+
+**A repository that git can't use**, because of a missing object, a damaged config or a `.git`
+that leads nowhere, for example, is a problem with exit code 1. The Archive then has a copy of
+the git directory without passwords, and all files, split by size like gitignored ones. The
+output says what git said. This also happens if git refuses a repository because another user
+owns it, which `git config --global --add safe.directory <path>` changes. If git isn't
+installed at all, only plain directories can be previewed or backed up.
+
+**Only the commits on no remote.** By default, an Archive has the whole history and needs no
+remote. For a Project with a very large history that is also on a remote, you can leave that
+part out. Add this to the config:
+
+```toml
+[projects."~/code/big"]
+only_unpushed_commits = true
+```
+
+The path is that of the Project: its main checkout or bare repository. A setting like this in
+the Project's own files has no effect. `preview` and `backup` say whether it is in use. It
+needs a remote with a URL and remote-tracking branches, and doesn't apply to shallow and
+partial clones.
+
+**A restore then needs the remote.** What is on it is known from your last fetch or push. If
+someone has deleted a branch there since, or overwritten it with a force push, the Archive
+doesn't have those commits, and they may be lost. Run `git fetch` before a backup to be sure.
+[Restore](#restore-with-the-remote) has the commands.
 
 #### Several Projects in One Run
 
@@ -652,7 +694,9 @@ private-sync verify ARCHIVE --key private-sync-key.txt
 This unpacks an Archive to a temporary directory, compares every file with the checksums in
 its manifest, rebuilds the git history, runs `git fsck` on it and compares the refs. It also
 rebuilds the index of each checkout, and names operations such as a rebase that were in
-progress. It leaves nothing behind. An Archive made with `encrypt = false` needs no `--key`.
+progress. If the Archive has [only the commits on no remote](#unusual-repositories), the history
+is checked only with `--history-from`, as for a [restore](#restore-with-the-remote). It leaves
+nothing behind. An Archive made with `encrypt = false` needs no `--key`.
 The key file can also be a pipe, such as `--key <(your-password-manager ...)`.
 
 | Exit code | Meaning |
@@ -717,12 +761,38 @@ These differ from the original:
 - Hooks and many git settings have no effect until you turn them on.
 - Directories can always be written to by you, also if they were read-only.
 - Files that ran with the rights of their owner or group (setuid and setgid) lose that.
-- Committed files without changes have the modification time of the restore. Files that go
-  through a git filter, such as Git LFS, have what git stores until you run the filter.
+- Committed files without changes have the modification time of the restore.
+- Files behind a git filter have the content they had, but the filter isn't set up. Until you
+  do that, for example with `git lfs install`, git may show them as changed once you touch
+  them.
+- Of a repository that git couldn't use, you get what can be used: objects, branches, reflogs
+  and staged content. Refs to missing commits are left out and listed. The rest of the git
+  directory is in `~/restored/api-not-in-effect/git-directory`, where git doesn't take it for
+  a repository.
 
 Restoring and verifying run nothing that is in the Archive, and use none of your git settings,
 hooks or filters. An Archive can still hold programs, as any repository can. If you don't know
 where one comes from, look at it before you use what is in it.
+
+#### Restore With the Remote
+
+An Archive with [only the commits on no remote](#unusual-repositories) needs the others.
+private-sync contacts no remote, so clone it first, and name the clone:
+
+```bash
+git clone --mirror git@example.com:me/big.git base.git
+private-sync restore ARCHIVE ~/restored --key private-sync-key.txt --history-from base.git
+```
+
+All branches, tags and other refs are then as they were, wherever those of the remote are now.
+Nothing in the clone changes, and you can delete it afterwards. Any other clone with the needed
+commits works too.
+
+Without `--history-from`, or if the clone lacks commits that yours build on, you get only the
+saved files, with exit code 1. The output names the remotes and the commits. A remote may still
+have a commit that no branch leads to: try `git -C base.git fetch origin COMMIT`. If just a
+branch without work of yours is gone from the remote, everything else is restored, and the
+branch is listed.
 
 #### Git Settings and Hooks
 
@@ -797,7 +867,7 @@ what you need. Paste it into bash or zsh.
 | Exit code | Meaning |
 |---|---|
 | 0 | the Archive was compared, whether or not there are differences |
-| 1 | it was compared, but the list may be incomplete, because the Archive was saved with a problem or a file here can't be read |
+| 1 | it was compared, but the list may be incomplete, because the Archive was saved with a problem, a file here can't be read, or commits that the Archive builds on aren't here |
 | 2 | it couldn't be compared |
 
 Like `verify`, it works in `~/.cache/private-sync`. It needs room there for about twice the size
@@ -855,6 +925,10 @@ An Archive holds:
 - `main/` and `worktrees/<name>/`: the saved files of each checkout
 - `git/history.bundle`: a [git bundle](https://git-scm.com/docs/git-bundle) with every
   branch, tag and other ref, the commit of each detached HEAD, all stashes and staged content
+- `git/objects/`, `git/packed-refs` and `git/shallow`, in place of the bundle: git's own files,
+  for a shallow or partial clone
+- `git/directory/`, in place of everything else in `git/`: a copy of the git directory, if git
+  couldn't use it
 - `git/config`, `git/hooks/` and `git/info/`: git's config without passwords, hooks, and the
   files `exclude` and `attributes`
 - `git/main/` and `git/worktrees/<name>/`: what git knows of each checkout, such as which files
