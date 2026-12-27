@@ -327,7 +327,7 @@ def test_forged_object_files(
     name: str, clone: Callable[..., Path], tmp_path: Path, backups: Backups
 ) -> None:
     repo = clone("--depth=2")
-    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.without_encryption()
     forgery = Forgery(backups.run(repo).archive)
     content = str(tmp_path).encode()
     forgery.add(f"git/{name}", content)

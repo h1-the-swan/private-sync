@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 # Raise this whenever `assign`, or how its facts are found, changes a file's Layer.
-ASSIGNMENT_RULES_VERSION = 3
+ASSIGNMENT_RULES_VERSION = 4
 
 # Files below these sizes, in bytes, are small enough for `small-private`.
 SMALL_FILE_LIMIT = 16 * 1024
@@ -58,6 +58,8 @@ class GitState(StrEnum):
     CLEAN = "tracked and unchanged"
     # git stores what a filter makes of the file, which can be a mere reference to it.
     FILTERED = "tracked and unchanged, but git stores it through a filter"
+    # As with line endings, which git may store and write in another form.
+    CONVERTED = "tracked and unchanged, but a checkout would write other bytes"
     # As in a partial clone, which gets such content when it needs it.
     REMOTE_ONLY = "tracked and unchanged, but only a remote has it"
     GITIGNORED = "gitignored"
@@ -74,9 +76,9 @@ _UNSAVED_STATES = (
     GitState.POSSIBLY_MODIFIED,
 )
 
-# Files that git tracks, though the history here doesn't have their content. Someone
+# Files that git tracks, though the history here doesn't have these bytes. Someone
 # chose to track them, so a name that is usually not worth saving doesn't count.
-_ONLY_ON_DISK = (GitState.FILTERED, GitState.REMOTE_ONLY)
+_ONLY_ON_DISK = (GitState.FILTERED, GitState.CONVERTED, GitState.REMOTE_ONLY)
 
 
 @dataclass(frozen=True, slots=True)

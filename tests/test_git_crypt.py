@@ -27,10 +27,6 @@ def repo(home: Path) -> Path:
     return repo
 
 
-def without_encryption(backups: Backups) -> None:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
-
-
 def damage(repo: Path) -> None:
     (repo / ".git" / "HEAD").unlink()
 
@@ -71,7 +67,7 @@ def test_keys_are_saved_in_an_encrypted_archive(
 def test_keys_are_left_out_of_an_archive_without_encryption(
     repo: Path, tmp_path: Path, backups: Backups
 ) -> None:
-    without_encryption(backups)
+    backups.without_encryption()
 
     run = backups.run(repo)
 
@@ -107,7 +103,7 @@ def test_damaged_repository_in_an_archive_without_encryption(
     for place in ("modules/lib", "worktrees/linked"):
         write(repo / ".git" / place / "git-crypt/keys/default", SECRET)
     damage(repo)
-    without_encryption(backups)
+    backups.without_encryption()
 
     run = backups.run(repo)
 

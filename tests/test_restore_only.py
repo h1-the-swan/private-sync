@@ -146,7 +146,7 @@ def test_symlinks_are_kept_as_they_are(
 def test_files_that_are_not_wanted_are_checked_too(
     repo: Path, tmp_path: Path, backups: Backups
 ) -> None:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.without_encryption()
     original = backups.run(repo).archive
     for change in (
         lambda forgery: forgery.replace("main/.env", b"TOKEN=2"),

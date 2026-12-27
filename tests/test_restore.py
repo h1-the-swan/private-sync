@@ -265,7 +265,7 @@ def test_plain_directory(
     encrypt: bool, home: Path, tmp_path: Path, backups: Backups
 ) -> None:
     if not encrypt:
-        backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+        backups.without_encryption()
     write(home / "notes" / "sub" / "a.md", "text")
     write(home / "notes" / "large.bin", BINARY)
     archive = backups.run(home / "notes").archive

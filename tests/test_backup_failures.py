@@ -85,7 +85,7 @@ def test_full_target_leaves_nothing(
     encrypt: bool, project: Path, backups: Backups
 ) -> None:
     if not encrypt:
-        backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+        backups.without_encryption()
     limits = resource.getrlimit(resource.RLIMIT_FSIZE)
     resource.setrlimit(resource.RLIMIT_FSIZE, (MB, limits[1]))
     try:

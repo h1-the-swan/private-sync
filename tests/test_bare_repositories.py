@@ -20,7 +20,7 @@ TITLE = "Problems while restoring"
 
 @pytest.fixture(autouse=True)
 def _unencrypted(backups: Backups) -> None:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
 
 
 def make_bare(place: Path) -> Path:

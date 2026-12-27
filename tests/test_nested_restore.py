@@ -448,7 +448,7 @@ def test_damaged_objects_of_a_nested_repository_fail_the_check(
     repo: Path, tmp_path: Path, backups: Backups, library: Path
 ) -> None:
     commit(clone(library, repo / "lib"), "local.txt", "mine")
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
     forgery = Forgery(backups.run(repo).archive)
     names = [entry.name for entry, _ in forgery.entries]
     assert any(name.startswith("nested/1/git/objects/pack/") for name in names)

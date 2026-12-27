@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from private_sync.backup_record import Backup, SavedNested, SavedRepository
 from private_sync.checkout import CheckoutScan, Notice
+from private_sync.conversions import CHECKOUT_SETTINGS
 from private_sync.damaged_repository import object_format
 from private_sync.git_crypt import saved_keys
 from private_sync.git_directory_copy import GitDirectoryCopy
@@ -30,6 +31,7 @@ from private_sync.saved_state import (
     INTENT_TO_ADD,
     LFS_CHECKED_OUT,
     LFS_OBJECTS,
+    MODES,
     NOT_ON_DISK,
     SKIP_WORKTREE,
     SPARSE_CHECKOUT,
@@ -277,7 +279,11 @@ def _repository(place: _Place, git: GitRecord) -> list[str]:
     what = "bare repository" if is_bare else "main checkout"
     # From the directory that the commands below change to.
     above = "/".join([".."] * (place.root.count("/") + 1))
-    commands = []
+    assert saved.umask is not None
+    commands = [
+        "# What new files keep from others is as it was in this repository.",
+        f"umask {saved.umask:03o}",
+    ]
     if git.only_unpushed:
         commands += _join_remote(place, git)
     elif saved.bundle is not None:
@@ -481,13 +487,22 @@ def _fill_checkout(
         if _filters(repository, worktree):
             commands.append("# Some files go through a git filter, which isn't run.")
             without_filters = f"{_WITHOUT_FILTERS} "
+        settings = "".join(
+            f" -c {name}={value}" for name, value in CHECKOUT_SETTINGS.items()
+        )
         commands.append(
-            f"{without_filters}{git} checkout-index --all"
+            f"{without_filters}{git}{settings} checkout-index --all"
             f"{'' if keeps_files else ' --force'} --index --quiet"
             # It goes on after a file that is there, or whose content only the remote
             # has.
             + (" 2>/dev/null || true" if is_partial or keeps_files else "")
         )
+    if path := saved(FILTERED):
+        commands += [
+            "# Make git forget the size of files that a copy may take the place of.",
+            f"xargs -0 {git} --literal-pathspecs ls-files --stage -z -- <{path} |",
+            f"  {git} update-index -z --index-info",
+        ]
     if path := saved(INTENT_TO_ADD):
         commands.append(
             f"{git} --literal-pathspecs reset --quiet --intent-to-add "
@@ -495,6 +510,11 @@ def _fill_checkout(
             f"$({git} hash-object -t tree /dev/null) <{path}"
         )
     commands += _remove_deleted(repository, worktree, place)
+    if path := saved(MODES):
+        commands += [
+            "# Modes that git doesn't record.",
+            f"(cd {script_word(place)} && xargs -0 -n 2 chmod --) <{path}",
+        ]
     for name in (SKIP_WORKTREE, ASSUME_UNCHANGED):
         if path := saved(name):
             commands.append(f"{git} update-index -z --{name} --stdin <{path}")
@@ -530,7 +550,8 @@ def _accept_filtered(repository: _Place, worktree: str | None, place: str) -> li
     if not repository.has(f"{checkout_directory(worktree)}/{FILTERED}"):
         return []
     path = f"{repository.files_of(worktree)}/{FILTERED}"
-    stand_ins = [
+    stand_ins = ["-c", "core.autocrlf=input"]
+    stand_ins += [
         word
         for name in _filters(repository, worktree)
         if "=" not in name  # `-c` can't have it.
@@ -539,8 +560,8 @@ def _accept_filtered(repository: _Place, worktree: str | None, place: str) -> li
     refresh = ["--literal-pathspecs", "add", "--refresh"]
     refresh += ["--pathspec-from-file=-", "--pathspec-file-nul"]
     return [
-        "# These files didn't differ from what git has of them, which only the filter",
-        "# could show. Until you set it up, git may say that they do.",
+        "# These files didn't differ from what git has of them in another form. Until",
+        "# their filter or your settings are set up, git may say that they do.",
         f"{_WITHOUT_FILTERS} {_command('git', '-C', place, *stand_ins, *refresh)} "
         f"<{script_word(path)} || true",
     ]

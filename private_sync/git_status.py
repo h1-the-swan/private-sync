@@ -362,7 +362,7 @@ def filters_and_promisors(repo_path: Path) -> tuple[list[str], list[str]]:
     `without_filters`.
     """
     pattern = rf"^filter\..*\.(clean|process)$|{_PROMISOR}"
-    values = _config_values(repo_path, pattern)
+    values = config_values(repo_path, pattern)
     names = (
         key.split(".", 1)[1].rpartition(".")[0]
         for key in values
@@ -486,7 +486,7 @@ def remote_urls(repo_path: Path) -> dict[str, str]:
 def remotes_and_promisors(repo_path: Path) -> tuple[dict[str, str], list[str]]:
     """What `remote_urls` returns, and the names of the remotes that a partial clone can
     get missing objects from."""
-    values = _config_values(repo_path, rf"^remote\..*\.url$|{_PROMISOR}")
+    values = config_values(repo_path, rf"^remote\..*\.url$|{_PROMISOR}")
     urls = {
         key.removeprefix("remote.").removesuffix(".url"): without_credentials(found[0])
         for key, found in values.items()
@@ -538,7 +538,7 @@ def hide_credentials(text: str) -> str:
     return re.sub(r"(://[^\s'\"?#]*[?#])[^\s'\"]+", r"\1[removed]", text)
 
 
-def _config_values(repo_path: Path, pattern: str) -> dict[str, list[str]]:
+def config_values(repo_path: Path, pattern: str) -> dict[str, list[str]]:
     """The values of all git settings whose lower-case name matches a pattern."""
     try:
         output = run_git(repo_path, "config", "-z", "--get-regexp", pattern)

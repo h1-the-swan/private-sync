@@ -147,7 +147,7 @@ def test_key_and_archive_in_the_command(
     assert "--key KEY-FILE " in command(outcome)
     assert "Put your key file for KEY-FILE" in outcome.out
 
-    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.without_encryption()
     archive = backups.run(there).archive
     outcome = backups.outcome("compare", str(archive), str(here))
     assert "--key" not in command(outcome)
@@ -274,7 +274,7 @@ def test_replaced_objects_and_foreign_paths(
     git(there, "replace", "HEAD", old)
     write(here / "secret.txt", "secret")
     (here / "way").symlink_to("/etc")
-    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.without_encryption()
     forgery = Forgery(backups.run(there).archive)
     forgery.add_file("main/way/hostname", b"x")
 

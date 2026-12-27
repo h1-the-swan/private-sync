@@ -76,6 +76,7 @@ def _project(saved: SavedRepository, name: str) -> dict:
         "path": str(project.root),
         "kind": project.kind,
         "git_directory": project.git_directory and str(project.git_directory),
+        "umask": None if saved.umask is None else f"{saved.umask:03o}",
     }
 
 

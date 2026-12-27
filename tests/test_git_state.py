@@ -711,7 +711,7 @@ def test_secrets_in_the_config_are_left_out(
     encrypt: bool, repo: Path, linked: Path, tmp_path: Path, backups: Backups
 ) -> None:
     if not encrypt:
-        backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+        backups.without_encryption()
     git(repo, "config", "extensions.worktreeConfig", "true")
     settings = {
         "remote.origin.url": "https://me:s3cret@example.com/a.git",

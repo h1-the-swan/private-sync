@@ -85,6 +85,7 @@ def test_everything_is_saved_without_a_cut_off(
         "path": str(repo),
         "kind": "repository",
         "git_directory": str(repo / ".git"),
+        "umask": f"{~(repo / '.git').stat().st_mode & 0o077:03o}",
     }
     assert "main/node_modules/  (built-in ignore: node_modules)" in (
         unpacked.not_included
@@ -376,7 +377,7 @@ def test_names_are_never_reused(repo: Path, backups: Backups) -> None:
 def test_unencrypted_only_when_the_config_says_so(
     repo: Path, tmp_path: Path, backups: Backups
 ) -> None:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
 
     run = backups.run(repo)
 

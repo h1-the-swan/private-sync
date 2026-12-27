@@ -90,6 +90,8 @@ class Manifest:
     `file_layers` the name of the Layer of each. `git_files` holds the other files of
     git, as `saved_state` describes them.
 
+    `umask` is what the files of a repository keep from others, apart from exceptions.
+
     `nested` are the repositories in the Checkouts. Each has a manifest like that of an
     Archive, whose `directory` is the place of its files of git. `files` is empty there,
     because the Project has all of them. `files_of` tells which are whose.
@@ -101,6 +103,7 @@ class Manifest:
     path: str
     kind: str
     git_directory: str | None
+    umask: int
     layers: list[str]
     rules: str
     checkouts: list[SavedCheckout]
@@ -235,6 +238,7 @@ def _repository(
         "path": _absolute_path(project["path"]),
         "kind": _one_of(project["kind"], _KINDS),
         "git_directory": _optional(_absolute_path, project["git_directory"]),
+        "umask": _umask(project["umask"]),
         "checkouts": checkouts,
         "git": None if git is None else _git(git, checkouts, length),
         "bundle": None if bundle is None else _text(bundle["path"]),
@@ -558,6 +562,13 @@ def _absolute_path(value: object) -> str:
     if not re.match(r"/(?!/)", path) or "\0" in path or os.path.normpath(path) != path:
         raise _Invalid("a path isn't absolute")
     return path
+
+
+def _umask(value: object) -> int:
+    text = _optional(_text, value) or "000"
+    if not re.fullmatch("0[0-7][0-7]", text):
+        raise _Invalid("a umask isn't valid")
+    return int(text, 8)
 
 
 def _ref(value: object) -> str:

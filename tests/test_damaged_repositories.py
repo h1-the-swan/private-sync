@@ -414,7 +414,7 @@ def test_nothing_in_a_damaged_copy_runs_or_leads_elsewhere(
     write(dot_git / "refs" / "heads" / "bad..name", "0" * 40 + "\n")
     write(dot_git / "refs" / "heads" / "elsewhere", "ref: ../../outside\n")
     broken_ref(repo)
-    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.without_encryption()
     forgery = Forgery(backups.run(repo).archive)
     copy = "git/directory"
     for name, content in (
@@ -477,7 +477,7 @@ def test_symlink_in_the_copy_leads_to_another_repository(
 ) -> None:
     git(repo, "worktree", "add", "-q", str(home / "wt"), "other")
     missing_head(repo)
-    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.without_encryption()
     forgery = Forgery(backups.run(repo).archive)
     mine = make_repo(tmp_path / "mine", {"a.txt": "a"})
     write(mine / "staged.txt", "staged")

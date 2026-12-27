@@ -14,6 +14,8 @@ from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from private_sync.conversions import CHECKOUT_SETTINGS
+from private_sync.file_modes import read_modes, set_mode
 from private_sync.git_history import GitRecord, Head, Stash
 from private_sync.git_names import is_refused_in_index, is_remote_name
 from private_sync.git_settings import (
@@ -44,6 +46,7 @@ from private_sync.saved_state import (
     HOOKS,
     INDEX_CHANGES,
     INTENT_TO_ADD,
+    MODES,
     NOT_ON_DISK,
     SKIP_WORKTREE,
     SPARSE_CHECKOUT,
@@ -52,6 +55,8 @@ from private_sync.saved_state import (
 
 # As a git filter, this prints what the index has for a file.
 STORED_CONTENT = "git cat-file blob :%f"
+# With this, git compares a file as if it had LF in place of each CR LF.
+_ANY_LINE_ENDING = {"core.autocrlf": "input"}
 
 HOW_TO_TURN_ON = "HOW-TO-TURN-ON.txt"
 # Has what git couldn't use of a damaged repository.
@@ -188,11 +193,13 @@ class TreeMissing(GitError):
 class LoadedIndex:
     """The entries of a restored index. `missing` are the paths whose content isn't
     there, which is possible only in a partial clone. `refused` are paths that aren't in
-    it, because git takes a name in them for `.git`."""
+    it, because git takes a name in them for `.git`. `modes` are those of files that
+    don't have the usual one."""
 
     entries: list[IndexEntry]
     missing: set[str]
     refused: list[str]
+    modes: dict[str, int]
 
 
 def load_index(
@@ -227,6 +234,12 @@ def load_index(
         for name in (INTENT_TO_ADD, SKIP_WORKTREE, ASSUME_UNCHANGED, NOT_ON_DISK)
         for path in _paths(files / name)
     }
+    try:
+        modes = read_modes(_read(files / MODES))
+    except ValueError as exc:
+        raise GitError(f"the list of modes in the Archive is damaged: {exc}") from exc
+    modes = {it: mode for it, mode in modes.items() if not is_refused_in_index(it)}
+    listed |= modes.keys()
     if not listed <= {entry.path for entry in entries}:
         raise GitError("the lists of staged files in the Archive don't agree")
     intended = set(_paths(files / INTENT_TO_ADD))
@@ -242,7 +255,7 @@ def load_index(
     if missing and not is_partial:
         raise GitError("the history lacks some of the staged content")
     paths = {entry.path for entry in entries if entry.object_id in missing}
-    return LoadedIndex(entries, paths, sorted(refused))
+    return LoadedIndex(entries, paths, sorted(refused), modes)
 
 
 def _read_tree(directory: Path, commit: str | None) -> set[str]:
@@ -340,15 +353,18 @@ def check_out(
     left_out = {*saved, *_paths(files / NOT_ON_DISK), *_paths(files / INTENT_TO_ADD)}
     lacking = sorted(index.missing - left_out)
     left_out |= index.missing
+    from_history = [
+        entry.path
+        for entry in index.entries
+        if not entry.stage and entry.path not in left_out
+    ]
     _change_index(
-        place,
-        [
-            entry.path
-            for entry in index.entries
-            if not entry.stage and entry.path not in left_out
-        ],
+        place, from_history,
         "checkout-index", "--force", "--index", "--quiet", "-z", "--stdin",
+        settings=CHECKOUT_SETTINGS,
     )  # fmt: skip
+    for path in index.modes.keys() & set(from_history):
+        set_mode(place / path, index.modes[path])
     empty_tree = run_git(place, "hash-object", "-t", "tree", "--stdin", isolated=True)
     _change_index(
         place, _paths(files / INTENT_TO_ADD),
@@ -363,10 +379,11 @@ def check_out(
 
 
 def accept_filtered(place: Path, files: Path, saved: Collection[str]) -> None:
-    """Make git take restored files that go through a filter for unchanged.
+    """Make git take restored files for unchanged that it stores in another form.
 
-    That is what they were, but only the filter could show it, and nothing of an Archive
-    may be run. So a stand-in gives git what it has stored for each file.
+    That is what they were, but for some only a filter could show it, and nothing of an
+    Archive may be run. So a stand-in gives git what it has stored for each file. Others
+    need the settings of the user to have their line endings converted.
     """
     # git doesn't compare a file with one of these flags, and refuses to refresh it.
     flagged = {*_paths(files / SKIP_WORKTREE), *_paths(files / ASSUME_UNCHANGED)}
@@ -374,12 +391,13 @@ def accept_filtered(place: Path, files: Path, saved: Collection[str]) -> None:
     paths = [path for path in listed if path in saved and path not in flagged]
     if not paths:
         return
-    names = set(filter_attributes(place, paths, isolated=True).values())
-    if names:
+    filters = filter_attributes(place, paths, isolated=True)
+    stand_ins = {f"filter.{it}.clean": STORED_CONTENT for it in filters.values()}
+    converted = [path for path in paths if path not in filters]
+    for some, settings in ((list(filters), stand_ins), (converted, _ANY_LINE_ENDING)):
         _change_index(
-            place, paths, "--literal-pathspecs", "add", "--refresh",
-            "--pathspec-from-file=-", "--pathspec-file-nul",
-            settings={f"filter.{name}.clean": STORED_CONTENT for name in names},
+            place, some, "--literal-pathspecs", "add", "--refresh",
+            "--pathspec-from-file=-", "--pathspec-file-nul", settings=settings,
         )  # fmt: skip
 
 

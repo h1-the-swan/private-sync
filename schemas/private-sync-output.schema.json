@@ -1495,6 +1495,10 @@
           "description": "Tracked and without changes, but git stores what a filter makes of it, such as that of Git LFS"
         },
         {
+          "const": "converted",
+          "description": "Tracked and without changes, but a checkout would write other bytes, such as other line endings"
+        },
+        {
           "const": "remote-only",
           "description": "Tracked and without changes, but this is a partial clone that doesn't have its content in the history"
         },

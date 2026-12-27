@@ -398,7 +398,7 @@ def test_content_that_does_not_match_its_checksum(
     repo: Path, store: Store, tmp_path: Path, backups: Backups
 ) -> None:
     store.commit("big.bin", b"\0good")
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
     forgery = Forgery(backups.run(repo).archive)
     name = checksum(b"\0good")
     forgery.replace(f"git/lfs/objects/{name[:2]}/{name[2:4]}/{name}", b"\0evil")

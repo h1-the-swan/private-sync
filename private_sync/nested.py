@@ -20,7 +20,6 @@ from private_sync.checkout import (
     IgnoredPath,
     NestedPlace,
     Notice,
-    ScannedFile,
     scan_checkout,
 )
 from private_sync.discovery import is_git_directory
@@ -164,12 +163,7 @@ def _merge(outer: CheckoutScan, own: CheckoutScan) -> list[NestedPlace]:
     def there(path: str) -> str:
         return f"{inside}/{path}" if path else inside
 
-    outer.files += [
-        ScannedFile(
-            there(it.path), it.facts, it.assignment, it.modified_ns, it.lfs_object
-        )
-        for it in own.files
-    ]
+    outer.files += [replace(it, path=there(it.path)) for it in own.files]
     outer.ignored += [IgnoredPath(there(it.path), it.assignment) for it in own.ignored]
     outer.problems += [replace(it, path=there(it.path)) for it in own.problems]
     outer.notes += [replace(it, path=there(it.path)) for it in own.notes]

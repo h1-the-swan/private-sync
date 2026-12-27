@@ -33,7 +33,7 @@ def repo(home: Path) -> Path:
 
 @pytest.fixture
 def forgery(repo: Path, backups: Backups) -> Forgery:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
     return Forgery(backups.run(repo).archive)
 
 
@@ -226,7 +226,7 @@ def test_strings_that_could_become_paths_or_options(
 def test_worktree_in_a_place_where_git_looks_for_programs(
     home: Path, tmp_path: Path, backups: Backups, repo: Path
 ) -> None:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
     bare = home / "all" / ".bare"
     git(home, "clone", "-q", "--bare", str(repo), str(bare))
     write(bare.parent / ".git", "gitdir: ./.bare\n")
@@ -302,19 +302,6 @@ def test_text_cannot_control_the_terminal(
 # What the Archive holds of git beside the history.
 
 
-def add_git_file(forgery: Forgery, path: str, content: bytes, **settings: str) -> None:
-    """Add a file below `git/`, or replace one, with a checksum that fits."""
-    forgery.remove(path)
-    forgery.add(path, content, **settings)
-    target = settings.get("linkname")
-    listed = [item for item in forgery.manifest["git"]["files"] if item["path"] != path]
-    listed.append({
-        "path": path, "size": len(content), "link_target": target,
-        "sha256": None if target else sha256(content).hexdigest(),
-    })  # fmt: skip
-    forgery.change_manifest(lambda manifest: manifest["git"].update(files=listed))
-
-
 @pytest.mark.parametrize(
     "name",
     [
@@ -340,7 +327,7 @@ def add_git_file(forgery: Forgery, path: str, content: bytes, **settings: str) -
     ],
 )
 def test_git_files_with_other_names(name: str, forgery: Forgery, rejected) -> None:
-    add_git_file(forgery, name, b"evil")
+    forgery.add_git_file(name, b"evil")
 
     assert "a file of git has the wrong name" in rejected(forgery)
 
@@ -361,7 +348,7 @@ def test_git_files_that_are_symlinks(
     name: str, tmp_path: Path, forgery: Forgery, rejected
 ) -> None:
     target = str(tmp_path / "outside" / "mine.txt")
-    add_git_file(forgery, name, b"", type=tarfile.SYMTYPE, linkname=target)
+    forgery.add_git_file(name, b"", type=tarfile.SYMTYPE, linkname=target)
     forgery.change_manifest(
         lambda manifest: next(
             item for item in manifest["git"]["files"] if item["path"] == name
@@ -389,7 +376,7 @@ def test_list_of_objects_that_names_something_else(
 ) -> None:
     new = sha256(b"new").hexdigest()
     content = listed.format(evil=EVIL, new=new).encode()
-    add_git_file(forgery, "git/lfs/checked-out", content)
+    forgery.add_git_file("git/lfs/checked-out", content)
 
     # `compare` doesn't use it.
     error = rejected(forgery, by_compare=False)
@@ -406,9 +393,9 @@ def test_staged_paths_that_lead_out(
 ) -> None:
     blob = git(repo, "rev-parse", "HEAD:a.txt").strip()
     line = f"100755 {blob} 0\t{path}\0"
-    add_git_file(forgery, "git/main/index", line.encode())
+    forgery.add_git_file("git/main/index", line.encode())
     if flag is not None:
-        add_git_file(forgery, f"git/main/{flag}", f"{path}\0".encode())
+        forgery.add_git_file(f"git/main/{flag}", f"{path}\0".encode())
 
     assert "nothing was restored" in rejected(forgery)
 
@@ -417,14 +404,14 @@ def test_staged_paths_that_lead_out(
 def test_lists_with_paths_that_are_not_staged(
     name: str, forgery: Forgery, rejected
 ) -> None:
-    add_git_file(forgery, f"git/main/{name}", b"../../outside/mine.txt\0")
+    forgery.add_git_file(f"git/main/{name}", b"../../outside/mine.txt\0")
 
     error = rejected(forgery, by_compare=False)
     assert "the lists of staged files in the Archive don't agree" in error
 
 
 def test_staged_content_that_is_missing(forgery: Forgery, rejected) -> None:
-    add_git_file(forgery, "git/main/index", b"100644 " + b"1" * 40 + b" 0\tb.txt\0")
+    forgery.add_git_file("git/main/index", b"100644 " + b"1" * 40 + b" 0\tb.txt\0")
 
     assert "the history lacks some of the staged content" in rejected(forgery)
 
@@ -446,7 +433,7 @@ def test_stashes_that_do_not_fit(
 ) -> None:
     write(repo / "a.txt", "stashed")
     git(repo, "stash")
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
     forgery = Forgery(backups.run(repo).archive)
     forgery.change_manifest(
         lambda manifest: manifest["git"]["stashes"][0].update(change)
@@ -495,11 +482,11 @@ def test_settings_and_hooks_have_no_effect(
 	worktreeConfig = true
 """
     script = f"#!/bin/sh\n{program}\n".encode()
-    add_git_file(forgery, "git/config", config.encode())
-    add_git_file(forgery, "git/worktrees/linked/config.worktree", config.encode())
-    add_git_file(forgery, "git/info/attributes", b"* filter=x merge=x diff=x\n")
+    forgery.add_git_file("git/config", config.encode())
+    forgery.add_git_file("git/worktrees/linked/config.worktree", config.encode())
+    forgery.add_git_file("git/info/attributes", b"* filter=x merge=x diff=x\n")
     for name in ("post-checkout", "post-index-change", "reference-transaction"):
-        add_git_file(forgery, f"git/hooks/{name}", script, mode=0o755)
+        forgery.add_git_file(f"git/hooks/{name}", script, mode=0o755)
     archive = forgery.write(tmp_path / "forged.tar.gz")
 
     assert backups.verify(archive).code == 0
@@ -557,7 +544,7 @@ def test_remotes_whose_names_are_options(
 [extensions]
 	partialClone = "{name}"
 """
-    add_git_file(forgery, "git/config", config.encode())
+    forgery.add_git_file("git/config", config.encode())
     if is_listed:
         remotes = [{"name": name, "url": str(remote)}]
         forgery.change_manifest(lambda it: it["git"].update(remotes=remotes))
@@ -595,7 +582,7 @@ def test_remote_inside_the_restored_files(
     config = REMOTE.format(name="origin", url="assets", promisor="true")
     config += REMOTE.format(name="file", url="file://assets", promisor="true")
     config += "[push]\n\tdefault = current\n[remote]\n\tpushDefault = origin\n"
-    add_git_file(forgery, "git/config", config.encode())
+    forgery.add_git_file("git/config", config.encode())
     remotes = [{"name": "origin", "url": "assets"}]
     forgery.change_manifest(lambda it: it["git"].update(remotes=remotes))
     script = f"#!/bin/sh\ntouch '{ran}'\n".encode()

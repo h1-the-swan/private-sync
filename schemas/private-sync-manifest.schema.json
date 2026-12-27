@@ -608,7 +608,8 @@
         "name",
         "path",
         "kind",
-        "git_directory"
+        "git_directory",
+        "umask"
       ],
       "properties": {
         "name": {
@@ -627,6 +628,13 @@
         },
         "git_directory": {
           "title": "Absolute path of the git directory that all Checkouts share, or null",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "umask": {
+          "title": "What the files of a repository usually keep from others, as three octal digits",
           "type": [
             "string",
             "null"

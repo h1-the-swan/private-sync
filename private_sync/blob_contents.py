@@ -54,11 +54,12 @@ def read_blobs(
     `sizes` has their sizes, by object id. Raises GitError, also in a partial clone that
     lacks one of them.
     """
-    for batch in _batches(sizes):
+    for batch in in_batches(sizes):
         yield from _contents(repository, batch, isolated)
 
 
-def _batches(sizes: Mapping[str, int]) -> Iterator[list[str]]:
+def in_batches(sizes: Mapping[str, int]) -> Iterator[list[str]]:
+    """The names of some content in groups that are small enough to hold in memory."""
     batch: list[str] = []
     total = 0
     for name, size in sizes.items():

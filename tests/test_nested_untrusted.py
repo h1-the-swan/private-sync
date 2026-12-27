@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import subprocess
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -21,7 +20,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def repo(home: Path, tmp_path: Path, backups: Backups) -> Path:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
     repo = make_repo(home / "api", {"a.txt": "a"})
     lib = clone(make_library(tmp_path / "library"), repo / "lib")
     commit(lib, "local.txt", "mine")
@@ -36,25 +35,6 @@ def forgery(repo: Path, backups: Backups) -> Forgery:
 
 def change_nested(forgery: Forgery, change) -> None:
     forgery.change_manifest(lambda it: change(it["nested_repositories"][0]))
-
-
-def add_git_file(
-    forgery: Forgery, path: str, content: bytes, **settings: object
-) -> None:
-    """Add a file of git to the nested repository, or replace it."""
-    name = f"nested/1/{path}"
-    if any(entry.name == name for entry, _ in forgery.entries):
-        forgery.replace(name, content)
-    else:
-        forgery.add(name, content, **settings)
-    saved = {"path": path, "size": len(content)}
-    saved["sha256"] = sha256(content).hexdigest()
-
-    def change(nested: dict) -> None:
-        files = nested["git"]["files"]
-        files[:] = [it for it in files if it["path"] != path] + [saved]
-
-    change_nested(forgery, change)
 
 
 def test_places_that_lead_out(
@@ -174,10 +154,10 @@ def test_settings_and_hooks_have_no_effect(
 	update = !{program}
 """
     script = f"#!/bin/sh\n{program}\n".encode()
-    add_git_file(forgery, "git/config", config.encode())
-    add_git_file(forgery, "git/info/attributes", b"* filter=x\n")
+    forgery.add_git_file("git/config", config.encode(), nested="nested/1")
+    forgery.add_git_file("git/info/attributes", b"* filter=x\n", nested="nested/1")
     for name in ("post-checkout", "post-index-change", "reference-transaction"):
-        add_git_file(forgery, f"git/hooks/{name}", script, mode=0o755)
+        forgery.add_git_file(f"git/hooks/{name}", script, mode=0o755, nested="nested/1")
     archive = forgery.write(tmp_path / "forged.tar.gz")
 
     assert backups.verify(archive).code == 0

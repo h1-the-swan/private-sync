@@ -10,6 +10,7 @@ from functools import cached_property
 from pathlib import Path
 
 from private_sync.built_in_ignores import ignored_directory, ignored_file
+from private_sync.conversions import Conversions
 from private_sync.discovery import is_git_directory, is_repo
 from private_sync.git_names import git_name_in, is_git_name, is_refused_in_index
 from private_sync.git_status import (
@@ -45,7 +46,8 @@ class ScannedFile:
     """A file or symlink in a Layer. `path` is relative to the Checkout, with "/".
 
     A file in the `history` Layer is covered by git's history and needs no copy.
-    `modified_ns` is its modification time, which is only for information. `lfs_object`
+    `modified_ns` is its modification time, and `mode` what `lstat` says. Neither has
+    an influence on the Layer. `lfs_object`
     is the SHA-256 of a file that git has only a Git LFS pointer to, if it is unchanged.
     """
 
@@ -53,6 +55,7 @@ class ScannedFile:
     facts: FileFacts
     assignment: Assignment
     modified_ns: int = field(compare=False)
+    mode: int = field(compare=False)
     lfs_object: str | None = None
 
 
@@ -194,6 +197,13 @@ def git_failure(error: GitError) -> Notice:
     return Notice(GIT_FAILED, "", f"git failed: {error}")
 
 
+_DIFFERENT_FROM_GIT = (
+    GitState.MODIFIED,
+    GitState.HIDDEN_EDIT,
+    GitState.UNTRACKED,
+)
+
+
 class _GitView:
     """What git says about the files of a Checkout. Raises GitError."""
 
@@ -240,6 +250,16 @@ class _GitView:
                 is_clean = self._states.get(entry.path) is GitState.CLEAN
                 if is_clean and entry.object_id not in here:
                     self._states[entry.path] = GitState.REMOTE_ONLY
+        clean = [
+            entry
+            for entry in entries
+            if entry.mode.startswith("100")
+            and self._states[entry.path] is GitState.CLEAN
+        ]
+        changed = {
+            path for path, state in self._states.items() if state in _DIFFERENT_FROM_GIT
+        }
+        self._conversions = Conversions(root, clean, changed)
         kept.update(
             path
             for path, state in self._states.items()
@@ -291,6 +311,10 @@ class _GitView:
         """
         pointer = self._pointers.get(path)
         return pointer.name if pointer and pointer.size == size else None
+
+    def is_converted(self, path: str, size: int) -> bool:
+        """Whether a restore would get other bytes than these for an unchanged file."""
+        return self._conversions.differs(path, size)
 
     def state(self, path: str) -> GitState | None:
         """The state of a file that git reports by name."""
@@ -537,6 +561,13 @@ class _Walk:
             return
 
         is_regular = stat.S_ISREG(info.st_mode)
+        if (
+            state is GitState.CLEAN
+            and self._git.is_converted(path, info.st_size)
+            # With `never`, the history has to do. It has the content in some form.
+            and (rule is None or rule.layer is not None)
+        ):
+            state = GitState.CONVERTED
         facts = FileFacts(
             git_state=state or directory.git_state,
             size=info.st_size,
@@ -561,7 +592,9 @@ class _Walk:
             self._check_name(path)
         lfs_object = self._git.lfs_object(path, info.st_size) if self._git else None
         self._scan.files.append(
-            ScannedFile(path, facts, assignment, info.st_mtime_ns, lfs_object)
+            ScannedFile(
+                path, facts, assignment, info.st_mtime_ns, info.st_mode, lfs_object
+            )
         )
         if (
             is_regular

@@ -38,7 +38,7 @@ def repo(home: Path) -> Path:
 
 @pytest.fixture
 def unencrypted(repo: Path, backups: Backups) -> Path:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    backups.without_encryption()
     return backups.run(repo).archive
 
 

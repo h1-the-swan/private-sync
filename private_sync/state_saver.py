@@ -8,10 +8,11 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from private_sync.checkout import CheckoutScan, Notice
+from private_sync.file_modes import modes_document, umask_of, usual_mode
 from private_sync.git_history import (
     INDEX,
     ExtraRef,
@@ -33,7 +34,7 @@ from private_sync.git_status import (
     run_git,
     without_filters,
 )
-from private_sync.layers import GitState
+from private_sync.layers import HISTORY, GitState
 from private_sync.paths import display_path
 from private_sync.plan import NestedPlan, Plan
 from private_sync.saved_state import (
@@ -46,6 +47,7 @@ from private_sync.saved_state import (
     HOOKS,
     INDEX_CHANGES,
     INTENT_TO_ADD,
+    MODES,
     NOT_ON_DISK,
     REFS_OF_CHECKOUT,
     SKIP_WORKTREE,
@@ -63,6 +65,7 @@ _SUBMODULE = "160000"
 _REMOVED = "0"
 # A whole object id, of either length.
 _OBJECT_ID = re.compile(rb"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
+_STORED_DIFFERENTLY = (GitState.FILTERED, GitState.CONVERTED)
 _SHORT_ID = re.compile(rb"[0-9a-f]{4,64}")
 
 
@@ -76,9 +79,9 @@ def save_git_state(
     saved of a single part is a problem in the plan. Raises GitError if the stashes
     can't be read.
     """
-    assert plan.project.git_directory is not None
-    record.stashes = read_stashes(plan.project.git_directory, record.extra)
-    _StateSaver(plan, record, repository, written, directory).run()
+    saver = _StateSaver(plan, record, repository, written, directory)
+    record.stashes = read_stashes(saver.git_directory, record.extra)
+    saver.run()
 
 
 class _StateSaver:
@@ -90,6 +93,8 @@ class _StateSaver:
         written: Path,
         directory: Path,
     ) -> None:
+        assert plan.project.git_directory is not None
+        self.git_directory = plan.project.git_directory
         self._plan = plan
         self.record = record
         self._repository = repository
@@ -100,8 +105,7 @@ class _StateSaver:
         self._secrets: set[str] = set()
 
     def run(self) -> None:
-        source = self._plan.project.git_directory
-        assert source is not None
+        source = self.git_directory
         self._try("git's config", self._save_config, source / "config", CONFIG)
         self._try("info/exclude", self._copy, source / EXCLUDE, EXCLUDE)
         self._try("info/attributes", self._copy, source / ATTRIBUTES, ATTRIBUTES)
@@ -268,11 +272,12 @@ class _CheckoutSaver:
             (
                 file.path
                 for file in self._scan.files
-                if file.facts.git_state is GitState.FILTERED
+                if file.facts.git_state in _STORED_DIFFERENTLY
                 # The others belong to nested repositories.
                 and file.path in modes
             ),
         )
+        self._save_modes(self._scan, modes)
         saved = {file.path for file in self._scan.files}
         is_on_disk = _DiskLookup(self._scan.root)
         self._write(
@@ -293,6 +298,22 @@ class _CheckoutSaver:
                 settings=without_filters(self._scan.filters),
             )  # fmt: skip
             self._saver.write(f"{self._directory}/{STATUS}", os.fsencode(status))
+
+    def _save_modes(self, scan: CheckoutScan, in_index: Mapping[str, str]) -> None:
+        """List the modes that a checkout from the history wouldn't restore."""
+        umask = umask_of(self._saver.git_directory)
+        unusual = {}
+        for file in scan.files:
+            if file.assignment.layer != HISTORY.name or not stat.S_ISREG(file.mode):
+                continue
+            in_git = in_index.get(file.path)
+            if in_git is not None and stat.S_IMODE(file.mode) != usual_mode(
+                umask, is_executable=in_git == "100755"
+            ):
+                unusual[file.path] = file.mode
+        if unusual:
+            name = f"{self._directory}/{MODES}"
+            self._saver.write(name, modes_document(unusual))
 
     def _write(self, name: str, items: Iterable[str]) -> None:
         """Write a list, unless it is empty."""

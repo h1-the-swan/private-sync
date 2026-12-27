@@ -49,6 +49,30 @@ class Forgery:
         })  # fmt: skip
         self.change_manifest(lambda manifest: manifest.update(files=saved))
 
+    def add_git_file(
+        self, path: str, content: bytes, *, nested: str = "", **settings: object
+    ) -> None:
+        """Add a file below `git/` that the manifest lists as well, or replace it.
+
+        `nested` is the directory of a nested repository, such as `nested/1`.
+        """
+        name = f"{nested}/{path}" if nested else path
+        self.remove(name)
+        self.add(name, content, **settings)
+        target = settings.get("linkname")
+        saved = {
+            "path": path, "size": len(content), "link_target": target,
+            "sha256": None if target else sha256(content).hexdigest(),
+        }  # fmt: skip
+
+        def change(manifest: dict) -> None:
+            for repository in (manifest, *manifest["nested_repositories"]):
+                if repository.get("directory", "") == nested:
+                    files = repository["git"]["files"]
+                    files[:] = [it for it in files if it["path"] != path] + [saved]
+
+        self.change_manifest(change)
+
     @property
     def manifest(self) -> dict:
         return json.loads(

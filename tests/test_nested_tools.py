@@ -36,10 +36,6 @@ def key_of(git_directory: Path) -> Path:
     return git_directory / "git-crypt" / "keys" / "default"
 
 
-def without_encryption(backups: Backups) -> None:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
-
-
 @pytest.mark.parametrize("is_submodule", [False, True])
 def test_objects_of_unpushed_commits(
     is_submodule: bool, repo: Path, library: Path, tmp_path: Path, backups: Backups
@@ -142,7 +138,7 @@ def test_key_of_git_crypt(
     by_hand = run.unpack(tmp_path / "unpacked").follow_instructions()
     assert key_of(by_hand / "lib" / ".git").read_bytes() == SECRET
 
-    without_encryption(backups)
+    backups.without_encryption()
     run = backups.run(repo)
     unpacked = run.unpack(tmp_path / "plain")
     assert run.code == 0
@@ -174,7 +170,7 @@ def test_key_that_only_a_linked_worktree_has(
     assert left_out.code == 0
     assert "the key of git-crypt that only the worktree linked has" in left_out.out
 
-    without_encryption(backups)
+    backups.without_encryption()
     assert "the key of git-crypt isn't saved" in backups.run(repo).out
 
 

@@ -6,9 +6,10 @@ import itertools
 import os
 import re
 import shutil
+import stat
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from private_sync.archive import VANISHED, ArchiveName, ArchiveWriter, writing_archive
 from private_sync.archive_documents import not_included_document, restore_document
@@ -28,6 +29,7 @@ from private_sync.config import Target, load_target
 from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
 from private_sync.exclusive_run import AlreadyRunning, exclusive_run
+from private_sync.file_modes import usual_mode
 from private_sync.git_crypt import (
     has_keys,
     not_saved_notice,
@@ -445,6 +447,8 @@ def _write_content(
                 is_note = result.notice.code == VANISHED
                 notices = backup.notes if is_note else backup.problems
                 notices.append((scan, result.notice))
+        if backup.includes_history:
+            _write_unusual_directories(backup, scan, writer)
         if not scan.root.is_dir():
             message = "its directory went away while it was being saved"
             backup.problems.append((scan, Notice(MISSING_CHECKOUT, "", message)))
@@ -461,6 +465,35 @@ def _write_content(
     backup.notes += plan.nested_notices(lambda nested: nested.project.notes)
     writer.add_document(NOT_INCLUDED, not_included_document(backup))
     writer.add_document(MANIFEST, manifest_document(backup))
+
+
+def _write_unusual_directories(
+    backup: Backup, scan: CheckoutScan, writer: ArchiveWriter
+) -> None:
+    """Record the modes of directories that a checkout from the history would make with
+    others."""
+    if backup.umask is None:
+        return
+    usual = usual_mode(backup.umask, is_executable=True)
+    known = {""}
+    for file in scan.files:
+        path = file.path.rpartition("/")[0]
+        while path not in known:
+            known.add(path)
+            place = scan.root / path
+            if _has_other_mode(place, usual):
+                # From the top, so that none is made without its own mode.
+                for directory in (*reversed(PurePosixPath(path).parents[:-1]), path):
+                    name = f"{scan.directory}/{directory}"
+                    writer.add_directory(scan.root / directory, name)
+            path = path.rpartition("/")[0]
+
+
+def _has_other_mode(directory: Path, usual: int) -> bool:
+    try:
+        return stat.S_IMODE(directory.lstat().st_mode) != usual
+    except OSError:
+        return False  # It is gone, and `copy` says so about the files in it.
 
 
 def _write_git(

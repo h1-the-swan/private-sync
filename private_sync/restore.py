@@ -24,6 +24,7 @@ from private_sync.damaged_repository import (
     set_leftovers_aside,
 )
 from private_sync.discovery import is_repo
+from private_sync.file_modes import at_most
 from private_sync.git_crypt import move_keys
 from private_sync.git_history import INDEX, GitRecord
 from private_sync.git_names import is_git_name, plain_name
@@ -410,6 +411,10 @@ class _Restorer:
         self._damaged: DamagedRepository | None = None
 
     def run(self) -> None:
+        with at_most(self._manifest.umask):
+            self._run()
+
+    def _run(self) -> None:
         manifest, result = self._manifest, self._result
         included = [item for item in manifest.checkouts if item.is_included]
         if manifest.includes_history:

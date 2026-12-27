@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 
 from private_sync.archive import CopyResult, SavedFile
 from private_sync.checkout import CheckoutScan, Notice, ScannedFile
 from private_sync.databases import Databases
+from private_sync.file_modes import umask_of
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import GitRecord
 from private_sync.layers import HISTORY, LAYERS, Layer
@@ -52,6 +54,13 @@ class SavedRepository:
     @property
     def layers(self) -> tuple[Layer, ...]:
         return layers_through(self.cut_off)
+
+    @cached_property
+    def umask(self) -> int | None:
+        """What the files of the repository usually keep from others. None for a plain
+        directory, whose files are all saved with their modes."""
+        git_directory = self.plan.project.git_directory
+        return None if git_directory is None else umask_of(git_directory)
 
     @property
     def bundle(self) -> SavedFile | None:

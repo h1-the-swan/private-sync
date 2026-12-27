@@ -237,7 +237,7 @@ def test_history_from_something_else(
 def test_forged_list_of_refs(
     repo: Path, remote: Remote, tmp_path: Path, backups: Backups
 ) -> None:
-    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.without_encryption()
     backups.save_only_unpushed("~/repo")
     forgery = Forgery(backups.run(repo).archive)
     name = "git/packed-refs"
