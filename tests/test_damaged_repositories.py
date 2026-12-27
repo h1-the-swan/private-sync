@@ -14,6 +14,8 @@ from archive_forgery import Forgery
 from backup_helpers import Backups
 from project_helpers import git, make_repo, random_bytes, tree_state, write
 
+from private_sync.cli import main
+
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("age") is None,
     reason="git or age not installed",
@@ -100,12 +102,17 @@ def test_damaged_repository_round_trip(
     backups: Backups,
     preview,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")
     damage(repo)
     before = tree_state(repo)
 
     counted = preview(repo)
+    if damage not in (ref_to_nothing, missing_object):  # `explain` doesn't look for it.
+        assert main(["explain", str(repo / "new.txt")]) == 1
+        explained = capsys.readouterr().out
+        assert SMALL in explained and reason in explained
     run = backups.run(repo)
 
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")

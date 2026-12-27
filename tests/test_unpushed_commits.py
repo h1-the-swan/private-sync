@@ -1,10 +1,12 @@
 """The setting to save only the commits that are on no remote."""
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
 
 import pytest
+from archive_forgery import Forgery
 from backup_helpers import Backups
 from project_helpers import git, make_repo, tree_state, write
 from recording_remote import Remote
@@ -215,6 +217,45 @@ def test_remote_that_lost_what_the_commits_build_on(
     assert not (tmp_path / "new" / "repo" / ".git").exists()
     verified = backups.outcome("verify", str(archive), *options)
     assert verified.code == 2 and needed in verified.err
+
+
+def test_history_from_something_else(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    archive = backups.run(repo).archive
+    options = ("--key", str(backups.key_file), "--history-from", str(tmp_path / "no"))
+
+    for outcome in (
+        backups.outcome("verify", str(archive), *options),
+        backups.restore(archive, tmp_path / "new", *options),
+    ):
+        assert outcome.code == 2
+        assert "can't read a repository in" in outcome.err
+    assert not (tmp_path / "new").exists()
+
+
+def test_forged_list_of_refs(
+    repo: Path, remote: Remote, tmp_path: Path, backups: Backups
+) -> None:
+    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    backups.save_only_unpushed("~/repo")
+    forgery = Forgery(backups.run(repo).archive)
+    name = "git/packed-refs"
+    (content,) = (data for entry, data in forgery.entries if entry.name == name)
+    content = content.replace(b"refs/heads/main", b"refs/heads/evil")
+    forgery.replace(name, content)
+    git_state = forgery.manifest["git"]
+    for item in git_state["files"]:
+        if item["path"] == name:
+            item["sha256"] = hashlib.sha256(content).hexdigest()
+    forgery.change_manifest(lambda manifest: manifest.update(git=git_state))
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+    base = mirror(remote, tmp_path / "base.git")
+
+    outcome = backups.restore(archive, tmp_path / "new", "--history-from", str(base))
+
+    assert outcome.code == 2
+    assert "the list of refs isn't that in the manifest" in outcome.err
 
 
 def test_nothing_unpushed(

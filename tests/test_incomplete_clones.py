@@ -1,5 +1,6 @@
 """Shallow and partial clones, which lack some of their history."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -7,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from archive_forgery import Forgery
 from backup_helpers import Backups
 from project_helpers import git, stand_in_program, tree_state, write
 from recording_remote import Remote
@@ -315,3 +317,31 @@ def test_preview_has_the_size_of_the_object_files(
     (history,) = (layer for layer in document["layers"] if layer["layer"] == "history")
     assert history["size"] == sum(objects)
     assert document["history_form"] == "object-files"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["objects/info/alternates", "objects/pack/pack-x.keep", "objects/evil", "config2"],
+)
+def test_forged_object_files(
+    name: str, clone: Callable[..., Path], tmp_path: Path, backups: Backups
+) -> None:
+    repo = clone("--depth=2")
+    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    forgery = Forgery(backups.run(repo).archive)
+    content = str(tmp_path).encode()
+    forgery.add(f"git/{name}", content)
+    git_state = forgery.manifest["git"]
+    git_state["files"].append({
+        "path": f"git/{name}", "size": len(content), "link_target": None,
+        "sha256": hashlib.sha256(content).hexdigest(),
+    })  # fmt: skip
+    forgery.change_manifest(lambda manifest: manifest.update(git=git_state))
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+
+    for outcome in (
+        backups.verify(archive),
+        backups.restore(archive, tmp_path / "new"),
+    ):
+        assert outcome.code == 2
+        assert "a file of git has the wrong name" in outcome.err

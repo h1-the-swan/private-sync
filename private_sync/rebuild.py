@@ -12,7 +12,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from private_sync.archive_reader import check_space
+from private_sync.archive_reader import ArchiveError, check_space
 from private_sync.checked_archive import CheckedArchive
 from private_sync.git_history import GitRecord, Head, packed_refs, read_refs
 from private_sync.git_status import GitError, run_git
@@ -76,7 +76,8 @@ def rebuild_repository(
     to save space. Raises GitError, also if the refs aren't those in the manifest.
 
     `base` is a repository that has the commits of the remote, for an Archive with only
-    those that were on no remote. Raises BaseMissing if it lacks some of them. Their
+    those that were on no remote. Raises BaseMissing if it lacks some of them, and
+    ArchiveError if it isn't a repository. Their
     objects are copied, unless the result is `temporary`. It then borrows them.
     """
     manifest = archive.manifest
@@ -147,8 +148,8 @@ def _join(
         common = run_git(base, "rev-parse", "--git-common-dir").removesuffix("\n")
         found = run_git(base, "rev-parse", "--show-object-format").strip()
     except GitError as exc:
-        message = f"{display_path(str(base))} can't be used: {exc}"
-        raise BaseMissing(needed.required, message) from exc
+        where = display_path(str(base))
+        raise ArchiveError(f"can't read a repository in {where}: {exc}") from exc
     if found != record.object_format:
         message = f"{display_path(str(base))} has another object format"
         raise BaseMissing(needed.required, message)

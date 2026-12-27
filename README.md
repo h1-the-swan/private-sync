@@ -434,7 +434,8 @@ it has a Rules file. Otherwise, name it with `--project DIR`. Use `--project` as
 see how the outer repository treats a file in a repository nested inside it.
 
 A symlink is explained as a link. The exit code is 0, 1 if the path has a problem that
-would leave a backup incomplete, or 2 if there is nothing to explain.
+would leave a backup incomplete, or 2 if there is nothing to explain. To stay fast, `explain`
+doesn't look for missing objects in the history. If `preview` reports some, go by its Layers.
 
 ### For AI Agents
 
