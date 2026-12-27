@@ -73,6 +73,10 @@ a fake less likely, and isn't a guarantee.
   The restore instructions beside the Archives say so.
 - Each Archive is a full copy, so storage grows with every run. Old ones are kept unless the
   user sets a number to keep.
+- No Archive depends on another one, but some restores need a remote or another clone. An
+  Archive leaves out what nested repositories have on a remote, because third-party clones would
+  otherwise make up much of it. For the Project itself, the user can choose the same with
+  `only_unpushed_commits`. The Archive names the remotes.
 - `age` has to be installed separately, and there is still no Python dependency. The
   "standard library only" rule becomes "keep runtime dependencies minimal". One small module
   does all encryption, so the tool behind it can change.

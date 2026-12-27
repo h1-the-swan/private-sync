@@ -9,7 +9,11 @@ keyed by Machine and home-relative path.
 
 Checks, from the repo root: `python -m pytest`, `python -m ruff check .`,
 `python -m black --check .`. Tests that need an external program such as `git` use the real
-binary in `tmp_path` and skip if it's missing.
+binary in `tmp_path` and skip if it's missing. Nothing has been run on macOS yet, and the README
+says so.
+
+After changing behaviour, run the commands that the README shows for it on a synthetic Project.
+The output of `compare` refers to the README's section "Compare", so keep that heading.
 
 ## Constraints and gotchas
 
@@ -137,6 +141,9 @@ binary in `tmp_path` and skip if it's missing.
   added gives the numbers it names. Compressing similar files together would be more
   accurate, but would break this. `tests/test_preview_large_content.py` applies each
   suggestion.
+- In measurements, the estimate was within 3% of a real `tar.gz` for source code, logs,
+  databases and compressed files, and up to 60% too high for many small files that resemble each
+  other.
 - `sampling.py` compresses each sample with the 32 KB before it as a dictionary, because
   samples compressed on their own come out too large. More threads than it uses made it
   slower.
@@ -362,6 +369,9 @@ binary in `tmp_path` and skip if it's missing.
 - tarfile takes a damaged header, or a missing end, for the end of the Archive. `_StrictEntry`,
   `_Content` and the check of the empty blocks at the end find those. The stream is read to
   its very end, because the gzip checksum and the last part of `age` come there.
+- `find_bases` in `rebuild.py` looks for the clones that `--history-from` names. In a directory
+  it finds what `search_below` finds, so a clone inside another clone has to be named itself.
+  Submodules are found.
 - `manifest_reader.py` lets only values pass that are safe as a path or an argument to git. A
   new field that is used as either needs such a check. Bring anything from an Archive through
   `printable` or `display_path` before printing it.
