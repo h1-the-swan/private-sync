@@ -34,7 +34,7 @@ EXCLUDE = "info/exclude"
 ATTRIBUTES = "info/attributes"
 LFS_OBJECTS = "lfs/objects"
 LFS_CHECKED_OUT = "lfs/checked-out"
-GIT_CRYPT = "git-crypt"
+GIT_CRYPT_KEYS = "git-crypt/keys"
 
 # The changes that lead from HEAD to the index, as `git update-index --index-info` reads
 # them. Without this file, the index is the same as HEAD.

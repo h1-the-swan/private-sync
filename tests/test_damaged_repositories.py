@@ -275,7 +275,6 @@ def test_credentials_and_caches_are_left_out(
     dot_git = repo / ".git"
     line = f"{'0' * 40} {'0' * 40} A <a@b> 1 +0000\tclone: from "
     write(dot_git / "logs" / "HEAD", f"{line}https://me:{secret}@example.com/r.git\n")
-    write(dot_git / "git-crypt" / "keys" / "default", secret)
     module = f'[remote "origin"]\n\turl = https://me:{secret}@example.com/m.git\n'
     write(dot_git / "modules" / "lib" / "config", module)
     write(dot_git / "modules" / "lib" / "HEAD", "ref: refs/heads/main\n")
@@ -297,7 +296,7 @@ def test_credentials_and_caches_are_left_out(
     assert "https://example.com/r.git" in (copy / "config").read_text()
     assert "https://example.com/m.git" in (copy / "modules/lib/config").read_text()
     assert "https://example.com/r.git" in (copy / "logs/HEAD").read_text()
-    for name in ("config", "logs/HEAD", "git-crypt", "modules/lib/config"):
+    for name in ("config", "logs/HEAD", "modules/lib/config"):
         assert name in unpacked.not_included
 
 

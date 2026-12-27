@@ -2,6 +2,7 @@
 
 Such an Archive has the git directory in `git/directory/`, where files have the names
 that they had. Caches, locks and unfinished files are left out, and so are credentials.
+Only an encrypted Archive has the keys of git-crypt.
 Objects that the repository borrows from others, as a clone with `--shared` does, are
 copied to where its own objects are.
 """
@@ -44,10 +45,9 @@ _UNFINISHED = re.compile(r".*\.lock|.*\.sw[op]")
 _CACHES = re.compile(
     r"gc\.(?:log|pid)|FETCH_HEAD|fsmonitor--daemon.*|lfs/(?:incomplete|tmp)"
 )
-# Keys and passwords that other tools keep in the git directory.
-_CREDENTIALS = re.compile(
-    r"(?:modules/.+/)?git-crypt|annex/creds|\.?(?:git-)?credentials"
-)
+# Passwords that git and other tools keep in the git directory.
+_CREDENTIALS = re.compile(r"annex/creds|\.?(?:git-)?credentials")
+_KEYS = re.compile(r"(?:(?:modules|worktrees)/.+/)?git-crypt")
 _OBJECT_DIRECTORY = re.compile(r"(?:.+/)?objects(?:/(?:pack|[0-9a-f]{2}))?")
 # These can have URLs with passwords in them, whatever their size is.
 _LOGS = re.compile(r"(?:(?:modules|worktrees)/.+/)?logs/.*")
@@ -81,9 +81,10 @@ class GitDirectoryCopy:
 
 
 def git_directory_size(git_directory: Path, leave_out: Collection[Path] = ()) -> int:
-    """The bytes that a copy takes. Raises OSError if nothing can be read."""
+    """The bytes that a copy in an encrypted Archive takes. Raises OSError if nothing
+    can be read."""
     total = 0
-    for item in _Search(git_directory, leave_out).items():
+    for item in _Search(git_directory, leave_out, with_keys=True).items():
         try:
             info = os.stat(item.source, follow_symlinks=item.is_followed)
         except OSError:
@@ -98,11 +99,14 @@ def save_git_directory(
     copy: GitDirectoryCopy,
     writer: ArchiveWriter,
     temporary: Path,
+    *,
+    with_keys: bool,
 ) -> list[Notice]:
     """Write the files of a git directory to an Archive, and return the problems.
 
     `leave_out` are directories in it that belong to something else, such as Checkouts.
     `temporary` is a new directory for files that are changed before they are saved.
+    `with_keys` is whether to save the keys of git-crypt.
     """
     problems: dict[str, Notice] = {}
     secrets: set[str] = set()
@@ -110,7 +114,7 @@ def save_git_directory(
     done: set[str] = set()
     # `git gc` puts objects into new files, which the second search finds.
     for _ in range(2):
-        search = _Search(git_directory, leave_out)
+        search = _Search(git_directory, leave_out, with_keys=with_keys)
         for item in search.items():
             if item.name in done:
                 continue
@@ -147,7 +151,10 @@ class _Search:
     """Finds what to copy. `unreadable` are directories, and `credentials` the names of
     what is left out because it is a secret."""
 
-    def __init__(self, git_directory: Path, leave_out: Collection[Path]) -> None:
+    def __init__(
+        self, git_directory: Path, leave_out: Collection[Path], *, with_keys: bool
+    ) -> None:
+        self._with_keys = with_keys
         self.unreadable: set[str] = set()
         self.credentials: set[str] = set()
         self._root = git_directory
@@ -201,7 +208,8 @@ class _Search:
     def _is_wanted(self, name: str, place: str) -> bool:
         if place in self._leave_out:
             return False
-        if _CREDENTIALS.fullmatch(name):
+        is_key = _KEYS.fullmatch(name) and not self._with_keys
+        if is_key or _CREDENTIALS.fullmatch(name):
             self.credentials.add(name)
             return False
         parts = name.split("/")
@@ -240,7 +248,8 @@ def _save(
 def _without_credentials(item: _Item, temporary: Path) -> bytes | None:
     """The content without passwords and tokens, or None if there are none in it."""
     parts = item.name.split("/")
-    if OBJECTS in parts or HOOKS in parts or parts[0] in ("lfs", "annex"):
+    is_data = not {OBJECTS, HOOKS, "git-crypt"}.isdisjoint(parts)
+    if is_data or parts[0] in ("lfs", "annex"):
         return None
     try:
         info = os.stat(item.source, follow_symlinks=item.is_followed)

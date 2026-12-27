@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from archive_forgery import Forgery
 from backup_helpers import Backups
 from json_helpers import run_json
 from lfs_helpers import Store, checksum, pointer, turn_filter_on
@@ -324,3 +325,65 @@ def test_very_large_history_counts_objects(
     turn_filter_on(repo)
 
     assert "history is very large (~501.0 MB)" in preview(repo).section("Warnings")
+
+
+def test_damaged_repository(
+    repo: Path, store: Store, tmp_path: Path, backups: Backups
+) -> None:
+    store.commit("big.bin", b"\0good")
+    store.commit("other.bin", b"\0other")
+    store.place(b"\0other").write_bytes(b"\0damaged")
+    (repo / ".git" / "HEAD").unlink()
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert (run.code, outcome.code) == (1, 1)
+    assert restored_store(tmp_path / "new").names() == {checksum(b"\0good")}
+    left = tmp_path / "new" / "repo-not-in-effect"
+    assert any(path.name == checksum(b"\0other") for path in left.rglob("*"))
+
+
+def test_content_that_does_not_match_its_checksum(
+    repo: Path, store: Store, tmp_path: Path, backups: Backups
+) -> None:
+    store.commit("big.bin", b"\0good")
+    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    forgery = Forgery(backups.run(repo).archive)
+    name = checksum(b"\0good")
+    forgery.replace(f"git/lfs/objects/{name[:2]}/{name[2:4]}/{name}", b"\0evil")
+    forged = forgery.write(tmp_path / "forged.tar.gz")
+
+    assert backups.verify(forged).code == 2
+    assert backups.restore(forged, tmp_path / "new").code == 2
+
+
+def test_compare_with_a_project_that_has_objects(
+    repo: Path, store: Store, tmp_path: Path, backups: Backups
+) -> None:
+    store.commit("big.bin", b"\0object")
+    turn_filter_on(repo)
+    run = backups.run(repo)
+
+    outcome = backups.outcome(
+        "compare", str(run.archive), str(repo), "--key", str(backups.key_file)
+    )
+
+    assert outcome.code == 0, outcome.out
+
+
+def test_only_unpushed_commits(
+    repo: Path, store: Store, remote: Path, tmp_path: Path, backups: Backups
+) -> None:
+    store.commit("big.bin", b"\0pushed")
+    git(repo, "push", "-q")
+    store.commit("new.bin", b"\0new")
+    turn_filter_on(repo)
+    backups.save_only_unpushed(str(repo))
+
+    run = backups.run(repo)
+    options = ("--key", str(backups.key_file), "--history-from", str(remote))
+    outcome = backups.restore(run.archive, tmp_path / "new", *options)
+
+    assert (run.code, outcome.code) == (0, 0), outcome.out + outcome.err
+    assert restored_store(tmp_path / "new").names() == {checksum(b"\0new")}

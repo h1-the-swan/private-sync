@@ -14,7 +14,7 @@ from private_sync.git_status import GitError
 from private_sync.layers import SMALL_PRIVATE, UNSAVED
 from private_sync.manifest_reader import Manifest
 from private_sync.project import Project, resolve_project
-from private_sync.saved_state import GIT_DIRECTORY, LFS_OBJECTS
+from private_sync.saved_state import GIT_CRYPT_KEYS, GIT_DIRECTORY, LFS_OBJECTS
 
 
 @dataclass
@@ -76,7 +76,12 @@ def compare_archive(
                 root,
                 is_wanted=lambda path: (
                     path.startswith(f"{GIT_DIRECTORY}/")
-                    and not path.startswith(f"{GIT_DIRECTORY}/{LFS_OBJECTS}/")
+                    and not path.startswith(
+                        tuple(
+                            f"{GIT_DIRECTORY}/{name}/"
+                            for name in (LFS_OBJECTS, GIT_CRYPT_KEYS)
+                        )
+                    )
                 ),
             )
             return Comparison(

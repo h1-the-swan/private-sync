@@ -25,6 +25,7 @@ from private_sync.config import Target, load_target
 from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
 from private_sync.exclusive_run import AlreadyRunning, exclusive_run
+from private_sync.git_crypt import has_keys, not_saved_notice, save_keys
 from private_sync.git_directory_copy import GitDirectoryCopy, save_git_directory
 from private_sync.git_history import (
     GitRecord,
@@ -168,7 +169,13 @@ def create_backup(
                     databases,
                     git,
                 )
-                _write_content(backup, writer, git_files, run.directory)
+                _write_content(
+                    backup,
+                    writer,
+                    git_files,
+                    run.directory,
+                    is_encrypted=is_encrypted,
+                )
             backup.size = writer.size
             if target.keep is not None and not backup.has_problems:
                 backup.old_archives = delete_old_archives(
@@ -303,17 +310,25 @@ def _save_history(
 
 
 def _write_content(
-    backup: Backup, writer: ArchiveWriter, git_files: Path | None, temporary: Path
+    backup: Backup,
+    writer: ArchiveWriter,
+    git_files: Path | None,
+    temporary: Path,
+    *,
+    is_encrypted: bool,
 ) -> None:
     plan = backup.plan
+    git_directory = plan.project.git_directory
+    if git_directory is not None and backup.includes_history and not is_encrypted:
+        if has_keys(git_directory):
+            plan.project.notes.append(not_saved_notice())
     if plan.git_error is not None and backup.includes_history:
-        git_directory = plan.project.git_directory
         assert git_directory is not None
         copy = GitDirectoryCopy(git_failure(plan.git_error).message)
         backup.git_copy = copy
         others = plan.project.separate_directories
         plan.problems += save_git_directory(
-            git_directory, others, copy, writer, temporary
+            git_directory, others, copy, writer, temporary, with_keys=is_encrypted
         )
     if git_files is not None:
         for name in _files_below(git_files):
@@ -321,6 +336,10 @@ def _write_content(
             if result.notice is not None or result.saved is None:
                 raise BackupError(f"the copy of {name} {result.notice.message}")
             backup.git_files[f"{GIT_DIRECTORY}/{name}"] = result.saved
+        if git_directory is not None and is_encrypted:
+            keys = save_keys(git_directory, writer)
+            backup.git_files |= keys.files
+            plan.problems += keys.problems
     writer.add_document(RESTORE, restore_document(backup))
     for scan in backup.plan.checkouts:
         directory = checkout_directory(scan.worktree)

@@ -1985,6 +1985,10 @@
       "description": "Stable codes that only the `manifest.json` of an Archive uses, beside those for problems and notes",
       "anyOf": [
         {
+          "const": "git-crypt-key-not-saved",
+          "description": "The key of git-crypt is left out, because the Archive isn't encrypted"
+        },
+        {
           "const": "lfs-objects-on-remote",
           "description": "Git LFS objects that only commits on a remote need aren't saved. The message has their number"
         },

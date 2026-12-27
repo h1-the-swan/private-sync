@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator
 from private_sync.backup_record import Backup, checkout_directory
 from private_sync.checkout import CheckoutScan, Notice
 from private_sync.damaged_repository import object_format
+from private_sync.git_crypt import saved_keys
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, GitRecord, Head
 from private_sync.layers import HISTORY, Assignment, Layer
@@ -21,6 +22,7 @@ from private_sync.saved_state import (
     EXCLUDE,
     FILTERED,
     GIT_COPY,
+    GIT_CRYPT_KEYS,
     GIT_DIRECTORY,
     HOOKS,
     INDEX_CHANGES,
@@ -217,6 +219,18 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
             f"cp {GIT_DIRECTORY}/{EXCLUDE} {_RESTORED}/.git/{EXCLUDE}",
         ]
     commands += _fill_lfs_store(backup)
+    keys = saved_keys(backup.git_files)
+    if keys:
+        copies = [
+            f"cp {GIT_DIRECTORY}/{name} {_RESTORED}/.git/{name}; "
+            f"chmod 600 {_RESTORED}/.git/{name}"
+            for name in keys
+        ]
+        commands += [
+            "# The keys of git-crypt.",
+            f"(umask 077; mkdir -p {_RESTORED}/.git/{GIT_CRYPT_KEYS})",
+            *copies,
+        ]
     if any(scan.worktree is None for scan in backup.plan.checkouts):
         commands += _fill_checkout(backup, None, git.head, _RESTORED)
         commands += _copy_files("main", _RESTORED)
@@ -578,6 +592,8 @@ def _git_state_left_out(backup: Backup) -> list[str]:
             "",
             "- locks, unfinished files and caches, which git makes again",
             "- hooks whose name ends in `.sample`",
+            "- Git LFS objects outside of the git directory, where `lfs.storage` can "
+            "put them",
         ]
         if backup.git_copy.without_secrets:
             names = ", ".join(map(display_path, backup.git_copy.without_secrets))

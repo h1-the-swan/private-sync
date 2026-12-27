@@ -25,6 +25,7 @@ from private_sync.damaged_repository import (
     restore_index,
     set_leftovers_aside,
 )
+from private_sync.git_crypt import move_keys
 from private_sync.git_history import INDEX
 from private_sync.git_status import GitError, run_git
 from private_sync.lfs_objects import restore_lfs_objects
@@ -317,6 +318,7 @@ class _Restorer:
             shutil.rmtree(root, ignore_errors=True)
             return
         restore_lfs_objects(self._archive.root, manifest.files, directory)
+        move_keys(self._archive.root / GIT_DIRECTORY, directory)
         self._result.problems += repository.problems
         if repository.lacking:
             names = [f"{name} at {of}" for name, of in repository.lacking.items()]
