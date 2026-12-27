@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from private_sync.git_names import is_remote_name
 from private_sync.git_status import GitError, run_git, without_credentials
 
 # Settings whose name says that the value is a secret. Dropping one too many is fine.
@@ -135,7 +136,7 @@ class Setting:
 
 @dataclass
 class SortedSettings:
-    """Settings from an Archive. `left` are those that git finds out for itself."""
+    """Settings from an Archive. `others` need a look before they take effect."""
 
     harmless: list[Setting] = field(default_factory=list)
     others: list[Setting] = field(default_factory=list)
@@ -236,16 +237,28 @@ def without_secret_lines(config: bytes) -> bytes:
 
 
 def is_harmless_url(url: str) -> bool:
-    """Whether git itself handles a URL, without a program or option in it."""
-    if not re.fullmatch(_TEXT, url) or not url or url.startswith("-"):
+    """Whether git itself handles a URL, without a program or option in it.
+
+    A relative path isn't harmless, because it can lead to a repository among the files
+    that came with it.
+    """
+    if not re.fullmatch(_TEXT, url) or re.match(r"[A-Za-z0-9+.-]*::", url):
         return False
-    if re.match(r"[A-Za-z0-9+.-]*::", url):
-        return False
+    if url.startswith("/"):
+        return True
     scheme, separator, rest = url.partition("://")
     if separator and re.fullmatch(r"[A-Za-z0-9+.-]+", scheme):
+        if scheme == "file":
+            return rest.startswith("/")
         host = rest.partition("/")[0].rpartition("@")[2]
-        return scheme in _URL_SCHEMES and not host.startswith("-")
-    return True
+        return scheme in _URL_SCHEMES and _is_harmless_host(host)
+    # `me@example.com:path` stands for SSH.
+    host, colon, _ = url.partition("/")[0].partition(":")
+    return bool(colon) and _is_harmless_host(host.rpartition("@")[2])
+
+
+def _is_harmless_host(host: str) -> bool:
+    return host != "" and not host.startswith("-")
 
 
 def sort_settings(settings: Iterable[Setting]) -> SortedSettings:
@@ -255,21 +268,33 @@ def sort_settings(settings: Iterable[Setting]) -> SortedSettings:
     settings of a remote are kept together.
     """
     settings = list(settings)
-    remotes: dict[str, bool] = {}
-    for setting in settings:
-        section, subsection, name = setting.parts
-        if section == "remote" and subsection is not None and name.endswith("url"):
-            is_harmless = setting.value is not None and is_harmless_url(setting.value)
-            remotes[subsection] = remotes.get(subsection, True) and is_harmless
-    known = {name for name, is_harmless in remotes.items() if is_harmless}
-
+    remotes = _harmless_remotes(settings)
     result = SortedSettings()
     for setting in settings:
-        if _is_harmless(setting, known):
+        if _is_harmless(setting, remotes):
             result.harmless.append(setting)
         elif setting.key not in _SET_BY_GIT:
             result.others.append(setting)
     return result
+
+
+def _harmless_remotes(settings: Iterable[Setting]) -> set[str]:
+    """The names of the remotes that git may use.
+
+    git takes the name itself for the address of a remote without a `url`.
+    """
+    harmless: set[str] = set()
+    others: set[str] = set()
+    for setting in settings:
+        section, remote, name = setting.parts
+        if section != "remote" or remote is None or not name.endswith("url"):
+            continue
+        url = setting.value
+        if url is None or not is_harmless_url(url) or not is_remote_name(remote):
+            others.add(remote)
+        elif name == "url":
+            harmless.add(remote)
+    return harmless - others
 
 
 def sort_worktree_settings(settings: Iterable[Setting]) -> SortedSettings:
@@ -297,7 +322,7 @@ def _is_harmless(setting: Setting, remotes: set[str]) -> bool:
         return _matches(_HARMLESS_OF_BRANCH.get(name), value)
     if section == "remote" and subsection in remotes:
         if name in ("url", "pushurl"):
-            return True  # `remotes` has only those with harmless ones.
+            return True  # `remotes` has only those where all of them are harmless.
         return _matches(_HARMLESS_OF_REMOTE.get(name), value)
     if section == "submodule":
         if name == "url":

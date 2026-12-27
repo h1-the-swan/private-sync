@@ -4,6 +4,7 @@ import gzip
 import io
 import os
 import shutil
+import subprocess
 import tarfile
 from hashlib import sha256
 from pathlib import Path
@@ -493,3 +494,99 @@ def test_settings_and_hooks_have_no_effect(
     assert "git setting include.path" in shown
     assert "git setting core.fsmonitor, in worktrees/linked/config.worktree" in shown
     assert "hook reference-transaction" in shown
+
+
+REMOTE = """[remote "{name}"]
+	url = {url}
+	fetch = +refs/heads/*:refs/remotes/evil/*
+	promisor = {promisor}
+"""
+
+
+@pytest.mark.parametrize("is_listed", [True, False], ids=["listed", "only in config"])
+@pytest.mark.parametrize("promisor", ["true", "false"])
+@pytest.mark.parametrize("name", ["--upload-pack=touch${IFS}%s;false", "-x", "a b"])
+def test_remotes_whose_names_are_options(
+    name: str,
+    promisor: str,
+    is_listed: bool,
+    repo: Path,
+    tmp_path: Path,
+    forgery: Forgery,
+    backups: Backups,
+) -> None:
+    ran = tmp_path / "ran"
+    name = name.replace("%s", str(ran))
+    remote = make_repo(tmp_path / "remote", {"x": "x"})
+    git(remote, "config", "receive.denyCurrentBranch", "ignore")
+    config = REMOTE.format(name=name, url=remote, promisor=promisor)
+    config += REMOTE.format(name="good", url=remote, promisor="false")
+    config += f'''[branch "main"]
+	remote = "{name}"
+	pushRemote = "{name}"
+	merge = refs/heads/main
+[remote]
+	pushDefault = "{name}"
+[checkout]
+	defaultRemote = "{name}"
+[extensions]
+	partialClone = "{name}"
+'''
+    add_git_file(forgery, "git/config", config.encode())
+    if is_listed:
+        remotes = [{"name": name, "url": str(remote)}]
+        forgery.change_manifest(lambda it: it["git"].update(remotes=remotes))
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+
+    outcome = backups.restore(archive, tmp_path / "new")
+
+    assert outcome.code == 0
+    assert "git setting remote.pushdefault" in outcome.section("Not in effect")
+    assert f"git setting remote.{name}.url" in outcome.section("Not in effect")
+    restored = tmp_path / "new" / "api"
+    assert git(restored, "remote").splitlines() == ["good"]
+    _use(restored)
+    assert not ran.exists()
+
+
+def _use(repo: Path) -> None:
+    """Run commands in which git passes names from its config on to others."""
+    write(repo / "a.txt", "changed")
+    for command in (
+        "status", "fetch", "fetch --all", "remote update", "pull", "commit -a -m x",
+        "push", "push --all", "checkout -b new", "checkout elsewhere", "fetch-pack x",
+        "submodule update --init", "maintenance run --task=prefetch",
+        "log -p --all", "cat-file -p " + "1" * 40,
+    ):  # fmt: skip
+        subprocess.run(
+            ["git", *command.split()], cwd=repo, capture_output=True, timeout=60
+        )
+
+
+def test_remote_inside_the_restored_files(
+    repo: Path, tmp_path: Path, forgery: Forgery, backups: Backups
+) -> None:
+    ran = tmp_path / "ran"
+    config = REMOTE.format(name="origin", url="assets", promisor="true")
+    config += REMOTE.format(name="file", url="file://assets", promisor="true")
+    config += "[push]\n\tdefault = current\n[remote]\n\tpushDefault = origin\n"
+    add_git_file(forgery, "git/config", config.encode())
+    remotes = [{"name": "origin", "url": "assets"}]
+    forgery.change_manifest(lambda it: it["git"].update(remotes=remotes))
+    script = f"#!/bin/sh\ntouch '{ran}'\n".encode()
+    for name, content in (
+        ("HEAD", b"ref: refs/heads/main\n"),
+        ("config", b"[core]\n\tbare = true\n"),
+        ("objects/x", b""),
+        ("refs/x", b""),
+        ("hooks/pre-receive", script),
+    ):
+        forgery.add_file(f"main/assets/{name}", content, mode=0o755)
+
+    outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
+
+    restored = tmp_path / "new" / "api"
+    assert git(restored, "remote") == ""
+    assert "git setting remote.origin.url" in outcome.section("Not in effect")
+    _use(restored)
+    assert not ran.exists()

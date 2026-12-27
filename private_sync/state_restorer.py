@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.git_history import GitRecord, Head, Stash
+from private_sync.git_names import is_remote_name
 from private_sync.git_settings import (
     Setting,
     SortedSettings,
@@ -132,6 +133,8 @@ def _restore_remotes(
             continue
         own = [item for item in found.harmless if item.parts[:2] == ("remote", name)]
         try:
+            if not is_remote_name(name):
+                raise GitError("git doesn't allow its name")
             if not is_harmless_url(url):
                 raise GitError("its URL isn't of a kind that git handles by itself")
             run_git(directory, "remote", "add", "--", name, url, isolated=True)

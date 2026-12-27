@@ -20,10 +20,10 @@ from pathlib import Path
 
 from private_sync.git_crypt import move_keys
 from private_sync.git_history import GitRecord, Head, Stash, packed_refs, read_refs
+from private_sync.git_names import is_ref_name
 from private_sync.git_settings import read_settings, without_secrets
 from private_sync.git_status import GitError, all_objects, index_entries, run_git
 from private_sync.lfs_objects import move_lfs_objects
-from private_sync.manifest_reader import is_ref_name
 from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW, is_object_file
 from private_sync.paths import display_path
 from private_sync.saved_state import (

@@ -16,6 +16,7 @@ from private_sync.archive_reader import ArchiveError, is_git_name
 from private_sync.git_crypt import is_key_file
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
+from private_sync.git_names import is_ref_name
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.lfs_objects import is_lfs_file
 from private_sync.manifest import SCHEMA_VERSION
@@ -45,9 +46,6 @@ from private_sync.saved_state import (
 _OBJECT_ID_LENGTHS = {"sha1": 40, "sha256": 64}
 _KINDS = ("repository", "bare-repository", "directory")
 _STATES = ("included", "left-out", "missing")
-# What `git check-ref-format` refuses. Every part of the name is looked at on its own.
-_BAD_IN_REF = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|\.$")
-_BAD_REF_PART = re.compile(r"\.|.*\.lock$|$", re.DOTALL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,14 +543,6 @@ def _absolute_path(value: object) -> str:
     if not re.match(r"/(?!/)", path) or "\0" in path or os.path.normpath(path) != path:
         raise _Invalid("a path isn't absolute")
     return path
-
-
-def is_ref_name(name: str) -> bool:
-    """Whether git allows a full name of a ref."""
-    is_bad = _BAD_IN_REF.search(name) or any(
-        map(_BAD_REF_PART.match, name.removeprefix("refs/").split("/"))
-    )
-    return name.startswith("refs/") and not is_bad
 
 
 def _ref(value: object) -> str:
