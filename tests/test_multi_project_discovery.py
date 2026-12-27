@@ -3,7 +3,8 @@
 import os
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,20 @@ def fails(directory: Path, capsys: pytest.CaptureFixture[str]) -> str:
     captured = capsys.readouterr()
     assert captured.out == ""
     return captured.err
+
+
+@contextmanager
+def closed_directories(code: Path) -> Iterator[None]:
+    """Three directories that can't be searched, each with a repository in it."""
+    modes = {"closed": 0, "no-list": 0o300, "no-enter": 0o400}
+    for name, mode in modes.items():
+        make_repo(code / name / "hidden", {"a.txt": 10})
+        (code / name).chmod(mode)
+    try:
+        yield
+    finally:
+        for name in modes:
+            (code / name).chmod(0o700)
 
 
 def test_project_with_worktrees_beside_it_is_handled_once(code: Path, found) -> None:
@@ -188,24 +203,43 @@ def test_content_outside_every_project_is_mentioned(code: Path, preview) -> None
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
-def test_directory_that_cannot_be_searched_is_a_problem(code: Path, preview) -> None:
+def test_directories_that_cannot_be_searched_are_listed(code: Path, preview) -> None:
     make_repo(code / "repo", {"a.txt": 10})
-    for name, mode in [("closed", 0), ("no-list", 0o300), ("no-enter", 0o400)]:
-        make_repo(code / name / "hidden", {"a.txt": 10})
-        (code / name).chmod(mode)
-    try:
-        result = preview(code, "--multi-project")
-    finally:
-        for name in ("closed", "no-list", "no-enter"):
-            (code / name).chmod(0o700)
+    with closed_directories(code):
+        results = [preview(code, "--multi-project") for _ in range(2)]
 
-    assert result.code == 1
-    problems = result.section("Problems").splitlines()
-    assert [line.split(":")[0].strip() for line in problems] == [
-        "closed",
-        "no-enter",
-        "no-list",
-    ]
+    for result in results:
+        assert (result.code, result.section("Problems")) == (0, "")
+        listed = result.section("Directories that can't be searched").splitlines()
+        assert [line.split(":")[0].strip() for line in listed] == [
+            "closed",
+            "no-enter",
+            "no-list",
+        ]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_nothing_found_beside_directories_that_cannot_be_searched(
+    code: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with closed_directories(code):
+        error = fails(code, capsys)
+
+    assert "there is no git repository under" in error
+    for name in ("closed", "no-enter", "no-list"):
+        assert f"{name}: Permission denied" in error
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_search_root_that_cannot_be_read(
+    code: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_repo(code / "repo", {"a.txt": 10})
+    code.chmod(0o300)
+    try:
+        assert "can't read" in fails(code, capsys)
+    finally:
+        code.chmod(0o700)
 
 
 # Directories that can't be used.

@@ -380,8 +380,8 @@ binary in `tmp_path` and skip if it's missing.
   and is dropped if another Project lists it.
 - The directory that holds a `.bare` or a bare `.git` is no Checkout, so `find_projects` also
   searches it for independent repositories.
-- What is in no repository, and what can't be searched, is reported. Otherwise a run over
-  several Projects would leave it out silently.
+- What is in no repository, and what can't be searched, is a note on every run and doesn't
+  change the exit code. The error for finding no Project at all names what can't be searched.
 - `repo_folder` in `repo_folder.py` also rejects `$HOME` itself (its folder would be the
   whole Machine folder), anything under `~/_root` (compared case-insensitively) and the
   filesystem root.

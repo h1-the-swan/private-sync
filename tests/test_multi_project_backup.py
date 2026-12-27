@@ -110,6 +110,19 @@ def test_problem_in_one_project_gives_exit_code_1(code: Path, backups: Backups) 
     assert backups.run(code, "--multi-project").code == 1
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_directory_that_cannot_be_searched_is_a_note(
+    code: Path, backups: Backups
+) -> None:
+    (code / "closed").mkdir(mode=0)
+
+    run = backups.run(code, "--multi-project")
+
+    assert run.code == 0
+    assert "  closed: Permission denied\n" in run.out
+    assert summary(run) == {"a": "saved", "b": "saved", "c": "saved"}
+
+
 def test_maximum_size_is_for_each_project(code: Path, backups: Backups) -> None:
     for name, size in (("a", 60_000), ("b", 60_000), ("c", 200_000)):
         write(code / name / "new.txt", size)

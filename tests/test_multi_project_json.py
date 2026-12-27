@@ -97,19 +97,15 @@ def test_what_is_outside_of_projects(
 
     result = run_all(capsys, code)
 
-    notes, problems = result.previews["notes"], result.previews["problems"]
-    assert {note["code"] for note in notes["items"]} == {"outside-projects"}
-    assert [note["path"] for note in notes["items"]][:2] == ["deep/00.txt"] + [
-        "deep/01.txt"
-    ]
-    assert (len(notes["items"]), notes["omitted"]["count"]) == (20, 6)
+    assert (result.code, result.previews["has_problems"]) == (0, False)
+    notes = result.previews["notes"]
+    places = [(note["code"], note["path"]) for note in notes["items"]]
+    closed = [("unreadable", "closed")] if os.geteuid() else []
+    # Those come first, so that a long list doesn't hide them.
+    assert places[: len(closed) + 1] == [*closed, ("outside-projects", "deep/00.txt")]
+    assert (len(places), notes["omitted"]["count"]) == (20, 6 + len(closed))
     more = run_all(capsys, code, "--top", "30").previews["notes"]
     assert more["items"][-1]["path"] == "notes/"
-    if os.geteuid():
-        assert result.code == 1
-        [problem] = problems["items"]
-        assert (problem["code"], problem["path"]) == ("unreadable", "closed")
-        assert result.previews["has_problems"] is True
 
 
 def test_unexpected_exception_in_one_project(

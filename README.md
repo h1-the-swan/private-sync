@@ -350,8 +350,11 @@ Which Projects are found:
 
 The directory can't be a repository itself. If it holds no repository, the exit code is 2.
 Otherwise the exit code is the highest that any Project has on its own: 2 if one can't be
-previewed, 1 if one has a problem. A directory that can't be searched, because of its
-permissions for example, is a problem as well.
+previewed, 1 if one has a problem.
+
+A directory that can't be searched, because of its permissions for example, is listed above
+the summary on every run, since a Project in it would be missing. It doesn't change the exit
+code. If the directory you named can't be read itself, the exit code is 2.
 
 #### Archive Sizes
 

@@ -120,11 +120,16 @@ def render_backup_summary(
 
 def _found_notices(found: FoundProjects) -> list[str]:
     """What the search for Projects came across, above the summary."""
-    outside = [display_path(note.path) for note in found.notes]
-    problems = [f"{display_path(it.path)}: {it.message}" for it in found.problems]
+    outside = list(map(display_path, found.outside))
+    unsearched = [
+        f"{display_path(path)}: {reason}" for path, reason in found.unsearched.items()
+    ]
     return [
         *_section("In no git repository, so not included", outside),
-        *_section("Problems, which may leave out Projects", problems),
+        *_section(
+            "Directories that can't be searched, so any Project in them isn't included",
+            unsearched,
+        ),
     ]
 
 

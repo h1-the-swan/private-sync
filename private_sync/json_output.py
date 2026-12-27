@@ -98,7 +98,6 @@ def previews_document(
             ],
         },
         "has_problems": has_problems,
-        "problems": _notices(found.problems, [], **lists),
         "notes": _notices(found.notes, [], **lists),
     }
     return _document("previews", content)

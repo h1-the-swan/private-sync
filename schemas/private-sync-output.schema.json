@@ -425,7 +425,6 @@
         "projects",
         "total",
         "has_problems",
-        "problems",
         "notes"
       ],
       "properties": {
@@ -470,31 +469,11 @@
           }
         },
         "has_problems": {
-          "description": "Whether any preview has problems, or there are `problems` here",
+          "description": "Whether any preview has problems",
           "type": "boolean"
         },
-        "problems": {
-          "description": "Directories that couldn't be searched, so Projects in them may be missing. Paths are relative to `directory`. At least 20 are listed, whatever `--top` is",
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "items",
-            "omitted"
-          ],
-          "properties": {
-            "items": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/problem"
-              }
-            },
-            "omitted": {
-              "$ref": "#/$defs/omitted_without_size"
-            }
-          }
-        },
         "notes": {
-          "description": "Files and directories under `directory` that are in none of the Projects. Paths are relative to it. At least 20 are listed, whatever `--top` is",
+          "description": "Directories under `directory` that can't be searched, so any Project in them isn't included, and then files and directories that are in none of the Projects. Neither affects the exit code. Paths are relative to it. At least 20 are listed, whatever `--top` is",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -1925,7 +1904,7 @@
         },
         {
           "const": "unreadable",
-          "description": "A file or directory can't be read"
+          "description": "A file or directory of a Project can't be read"
         }
       ]
     },
@@ -1959,6 +1938,10 @@
         {
           "const": "special-file",
           "description": "A socket, pipe or device, which can't be saved"
+        },
+        {
+          "const": "unreadable",
+          "description": "With `--multi-project`, a directory that can't be searched. Any Project in it isn't in any preview or backup"
         },
         {
           "const": "unused-ignore-file",
