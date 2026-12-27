@@ -11,9 +11,15 @@ from pathlib import Path
 from typing import NoReturn, TextIO
 
 from private_sync.archive_reader import ArchiveError
-from private_sync.archive_report import render_restoration, render_verification
+from private_sync.archive_report import (
+    render_comparison,
+    render_restoration,
+    render_restored_files,
+    render_verification,
+)
 from private_sync.backup import BackupError, create_backup, prepare_target
 from private_sync.backup_record import Backup
+from private_sync.compare import compare_archive
 from private_sync.config import ConfigError, Target
 from private_sync.encryption import EncryptionError, create_key_file, without_keys
 from private_sync.errors import (
@@ -50,6 +56,7 @@ from private_sync.report import (
     render_short_preview,
 )
 from private_sync.restore import restore_archive
+from private_sync.restore_files import restore_files
 from private_sync.rules import read_rules
 from private_sync.several_projects import (
     FoundProjects,
@@ -411,18 +418,33 @@ def _verify(args: argparse.Namespace) -> int:
 def _restore(args: argparse.Namespace) -> int:
     try:
         with stop_signals() as signals:
-            restoration = restore_archive(
-                args.archive,
-                args.directory,
-                args.key,
-                before_finishing=signals.postpone,
-            )
+            where = (args.archive, args.directory, args.key)
+            if args.only:
+                restored = restore_files(
+                    *where, args.only, before_finishing=signals.postpone
+                )
+                text = render_restored_files(restored)
+            else:
+                restored = restore_archive(*where, before_finishing=signals.postpone)
+                text = render_restoration(restored)
     except (ArchiveError, EncryptionError, Stopped) as exc:
         message = without_keys(printable(str(exc)))
         print(f"private-sync: error: nothing was restored: {message}", file=sys.stderr)
         return 2
-    _print(render_restoration(restoration))
-    return 1 if restoration.has_problems else 0
+    _print(text)
+    return 1 if restored.has_problems else 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    try:
+        with stop_signals():
+            comparison = compare_archive(args.archive, args.project, args.key)
+    except (ArchiveError, CodedError, EncryptionError, Stopped) as exc:
+        message = without_keys(printable(str(exc)))
+        print(f"private-sync: error: not compared: {message}", file=sys.stderr)
+        return 2
+    _print(render_comparison(comparison))
+    return 1 if comparison.has_problems else 0
 
 
 def _add_multi_project(command: argparse.ArgumentParser, does: str) -> None:
@@ -464,7 +486,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = _Parser(
         prog="private-sync",
         description="Save a whole Project as dated, encrypted Archives.",
-        epilog="This version is still being built. More commands are coming.",
+        epilog="This version is still being built.",
     )
     parser.add_argument(
         "-v",
@@ -609,10 +631,11 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         "restore",
         help="rebuild a Project from an Archive",
         description="Rebuild the Project in an Archive in an empty directory: its main "
-        "checkout, linked worktrees and private files.",
-        epilog="Exit codes: 0, everything in the Archive was restored; 1, the Project "
-        "was restored, but a problem when it was saved leaves the Archive incomplete, "
-        "or something couldn't be put back as it was; 2, nothing was restored.",
+        "checkout, linked worktrees and private files. With --only, unpack just the "
+        "files you name.",
+        epilog="Exit codes: 0, everything asked for was restored; 1, it was restored, "
+        "but a problem when it was saved leaves the Archive incomplete, or something "
+        "couldn't be put back as it was; 2, nothing was restored.",
     )
     _add_archive_arguments(restore)
     restore.add_argument(
@@ -620,7 +643,34 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         type=Path,
         help="an empty directory, or a new one, for the Project's directories",
     )
+    restore.add_argument(
+        "--only",
+        action="append",
+        metavar="PATH",
+        help="unpack only this file or directory, as plain files without a repository. "
+        "PATH is the one in the Archive, such as main/notes.txt, as `compare` prints "
+        "it. Can be repeated",
+    )
     restore.set_defaults(run=_restore)
+
+    compare = commands.add_parser(
+        "compare",
+        help="list what an Archive has that a Project here doesn't",
+        description="List the commits, unsaved edits and private files in an Archive "
+        "that are missing or different in a Project on this machine, as after working "
+        "on another one. Changes nothing in the Project, and merges nothing.",
+        epilog="Exit codes: 0, the Archive was compared, whether or not there are "
+        "differences; 1, it was, but the list may be incomplete, because of a problem "
+        "when the Archive was saved or a file here that can't be read; 2, it couldn't "
+        "be compared.",
+    )
+    _add_archive_arguments(compare)
+    compare.add_argument(
+        "project",
+        type=Path,
+        help="any Checkout of the Project here. Its name and place don't matter",
+    )
+    compare.set_defaults(run=_compare)
 
     message = replacement_message(argv, commands.choices)
     if message is not None:

@@ -39,8 +39,9 @@ binary in `tmp_path` and skip if it's missing.
    and what it leaves out.
 9. **Problems are never silent.** Exit code 0 means everything asked for was saved, 1 means
    an Archive was saved with a problem, and 2 means nothing was saved. A run over several
-   Projects returns the highest code of them all. For `verify` and
-   `restore`, 1 means that the Archive is intact or restored, with a problem from then or now.
+   Projects returns the highest code of them all. For `verify`, `restore` and
+   `compare`, 1 means that it was done, with a problem from then or now. Finding differences
+   isn't a problem.
 10. **Keep runtime dependencies minimal.** Prefer the standard library, and ask before adding
     a dependency. Dev dependencies stay pytest, black and ruff.
 11. **JSON output validates** against its schema in `schemas/`. There is no `jsonschema`
@@ -289,7 +290,31 @@ binary in `tmp_path` and skip if it's missing.
   name itself.
 - `check_objects` accepts what `git fsck` says about whole objects that break a rule of git's
   format. Old programs made such objects, and a faithful copy has them too.
+- With `is_wanted`, `open_archive` writes only some files, but reads and checks all of them.
+  `UnpackedArchive.files` and `metadata` then have files that aren't on disk.
 - `tests/archive_forgery.py` makes changed Archives.
+
+### Comparing, and restoring some files (`compare*.py`, `restore_files.py`)
+
+- `compare_history` rebuilds the history in the private directory, and then lets that
+  repository borrow the Project's objects with `borrow_objects`. Nothing may write an object to
+  it from then on, because git would set the time of the same object in the Project. Commands
+  that write, such as `load_index`, come before.
+- Commits are looked for from `_tips`, the commits of everything in the Project that leads to
+  some. What only a reflog has counts as missing. Tips go to git through stdin, since there can
+  be thousands.
+- git reads replacement refs from an Archive like any others, so commands about commits get
+  `--no-replace-objects`.
+- A shallow clone here has commits whose parents are missing. `git rev-list` accepts that only
+  after `^`, so walk its history alone in the Project itself, where git knows of the cut.
+- `compare_files` needs no content from the Archive, only the manifest and the metadata of the
+  entries. Files in the current commit are compared through `blob_checksums`.
+- The modification time of a file without uncommitted changes says when git wrote it. The time
+  of its last commit is used in its place.
+- Paths in an Archive are chosen by whoever made it. `_CheckoutComparer` never looks behind a
+  symlink to a directory.
+- Print a path that is part of a command through `shell_word`. `display_path` is for reading.
+- `restoring_into` in `restore.py` cleans up after a failure for both kinds of restore.
 
 ### Finding a Project's Checkouts (`project.py`)
 

@@ -105,7 +105,7 @@ def test_no_arguments_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> No
     assert "COMMAND" in _usage_error([], capsys)
 
 
-def test_help_lists_only_commands_that_exist(
+def test_help_lists_the_commands(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit) as exc_info:
@@ -113,6 +113,5 @@ def test_help_lists_only_commands_that_exist(
 
     assert exc_info.value.code == 0
     words = capsys.readouterr().out.split()
-    commands = {"preview", "explain", "keygen", "backup", "verify", "restore"}
-    assert commands <= set(words)
-    assert "compare" not in words
+    commands = "preview explain keygen backup verify restore compare".split()
+    assert set(commands) <= set(words)

@@ -70,7 +70,9 @@ def borrow_objects(repository: Path, directories: list[Path]) -> None:
     """Let a repository of private-sync use the objects in these directories.
 
     git ignores relative paths in the alternates of alternates, and stops after a few
-    levels, so the list has to be complete.
+    levels, so the list has to be complete. Nothing may be written to `repository` from
+    then on, because git sets the time of an object that it finds in one of the
+    directories when it is about to write the same one.
     """
     info = repository / OBJECTS / "info"
     info.mkdir(exist_ok=True)

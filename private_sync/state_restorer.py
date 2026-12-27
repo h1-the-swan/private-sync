@@ -189,7 +189,7 @@ def load_index(
     entries = index_entries(directory, isolated=True)
     # git skips a path that it doesn't allow, such as one in `.git`, without an error.
     staged = {(it.mode, it.object_id, it.stage, it.path) for it in entries}
-    if any(change not in staged for change in _staged(changes)):
+    if any(change not in staged for change in staged_entries(changes)):
         raise GitError("git refuses some of the staged files")
     listed = {
         path
@@ -225,7 +225,7 @@ def _without_blob(directory: Path, ids: list[str]) -> set[str]:
     return {name for name, answer in found if answer != "blob"}
 
 
-def _staged(changes: bytes) -> Iterator[tuple[str, str, int, str]]:
+def staged_entries(changes: bytes) -> Iterator[tuple[str, str, int, str]]:
     """The entries that changes for `git update-index --index-info` add to an index."""
     for record in filter(None, os.fsdecode(changes).split("\0")):
         details, _, path = record.partition("\t")

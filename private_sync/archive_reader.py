@@ -17,7 +17,7 @@ import stat
 import tarfile
 import unicodedata
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +32,9 @@ _GZIP_SIGNATURE = b"\x1f\x8b"
 # tarfile reads headers into memory whole, and a header can claim any size. This is far
 # more than the names of one entry take.
 _MAX_HEADER_BYTES = 8 * 1024 * 1024
+# Linux allows half of this for a path, and macOS less. The work for a path grows with
+# the square of its length.
+_MAX_NAME = 8192
 
 
 class ArchiveError(Exception):
@@ -54,23 +57,30 @@ class Metadata:
 class UnpackedArchive:
     """The content of an Archive in `root`, by path in the Archive.
 
-    Files have the mode and time that the Archive records. Directories are open only to
-    the user, and `directories` has what is recorded for them. Nothing here has been
-    compared with the manifest. `lost_modes` are files that didn't get the mode in the
-    Archive: the file system refused it, or it would let others run the file with the
-    user's rights.
+    Files have the mode and time that the Archive records, which `metadata` has too.
+    Directories are open only to the user, and `directories` has what is recorded for
+    them. Nothing here has been compared with the manifest. `lost_modes` are files that
+    didn't get the mode in the Archive: the file system refused it, or it would let
+    others run the file with the user's rights.
     """
 
     root: Path
     files: dict[str, SavedFile] = field(default_factory=dict)
+    metadata: dict[str, Metadata] = field(default_factory=dict)
     directories: dict[str, Metadata] = field(default_factory=dict)
     lost_modes: list[str] = field(default_factory=list)
 
 
 def unpack_archive(
-    archive: Path, private_key_file: Path | None, root: Path
+    archive: Path,
+    private_key_file: Path | None,
+    root: Path,
+    is_wanted: Callable[[str], bool] | None = None,
 ) -> UnpackedArchive:
     """Unpack everything into `root`, an empty directory that only the user can access.
+
+    With `is_wanted`, only files whose path in the Archive it accepts are written. The
+    others are read and checked in the same way, and are in the result too.
 
     An unencrypted Archive needs no private key. If this raises ArchiveError,
     EncryptionError or OSError, what is in `root` can't be trusted.
@@ -95,14 +105,15 @@ def unpack_archive(
                 "this Archive is encrypted. Name the file with your private key with "
                 "`--key FILE`"
             )
-        # Compressed content is hardly ever smaller once it is unpacked.
-        check_space(root, os.fstat(file.fileno()).st_size)
+        if is_wanted is None:
+            # Compressed content is hardly ever smaller once it is unpacked.
+            check_space(root, os.fstat(file.fileno()).st_size)
         if is_encrypted:
             assert private_key_file is not None
             with encryption.decrypting(file, private_key_file) as stream:
-                _Unpacker(unpacked).run(stream)
+                _Unpacker(unpacked, is_wanted).run(stream)
         else:
-            _Unpacker(unpacked).run(file)
+            _Unpacker(unpacked, is_wanted).run(file)
     return unpacked
 
 
@@ -177,11 +188,16 @@ class _Content:
 
 
 class _Unpacker:
-    def __init__(self, unpacked: UnpackedArchive) -> None:
+    def __init__(
+        self, unpacked: UnpackedArchive, is_wanted: Callable[[str], bool] | None
+    ) -> None:
         self._unpacked = unpacked
+        self._is_wanted = is_wanted
         self._root = str(unpacked.root)
         # Every directory made here, so that nothing is written through a symlink.
         self._made: set[str] = set()
+        # Every path that has another one below it, whether it is written or not.
+        self._above: set[str] = set()
 
     def run(self, stream: BinaryIO) -> None:
         """Read a compressed tar stream to its very end, where its checksum is."""
@@ -230,26 +246,34 @@ class _Unpacker:
         self._check_name(name)
         if name in self._unpacked.files or name in self._unpacked.directories:
             raise _rejected(name, "is in it twice")
+        if name in self._above and not entry.isdir():
+            raise _rejected(name, "is a directory and something else at once")
+        self._check_above(name)
+        is_wanted = self._is_wanted is None or self._is_wanted(name)
         metadata = Metadata(stat.S_IMODE(entry.mode), _mtime_ns(entry))
         if entry.isdir():
-            self._make_directory(name)
+            if is_wanted:
+                self._make_directory(name)
             self._unpacked.directories[name] = metadata
             return
         if entry.size < 0 or entry.issparse() or not (entry.isreg() or entry.issym()):
             raise _rejected(name, "is neither a plain file, a directory nor a symlink")
-        self._make_directory(name.rpartition("/")[0])
-        path = os.path.join(self._root, name)
-        try:
-            if entry.issym():
-                saved = _write_symlink(path, name, entry.linkname)
-            else:
-                saved = self._write_file(tar, entry, path, metadata)
-        except FileExistsError as exc:
-            raise self._clash(name) from exc
-        _set_time(path, metadata.mtime_ns)
+        if entry.issym() and (not entry.linkname or "\0" in entry.linkname):
+            raise _rejected(name, "is a symlink that leads nowhere")
+        if is_wanted:
+            saved = self._write(tar, entry, metadata)
+        elif entry.issym():
+            saved = _saved_symlink(entry.linkname)
+        else:
+            saved = _copy_content(tar, entry, None)
         self._unpacked.files[name] = saved
+        self._unpacked.metadata[name] = metadata
 
     def _check_name(self, name: str) -> None:
+        if len(name) > _MAX_NAME:
+            raise ArchiveError(
+                "the Archive can't be trusted: it has a path that is too long to exist"
+            )
         parts = name.split("/")
         if name.startswith("/"):
             raise _rejected(name, "has an absolute path")
@@ -261,6 +285,17 @@ class _Unpacker:
             # Such a file could make git run a program.
             raise _rejected(name, "has a name that belongs to git")
 
+    def _check_above(self, name: str) -> None:
+        """Refuse a path below one that is a file."""
+        files = self._unpacked.files
+        above = name.rpartition("/")[0]
+        while above and above not in self._above:
+            if above in files:
+                what = "file" if files[above].target is None else "symlink"
+                raise _rejected(above, f"is a {what} and a directory at once")
+            self._above.add(above)
+            above = above.rpartition("/")[0]
+
     def _make_directory(self, name: str) -> None:
         missing = []
         while name and name not in self._made:
@@ -270,39 +305,32 @@ class _Unpacker:
             try:
                 os.mkdir(os.path.join(self._root, name), 0o700)
             except FileExistsError as exc:
-                raise self._clash(name) from exc
+                raise _clash(name) from exc
             self._made.add(name)
 
-    def _clash(self, name: str) -> ArchiveError:
-        if name in self._unpacked.files:
-            other = self._unpacked.files[name]
-            what = "file" if other.target is None else "symlink"
-            return _rejected(name, f"is a {what} and a directory at once")
-        if name in self._made:
-            return _rejected(name, "is a directory and something else at once")
-        return _rejected(
-            name,
-            "has the same name as another one on this file system, which may not tell "
-            "upper from lower case. Use a directory on another one",
-        )
+    def _write(
+        self, tar: tarfile.TarFile, entry: tarfile.TarInfo, meta: Metadata
+    ) -> SavedFile:
+        self._make_directory(entry.name.rpartition("/")[0])
+        path = os.path.join(self._root, entry.name)
+        try:
+            if entry.issym():
+                os.symlink(entry.linkname, path)
+                saved = _saved_symlink(entry.linkname)
+            else:
+                saved = self._write_file(tar, entry, path, meta)
+        except FileExistsError as exc:
+            raise _clash(entry.name) from exc
+        _set_time(path, meta.mtime_ns)
+        return saved
 
     def _write_file(
         self, tar: tarfile.TarFile, entry: tarfile.TarInfo, path: str, meta: Metadata
     ) -> SavedFile:
         check_space(self._unpacked.root, entry.size)
-        checksum = hashlib.sha256()
-        content = tar.extractfile(entry)
-        assert content is not None
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         with open(os.open(path, flags, 0o600), "wb") as file:
-            left = entry.size
-            while left:
-                block = content.read(min(left, _BLOCK_SIZE))
-                if not block:
-                    raise ArchiveError("the Archive is cut short")
-                checksum.update(block)
-                file.write(block)
-                left -= len(block)
+            saved = _copy_content(tar, entry, file)
             is_kept = not meta.mode & (stat.S_ISUID | stat.S_ISGID)
             try:
                 os.fchmod(file.fileno(), meta.mode & 0o777)
@@ -310,14 +338,38 @@ class _Unpacker:
                 is_kept = False
         if not is_kept:
             self._unpacked.lost_modes.append(entry.name)
-        return SavedFile(entry.size, checksum.hexdigest())
+        return saved
 
 
-def _write_symlink(path: str, name: str, target: str) -> SavedFile:
-    if not target or "\0" in target:
-        raise _rejected(name, "is a symlink that leads nowhere")
-    os.symlink(target, path)
+def _copy_content(
+    tar: tarfile.TarFile, entry: tarfile.TarInfo, file: BinaryIO | None
+) -> SavedFile:
+    """Read a file to its end, and write it to `file` if there is one."""
+    checksum = hashlib.sha256()
+    content = tar.extractfile(entry)
+    assert content is not None
+    left = entry.size
+    while left:
+        block = content.read(min(left, _BLOCK_SIZE))
+        if not block:
+            raise ArchiveError("the Archive is cut short")
+        checksum.update(block)
+        if file is not None:
+            file.write(block)
+        left -= len(block)
+    return SavedFile(entry.size, checksum.hexdigest())
+
+
+def _saved_symlink(target: str) -> SavedFile:
     return SavedFile(len(os.fsencode(target)), target=target)
+
+
+def _clash(name: str) -> ArchiveError:
+    return _rejected(
+        name,
+        "has the same name as another one on this file system, which may not tell "
+        "upper from lower case. Use a directory on another one",
+    )
 
 
 def _rejected(name: str, reason: str) -> ArchiveError:

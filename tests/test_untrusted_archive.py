@@ -35,15 +35,20 @@ def forgery(repo: Path, backups: Backups) -> Forgery:
 
 @pytest.fixture
 def rejected(tmp_path: Path, backups: Backups):
-    """Checks that both commands refuse an Archive, and that nothing else changed."""
+    """Checks that all commands refuse an Archive, and that nothing else changed.
+
+    `compare` may accept one if it makes no use of what is wrong with it.
+    """
     outside = write(tmp_path / "outside" / "mine.txt", "mine").parent
 
-    def check(forgery: Forgery) -> str:
+    def check(forgery: Forgery, *, by_compare: bool = True) -> str:
         archive = forgery.write(tmp_path / "forged.tar.gz")
         before = tree_state(tmp_path)
         verified = backups.verify(archive)
         restored = backups.restore(archive, tmp_path / "new")
+        compared = backups.outcome("compare", str(archive), str(outside))
         assert (verified.code, restored.code) == (2, 2)
+        assert compared.code == 2 or not by_compare
         after = tree_state(tmp_path)
         # Creating and removing a directory changes the time of the one above it.
         for state in (before, after):
@@ -72,6 +77,12 @@ def test_names_that_lead_out(name: str, forgery: Forgery, rejected) -> None:
 
     assert "can't be trusted" in rejected(forgery)
     assert not Path("/tmp/private-sync-evil").exists()
+
+
+def test_path_that_is_too_long(forgery: Forgery, rejected) -> None:
+    forgery.add_file("main/" + "a/" * 1_000_000 + "b")
+
+    assert "a path that is too long" in rejected(forgery)
 
 
 def test_writing_through_a_symlink(tmp_path: Path, forgery: Forgery, rejected) -> None:
@@ -332,7 +343,8 @@ def test_lists_with_paths_that_are_not_staged(
 ) -> None:
     add_git_file(forgery, f"git/main/{name}", b"../../outside/mine.txt\0")
 
-    assert "the lists of staged files in the Archive don't agree" in rejected(forgery)
+    error = rejected(forgery, by_compare=False)
+    assert "the lists of staged files in the Archive don't agree" in error
 
 
 def test_staged_content_that_is_missing(forgery: Forgery, rejected) -> None:

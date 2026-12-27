@@ -79,8 +79,9 @@ class Manifest:
 
     `git` is None for a plain directory, and if git's state isn't known. `bundle` is the
     path of the git bundle in the Archive, and is None without a history or commits.
-    `files` holds what was copied from Checkouts, by path in the Archive. `git_files`
-    holds the other files of git, as `saved_state` describes them.
+    `files` holds what was copied from Checkouts, by path in the Archive, and
+    `file_layers` the name of the Layer of each. `git_files` holds the other files of
+    git, as `saved_state` describes them.
     """
 
     created: str
@@ -96,6 +97,7 @@ class Manifest:
     bundle: str | None
     saved_bundle: SavedFile | None
     files: dict[str, SavedFile]
+    file_layers: dict[str, str]
     git_files: dict[str, SavedFile] = field(default_factory=dict)
     problems: list[SavedNotice] = field(default_factory=list)
     notes: list[SavedNotice] = field(default_factory=list)
@@ -153,6 +155,7 @@ def _manifest(data: dict) -> Manifest:
     if git is not None:
         length = _OBJECT_ID_LENGTHS[_one_of(git["object_format"], _OBJECT_ID_LENGTHS)]
     checkouts = [_checkout(item, length) for item in _list(data["checkouts"])]
+    names = [layer.name for layer in LAYERS]
     bundle = git["bundle"] if git is not None else None
     return Manifest(
         created=_text(data["created"]),
@@ -161,16 +164,17 @@ def _manifest(data: dict) -> Manifest:
         path=_absolute_path(project["path"]),
         kind=kind,
         git_directory=_optional(_absolute_path, project["git_directory"]),
-        layers=[
-            _one_of(name, [layer.name for layer in LAYERS])
-            for name in _list(data["layers"])
-        ],
+        layers=[_one_of(name, names) for name in _list(data["layers"])],
         rules=_text(data["rules"]),
         checkouts=checkouts,
         git=None if git is None else _git(git, checkouts, length),
         bundle=None if bundle is None else _text(bundle["path"]),
         saved_bundle=None if bundle is None else _saved_file(bundle),
         files=_files(data["files"]),
+        file_layers={
+            _text(item["path"]): _one_of(item["layer"], names)
+            for item in _list(data["files"])
+        },
         git_files={} if git is None else _files(git["files"]),
         problems=[_notice(item) for item in _list(data["problems"])],
         notes=[_notice(item) for item in _list(data["notes"])],
