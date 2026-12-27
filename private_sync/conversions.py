@@ -87,16 +87,17 @@ class Conversions:
 
     def _compare(self, converted: Mapping[str, bool]) -> set[str]:
         """Those that differ from what git writes. It shows that only one by one, so
-        this first looks for the usual case, a file that has CR LF everywhere."""
-        paths = {
-            path
-            for path, changes_only_lines in converted.items()
-            if not (changes_only_lines and self._has_only_crlf(path))
-        }
-        different = {path for path in paths if "\n" in path}  # git can't take it here.
+        this first looks for the usual cases."""
+        paths, different = set(), set()
+        for path, changes_only_lines in converted.items():
+            is_same = self._has_crlf(path) if changes_only_lines else None
+            if is_same is None and "\n" not in path:
+                paths.add(path)
+            elif not is_same:  # git can't take a name with a newline here.
+                different.add(path)
         sizes = {
             path: self._sizes[self._ids[path]]
-            for path in sorted(paths - different)
+            for path in sorted(paths)
             if self._ids[path] in self._sizes
         }
         settings = _SETTINGS | (_without_smudge(self._root) if sizes else {})
@@ -111,15 +112,19 @@ class Conversions:
                     different.add(path)
         return different
 
-    def _has_only_crlf(self, path: str) -> bool:
-        """Whether a file has CR LF wherever git has LF."""
+    def _has_crlf(self, path: str) -> bool | None:
+        """Whether a file has CR LF wherever git has LF, or None if it has both."""
         try:
             content = (self._root / path).read_bytes()
         except OSError:
             return False
-        lines = content.count(b"\n")
+        returns, lines = content.count(b"\r\n"), content.count(b"\n")
         stored = self._sizes.get(self._ids[path])
-        return lines == content.count(b"\r\n") and len(content) - lines == stored
+        if returns == lines and len(content) - lines == stored:
+            return True
+        # git doesn't convert what it takes for binary, which mostly has a NUL.
+        is_text = returns == 0 and lines > 0 and b"\0" not in content
+        return False if is_text and len(content) == stored else None
 
     def _checked_out(
         self, paths: list[str], settings: Mapping[str, str]
