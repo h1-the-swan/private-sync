@@ -363,8 +363,11 @@ def test_what_is_not_included(
     git(repo, "submodule", "--quiet", "deinit", "unused")
     write(repo / ".private-sync-rules", "never private/\n")
 
-    unpacked = backups.run(repo).unpack(tmp_path / "unpacked")
+    run = backups.run(repo)
+    unpacked = run.unpack(tmp_path / "unpacked")
 
+    assert "For 1 of them, a restore also needs their remote" in run.out
+    assert "1 nested repository left out by a Rule" in run.out
     text = unpacked.not_included.partition("## Nested repositories")[2]
     text = text.partition("\n## ")[0]
     assert "- main/lib. Its remotes: origin (https://example.com/lib.git)" in text

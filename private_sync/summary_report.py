@@ -26,7 +26,7 @@ class PreviewTotals:
     @classmethod
     def of(cls, preview: Preview) -> PreviewTotals:
         plan = preview.plan
-        problems = sum(len(scan.problems) for scan in plan.checkouts)
+        problems = len(plan.checkout_problems)
         sizes = tuple(preview.archive_sizes().values())
         return cls(sizes, len(plan.problems) + problems)
 

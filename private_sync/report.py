@@ -210,7 +210,7 @@ def _warnings(preview: Preview) -> list[str]:
 
 def _nested(plan: Plan, top: int) -> list[str]:
     """What is saved of nested repositories, those with the most to lose first."""
-    left_out = sum(len(scan.left_out) for scan in plan.checkouts)
+    left_out = _nested_left_out(plan)
     if not (plan.nested or left_out):
         return []
     rows: dict[tuple[str, str], list[NestedPlan]] = {}
@@ -239,9 +239,7 @@ def _nested(plan: Plan, top: int) -> list[str]:
             f"  and {len(ordered) - top:,} more, {pushed:,} of them with all commits "
             "on a remote"
         )
-    if left_out:
-        what = "repository" if left_out == 1 else "repositories"
-        lines.append(f"  {left_out:,} nested {what} left out by a Rule")
+    lines += left_out
     if any(nested.has_remote for nested in plan.nested):
         lines += [
             "Their commits and unchanged files that are on a remote aren't saved. A "
@@ -549,6 +547,7 @@ def render_backup(backup: Backup) -> str:
         total = totals[layer]
         files = "" if layer == HISTORY else f"{_count(total.files, 'file')}, "
         lines.append(f"Left out: {layer.name} ({files}{format_size(total.size)})")
+    lines += _saved_nested(backup)
     ignored = [path for scan in plan.checkouts for path in scan.ignored]
     if ignored:
         lines.append(_ignored_by_rule(ignored))
@@ -564,6 +563,30 @@ def render_backup(backup: Backup) -> str:
     )
     lines += old_archives_lines(backup.old_archives)
     return "\n".join(lines) + "\n"
+
+
+def _saved_nested(backup: Backup) -> list[str]:
+    lines = []
+    if backup.nested:
+        lines.append(f"Nested repositories: {len(backup.nested):,}")
+    from_remote = sum(
+        nested.git is not None and nested.git.leaves_out_pushed
+        for nested in backup.nested
+    )
+    if from_remote:
+        lines += [
+            f"  For {from_remote:,} of them, a restore also needs their remote, or "
+            "another clone. It has the older",
+            f"  commits and the unchanged files. {NOT_INCLUDED} in the Archive lists "
+            "them.",
+        ]
+    return lines + _nested_left_out(backup.plan)
+
+
+def _nested_left_out(plan: Plan) -> list[str]:
+    left_out = sum(len(scan.left_out) for scan in plan.checkouts)
+    what = "repository" if left_out == 1 else "repositories"
+    return [f"  {left_out:,} nested {what} left out by a Rule"] if left_out else []
 
 
 def old_archives_lines(old: OldArchives | None) -> list[str]:
