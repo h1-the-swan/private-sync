@@ -734,9 +734,9 @@ beside it, in no worktree, are listed in a note and not saved.
 **A damaged repository** is a problem with exit code 1. The Archive then has a copy of the git
 directory without passwords, and all files, split by size like gitignored ones. `restore`
 recovers the commits, branches and staged content that are usable, and puts the rest beside the
-Project. A submodule that has lost its `.git` file is a problem too, and its files are split in
-the same way. The same happens if git refuses a repository because another user owns it, which
-`git config --global --add safe.directory <path>` changes.
+Project. The same happens if git refuses a repository because another user owns it, which
+`git config --global --add safe.directory <path>` changes. A submodule that has lost its `.git`
+file is a problem too, and its files are split in the same way.
 
 ### Saving Only Unpushed Commits
 
