@@ -450,14 +450,12 @@ def move_lfs_objects(
     """Move the objects of one store to that of a new repository.
 
     Any file whose name isn't the checksum of its content stays, unless `is_checked`
-    says that they have been compared. Symlinks aren't followed.
+    says that they have been compared. There must be no symlinks around or in `source`.
     """
-    if source.is_symlink() or source.parent.is_symlink():
-        return
     for dirpath, _, filenames in os.walk(source):
         for name in filter(_NAME.fullmatch, filenames):
             file = Path(dirpath, name)
-            if file != source / object_path(name) or file.is_symlink():
+            if file != source / object_path(name):
                 continue
             if is_checked or _checksum(file) == name:
                 os.replace(file, _new_place(git_directory, name))

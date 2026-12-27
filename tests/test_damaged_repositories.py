@@ -465,6 +465,62 @@ def test_nothing_in_a_damaged_copy_runs_or_leads_elsewhere(
     assert not evil.exists()
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "git-crypt", "info", "lfs", "lfs/objects", "logs", "logs/refs", "objects",
+        "refs", "refs/heads", "rebase-merge", "worktrees", "worktrees/wt",
+    ],
+)  # fmt: skip
+def test_symlink_in_the_copy_leads_to_another_repository(
+    link: str, repo: Path, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    git(repo, "worktree", "add", "-q", str(home / "wt"), "other")
+    missing_head(repo)
+    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    forgery = Forgery(backups.run(repo).archive)
+    mine = make_repo(tmp_path / "mine", {"a.txt": "a"})
+    write(mine / "staged.txt", "staged")
+    git(mine, "add", "staged.txt")
+    object_name = hashlib.sha256(b"large").hexdigest()
+    for name, content in (
+        ("MERGE_MSG", "message"),
+        ("git-crypt/keys/default", "key"),
+        ("info/sparse-checkout", "/*\n"),
+        ("rebase-merge/done", "done"),
+        (f"lfs/objects/{object_name[:2]}/{object_name[2:4]}/{object_name}", "large"),
+    ):
+        write(mine / ".git" / name, content)
+    # Everything in it is there once more under the name of a worktree.
+    shutil.copytree(mine / ".git", tmp_path / "worktrees" / "wt", symlinks=True)
+    target = mine / ".git" / link
+    if link.startswith("worktrees"):
+        target = tmp_path / link
+    for entry, _ in forgery.entries:
+        if entry.name.startswith(f"git/directory/{link}/"):
+            _remove_from_copy(forgery, entry.name)
+    _add_to_copy(forgery, f"git/directory/{link}", b"", target=str(target))
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+    places = mine, tmp_path / "worktrees"
+    before = [tree_state(place) for place in places]
+
+    assert backups.verify(archive).code == 1
+    outcome = backups.restore(archive, tmp_path / "new")
+    compared = backups.outcome("compare", str(archive), str(repo))
+
+    assert (outcome.code, compared.code) == (1, 1)
+    assert [tree_state(place) for place in places] == before
+    aside = tmp_path / "new" / "repo-not-in-effect" / "git-directory" / link
+    assert os.readlink(aside) == str(target)
+
+
+def _remove_from_copy(forgery: Forgery, path: str) -> None:
+    forgery.remove(path)
+    copy = forgery.manifest["git_directory_copy"]
+    copy["files"] = [item for item in copy["files"] if item["path"] != path]
+    forgery.change_manifest(lambda manifest: manifest.update(git_directory_copy=copy))
+
+
 def _add_to_copy(
     forgery: Forgery, path: str, content: bytes, target: str | None = None
 ) -> None:

@@ -5,7 +5,8 @@ objects, refs, reflogs, staged content, and the state of an operation in progres
 does the objects of Git LFS and the keys of git-crypt. Refs
 to objects that are missing are left out, because git would fail on them. Settings and
 hooks are treated like those of any other Archive. All the rest is set aside, as it may
-name programs or lead to other places.
+name programs or lead to other places. That includes every symlink: nothing in the copy
+is reached through one, because all of them are taken out before anything is read.
 """
 
 from __future__ import annotations
@@ -62,7 +63,8 @@ class DamagedRepository:
 
     `heads` is by git's name for the worktree, with None for the main checkout. `files`
     has the state files of each Checkout, laid out as `saved_state` describes, and
-    `leftovers` is what isn't in the repository.
+    `leftovers` is what isn't in the repository. `symlinks` are those that were in the
+    copy, with their targets, by the path in it.
     """
 
     directory: Path | None
@@ -72,6 +74,7 @@ class DamagedRepository:
     set_aside: SetAside = field(default_factory=SetAside)
     heads: dict[str | None, Head] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
+    symlinks: dict[str, str] = field(default_factory=dict)
 
 
 def object_format(git_directory: Path) -> str:
@@ -93,10 +96,12 @@ def rebuild_damaged(
     names of those to restore. Raises GitError or OSError.
     """
     files.mkdir()
+    only_dot_git = os.path.lexists(copy / DOT_GIT)
+    symlinks = _take_symlinks_out(copy)
     unknown = Head("refs/heads/main", None)
     record = GitRecord(object_format(copy), {}, {}, unknown)
-    result = DamagedRepository(directory, record, copy, files)
-    if os.path.lexists(copy / DOT_GIT):
+    result = DamagedRepository(directory, record, copy, files, symlinks=symlinks)
+    if only_dot_git:
         result.directory = None
         return result
     directory.mkdir()
@@ -134,15 +139,31 @@ def rebuild_damaged(
     return result
 
 
+def _take_symlinks_out(copy: Path) -> dict[str, str]:
+    """Remove every symlink from a copy, and return the targets by path in it.
+
+    Those among the hooks stay, because hooks are only ever moved as a whole.
+    """
+    found = {}
+    for dirpath, dirnames, filenames in os.walk(copy):
+        for name in (*dirnames, *filenames):
+            place = os.path.join(dirpath, name)
+            path = os.path.relpath(place, copy)
+            if os.path.islink(place) and path != HOOKS:
+                found[path] = os.readlink(place)
+                os.unlink(place)
+        if Path(dirpath) == copy:
+            dirnames[:] = [name for name in dirnames if name != HOOKS]
+    return found
+
+
 def _files_below(directory: Path) -> list[str]:
-    """The relative paths of all plain files in a directory that isn't a symlink."""
-    if directory.is_symlink():
-        return []
-    found = []
-    for dirpath, _, filenames in os.walk(directory):
-        paths = [os.path.join(dirpath, name) for name in filenames]
-        found += [path for path in paths if not os.path.islink(path)]
-    return sorted(os.path.relpath(path, directory) for path in found)
+    """The relative paths of all files in a directory of a copy."""
+    return sorted(
+        os.path.relpath(os.path.join(dirpath, name), directory)
+        for dirpath, _, filenames in os.walk(directory)
+        for name in filenames
+    )
 
 
 def _move(source: Path, target: Path) -> None:
@@ -152,7 +173,7 @@ def _move(source: Path, target: Path) -> None:
 
 def _plain(file: Path) -> bytes | None:
     """The content of a file, or None if there is none or it is something else."""
-    return file.read_bytes() if file.is_file() and not file.is_symlink() else None
+    return file.read_bytes() if file.is_file() else None
 
 
 def _restore_shallow(copy: Path, directory: Path) -> None:
@@ -329,6 +350,10 @@ def set_leftovers_aside(damaged: DamagedRepository, directory: Path) -> bool:
 
     git must not take it, or the git directory of a submodule in it, for a repository.
     """
+    for name, target in damaged.symlinks.items():
+        place = damaged.leftovers / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.symlink_to(target)
     is_empty = True
     for dirpath, dirnames, filenames in os.walk(damaged.leftovers, topdown=False):
         for name in {*dirnames, *filenames} & {"HEAD"}:

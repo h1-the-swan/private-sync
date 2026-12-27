@@ -110,14 +110,16 @@ def saved_keys(
 
 def move_keys(source: Path, git_directory: Path) -> None:
     """Move the keys of a git directory, or of the copy of one in an unpacked Archive,
-    to a new one, where only the user can read them. Anything else stays."""
+    to a new one, where only the user can read them. Anything else stays.
+
+    There must be no symlinks in `source`."""
     keys = source / GIT_CRYPT_KEYS
-    if keys.parent.is_symlink() or keys.is_symlink() or not keys.is_dir():
+    if not keys.is_dir():
         return
     for name in sorted(os.listdir(keys)):
         path = f"{GIT_CRYPT_KEYS}/{name}"
         key = source / path
-        if _KEY.fullmatch(path) and key.is_file() and not key.is_symlink():
+        if _KEY.fullmatch(path) and key.is_file():
             place = git_directory / path
             place.parent.parent.mkdir(mode=0o700, exist_ok=True)
             place.parent.mkdir(mode=0o700, exist_ok=True)

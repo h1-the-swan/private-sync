@@ -189,6 +189,12 @@ def test_strings_that_could_become_paths_or_options(
     forgery.entries = list(original)
     forgery.change_manifest(lambda it: it["git"]["bundle"].update(bundle))
     assert "missing: ../../outside/mine.txt" in rejected(forgery)
+    forgery.entries = list(original)
+    forgery.remove("git/history.bundle")
+    forgery.add("git/history.bundle", type=tarfile.SYMTYPE, linkname=outside)
+    link = {"link_target": outside, "sha256": None, "size": len(outside)}
+    forgery.change_manifest(lambda it: it["git"]["bundle"].update(link))
+    assert "manifest" in rejected(forgery)
 
 
 def test_worktree_in_a_place_where_git_looks_for_programs(

@@ -219,6 +219,9 @@ def _repository(
         length = _OBJECT_ID_LENGTHS[_one_of(git["object_format"], _OBJECT_ID_LENGTHS)]
     checkouts = [read_checkout(item, length) for item in _list(data["checkouts"])]
     bundle = git["bundle"] if git is not None else None
+    saved_bundle = None if bundle is None else _saved_file(bundle)
+    if saved_bundle is not None and saved_bundle.target is not None:
+        raise _Invalid("the history is a symlink")
     return {
         "name": _name(project["name"]),
         "path": _absolute_path(project["path"]),
@@ -227,7 +230,7 @@ def _repository(
         "checkouts": checkouts,
         "git": None if git is None else _git(git, checkouts, length),
         "bundle": None if bundle is None else _text(bundle["path"]),
-        "saved_bundle": None if bundle is None else _saved_file(bundle),
+        "saved_bundle": saved_bundle,
         "git_files": {} if git is None else _files(git["files"]),
         # The first Archives don't have it.
         "git_copy": _optional(_git_copy, data.get("git_directory_copy")),
