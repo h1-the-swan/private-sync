@@ -499,7 +499,6 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = _Parser(
         prog="private-sync",
         description="Save a whole Project as dated, encrypted Archives.",
-        epilog="This version is still being built.",
     )
     parser.add_argument(
         "-v",

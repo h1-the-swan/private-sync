@@ -17,6 +17,11 @@ _Avoid_: repo (for the unit of backup), source, workspace
 The main checkout of a Project, or one of its linked worktrees.
 _Avoid_: working copy, tree, clone
 
+**Nested Repository**:
+A submodule or another git repository inside a Checkout. It belongs to the Project around it,
+has Checkouts of its own, and is backed up without what is on its remote.
+_Avoid_: subproject, embedded repo, child repo
+
 **Repos Root**:
 A directory searched for Projects when one run covers several.
 _Avoid_: parent dir, source root

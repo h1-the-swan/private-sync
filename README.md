@@ -1,9 +1,9 @@
 # private-sync
 
-> **This version is being rebuilt.** It will save a whole Project as dated, encrypted
-> Archives, but it isn't finished. Apart from [Built-in Ignores](#built-in-ignores),
-> [Rules](#rules), [Installation](#installation-editable), [Usage](#usage) and
-> [Development](#development), this page still describes version 0.1.0.
+> **This version is new.** It saves a whole Project as dated, encrypted Archives. Apart from
+> [Built-in Ignores](#built-in-ignores), [Rules](#rules),
+> [Installation](#installation-editable), [Usage](#usage) and [Development](#development),
+> this page still describes version 0.1.0.
 
 `private-sync` is a command-line tool for syncing repository data to external drives or
 cloud-backed folders while keeping sync payloads small. It includes files that are not
@@ -226,7 +226,7 @@ pip install -e .
 
 ## Usage
 
-private-sync now has subcommands. `private-sync --help` lists the ones available so far.
+private-sync now has subcommands. `private-sync --help` lists them.
 The version 0.1.0 form, `private-sync <source> <target>`, and the options that were removed
 print what replaces them and exit with code 2.
 
@@ -341,7 +341,8 @@ Which Projects are found:
   worktree is enough to bring in the whole Project, even if its main checkout is elsewhere.
 - Bare repositories count too, also those kept as `.bare` or `.git` in a directory with their
   worktrees. An independent repository in such a directory is a Project of its own.
-- A repository or submodule inside a checkout belongs to the outer Project.
+- A repository or submodule inside a checkout belongs to the outer Project, and is
+  [saved with it](#nested-repositories-and-submodules).
 - A symlink to a repository is followed. A symlink to any other directory isn't.
 - Directories with a [built-in ignore](#built-in-ignores), such as `node_modules`, aren't
   searched.
@@ -419,8 +420,8 @@ leave a backup incomplete, and 2 if the path can't be previewed. These are probl
 - a worktree that git knows of but whose files can't be found, because it was deleted, moved
   or is on a drive that isn't mounted. `git worktree prune` makes git forget deleted ones,
   and `git worktree repair` records a new location
-- a git repository or submodule inside a checkout. Its files are counted, but its
-  own git history isn't looked at yet
+
+All of this applies to [nested repositories](#nested-repositories-and-submodules) too.
 
 ### Explain
 
@@ -433,8 +434,8 @@ Cut-offs that include it. For a directory it counts the files by Layer and reaso
 changes nothing.
 
 The Project is the nearest git repository above the path. A plain directory is found if
-it has a Rules file. Otherwise, name it with `--project DIR`. Use `--project` as well to
-see how the outer repository treats a file in a repository nested inside it.
+it has a Rules file. Otherwise, name it with `--project DIR`. For a file in a nested
+repository, use `--project` with the outer one, because that is how `backup` treats it.
 
 A symlink is explained as a link. The exit code is 0, 1 if the path has a problem that
 would leave a backup incomplete, or 2 if there is nothing to explain. To stay fast, `explain`
@@ -540,7 +541,8 @@ can't grow unnoticed. The run stops with exit code 2 before anything is written 
 Target. The units are those of `preview`: B, KB, MB, GB and TB, where 1 KB is 1,024 bytes.
 
 The limit applies to the content before compression, up to the Cut-off you chose. That is
-the total size of the files to copy plus the size of the git bundle that holds the history.
+the total size of the files to copy plus the size of what is saved of git, such as the bundle
+that holds the history.
 In `preview`, compare it with "Total so far". That number contains an estimate of the
 history, which can be higher than the bundle's size, or a little lower. `backup` measures the
 bundle, which it makes in the cache directory first. If the files alone are too large, it
@@ -582,8 +584,10 @@ that is a problem with exit code 1. In a repository that has a remote but no rem
 branches, such as a bare clone, a missing one is only a note, because the remote may have it.
 
 **The key of git-crypt** is saved with `history` only in an encrypted Archive, because it can
-decrypt the repository. Otherwise the output says that it was left out. Keep a copy of the key
-elsewhere in that case.
+decrypt the repository. That includes a key that only a linked worktree has, unless the files
+of that worktree aren't saved. The output then names the worktree. If the Archive isn't
+encrypted, the output says that the key was left out. Keep a copy of it elsewhere in that
+case.
 
 **Shallow and partial clones** are saved without the part of the history that they lack.
 `NOT-INCLUDED.md` names the remotes that have it. A partial clone can also lack the content of
@@ -615,6 +619,51 @@ partial clones.
 someone has deleted a branch there since, or overwritten it with a force push, the Archive
 doesn't have those commits, and they may be lost. Run `git fetch` before a backup to be sure.
 [Restore](#restore-with-the-remote) has the commands.
+
+#### Nested Repositories and Submodules
+
+A clone or submodule in a directory of the Project is saved with it, also if it is in another
+nested repository, in a gitignored directory, or in one with a built-in ignore such as
+`node_modules`. Its files get their Layers from its own git state. The Rules of the outer
+Project apply to them, by their paths there, and so do the built-in ignores. A Rules file in
+the nested repository has no effect.
+
+| What | Is it saved? |
+|---|---|
+| modified files, untracked files and private files | yes, by Layer like all others |
+| commits on no remote, stashes and staged content | yes, with `history` |
+| unfinished merges and the like, hooks, settings | yes, with `history` |
+| all commits, if it has no remote | yes, with `history` |
+| commits and unchanged files that are on a remote | **no, a restore gets them from there** |
+
+So the size of an Archive hardly grows with the clones in a Project, but a
+[restore](#restore-nested-repositories) of those is complete only with their remotes, or other
+clones of them. `NOT-INCLUDED.md` lists the repositories and their remotes, without
+credentials. What is on a remote is known from the last fetch or push in that repository. For
+a clone of something that may disappear, keep a copy elsewhere, or remove its remote. It is
+then saved with its full history.
+
+git needs the content of `.gitattributes` and `.gitmodules` for almost every command, so those
+of the commit that is checked out are always saved.
+
+A few kinds are different:
+
+- **A submodule that isn't initialised** has nothing to save. `NOT-INCLUDED.md` lists it.
+- **A submodule that was removed from the checkout** can have commits left in the git directory
+  of the outer repository. They are saved if they are on no remote.
+- **A linked worktree of a nested repository** is saved if it is in the Project. Of one that is
+  elsewhere, the commits are saved but not the files, and a note has its path. Back it up on
+  its own.
+- **A bare repository** is saved too, except below a gitignored directory with a built-in
+  ignore. Tools keep caches like that, so a note names it and it isn't saved.
+- **A symlink to a repository** is saved as a symlink.
+- **A repository that git can't use** is a problem, as described
+  [above](#unusual-repositories), and the rest of the Project is saved as usual.
+
+To leave out a nested repository, use a `never` Rule for its directory. That leaves out
+everything of it, **including commits that are on no remote**. The output
+says how many were left out, and `NOT-INCLUDED.md` lists them. A Rule with a Layer, such as `extras /vendor/lib/`, applies to its
+files. Its commits stay in `history`.
 
 #### Several Projects in One Run
 
@@ -710,9 +759,13 @@ private-sync verify ARCHIVE --key private-sync-key.txt
 This unpacks an Archive to a temporary directory, compares every file with the checksums in
 its manifest, rebuilds the git history, runs `git fsck` on it and compares the refs. It also
 rebuilds the index of each checkout, and names operations such as a rebase that were in
-progress. If the Archive has [only the commits on no remote](#unusual-repositories), the history
-is checked only with `--history-from`, as for a [restore](#restore-with-the-remote). It leaves
-nothing behind. An Archive made with `encrypt = false` needs no `--key`.
+progress. If the Archive has [only the commits on no remote](#unusual-repositories), the
+history is checked only with `--history-from`, as for a [restore](#restore-with-the-remote).
+
+Nested repositories are checked too, and those that a restore can't complete without their
+remote are listed. That doesn't change the exit code.
+
+`verify` leaves nothing behind. An Archive made with `encrypt = false` needs no `--key`.
 The key file can also be a pipe, such as `--key <(your-password-manager ...)`.
 
 | Exit code | Meaning |
@@ -751,6 +804,8 @@ exists. The Project goes into a directory of its own there, with the name it had
   bisect or `git am` are as they were, in every checkout. `git status` says the same as in the
   original. If continuing a rebase runs programs that its todo list names in `exec` lines, the
   output lists them.
+- Nested repositories are in the same places. Those with a remote are
+  [completed from there](#restore-nested-repositories).
 - Harmless git settings are applied. Hooks and other settings are put beside the Project,
   [turned off](#git-settings-and-hooks).
 - Staged content of a worktree that wasn't restored, and detached commits of one, are kept
@@ -765,7 +820,7 @@ and nothing beside it can be relied on.
 | Exit code | Meaning |
 |---|---|
 | 0 | everything in the Archive was restored |
-| 1 | the Project was restored, but the Archive was saved with a problem, or something couldn't be put back as it was, such as a remote or a file's mode |
+| 1 | the Project was restored, but the Archive was saved with a problem, or something couldn't be put back as it was, such as a remote or a file's mode, or a nested repository still needs its remote |
 | 2 | nothing was restored |
 
 These differ from the original:
@@ -811,6 +866,45 @@ saved files, with exit code 1. The output names the remotes and the commits. A r
 have a commit that no branch leads to: try `git -C base.git fetch origin COMMIT`. If just a
 branch without work of yours is gone from the remote, everything else is restored, and the
 branch is listed.
+
+#### Restore Nested Repositories
+
+A nested repository with a remote comes back with everything that was only in it: your
+commits, branches, stashes, staged content and unsaved files. It lacks the older commits and
+the files that you hadn't changed, because those are on its remote. private-sync contacts no
+remote, so `restore` writes the commands that get them into a script beside the Project, prints
+its path, and exits with 1:
+
+```bash
+sh ~/restored/api-get-from-remotes.sh
+```
+
+The script needs git 2.36 or later and access to the remotes. It fetches the full history and
+puts back only the files that were missing, so you can edit others before you run it. Look at
+the URLs first if you don't know where the Archive comes from. Passwords in URLs aren't saved,
+so git may ask for them. Until then, git shows the missing files as deleted, and can't commit
+or stash in that repository.
+
+If you have other clones on this computer, no remote is needed:
+
+```bash
+private-sync restore ARCHIVE ~/restored --key private-sync-key.txt \
+  --history-from ~/code/lib --history-from ~/clones
+```
+
+Each `--history-from` names a clone, or a directory that holds several. private-sync looks in
+all of them for what the nested repositories need, and for what the Project itself needs if it
+was saved with [only the commits on no remote](#restore-with-the-remote). It changes nothing
+there, and copies what it uses. A repository for which something is still missing stays in the
+script.
+
+**If the remote is gone**, you still have your own commits, with the full content of each file
+that they changed, and all files listed under `main/` and `worktrees/` in the Archive. Lost are
+the older commits and the files that you never changed.
+
+A restored submodule has its git directory in `.git` in its own directory. git accepts that,
+and `git submodule absorbgitdirs` moves it to the usual place. What was saved of a removed
+submodule is in a bare repository beside the Project.
 
 #### Git Settings and Hooks
 
@@ -864,6 +958,8 @@ It lists:
   of a worktree. They are listed by the branch they were on, with their number and the subjects
   of a few. A branch that has another name here, or is already merged, isn't listed. The
   commits of a branch that was rebased here are, because the new ones are different commits.
+- **Nested repositories**: the same for each one, compared with the repository in the same
+  place here. If there is none, everything that is only in the Archive is listed.
 - **Stashes** that aren't here, and **staged content** that is in no file and no commit.
 - **Unsaved edits and private files**, the content of the Layers `unsaved` and `small-private`,
   that are missing here or different. The main checkout is compared with the main checkout, and
@@ -957,10 +1053,14 @@ An Archive holds:
   files `exclude` and `attributes`
 - `git/lfs/objects/`: Git LFS objects, named by their SHA-256 checksums. `git/lfs/checked-out`
   lists those that are among the saved files of a checkout
-- `git/git-crypt/keys/`: the keys of git-crypt, only in an encrypted Archive
+- `git/git-crypt/keys/`: the keys of git-crypt, only in an encrypted Archive. Those of a
+  linked worktree are in `git/worktrees/<name>/git-crypt/keys/`
 - `git/main/` and `git/worktrees/<name>/`: what git knows of each checkout, such as which files
   are staged or deleted, the output of `git status`, and the state of an unfinished merge or
   rebase
+- `nested/<number>/git/`: the same as `git/`, for each nested repository. The number is that in
+  `nested_repositories` in the manifest. The saved files of nested repositories are in `main/`
+  and `worktrees/`, where they were in the Project
 - `RESTORE.md`: the commands that rebuild this Project with `git` and `tar`. It says which
   parts, such as git's config and hooks, they don't bring back
 - `NOT-INCLUDED.md`: what was left out, and why

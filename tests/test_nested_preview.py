@@ -181,6 +181,19 @@ def test_bare_repository(repo: Path, library: Path, preview) -> None:
     assert "lib.git: no remote" in result.section("Nested repo")
 
 
+def test_bare_repository_that_a_tool_keeps_as_a_cache(
+    repo: Path, library: Path, preview
+) -> None:
+    cache = repo / "node_modules" / "cache.git"
+    clone(library, cache, "--bare")
+
+    result = preview(repo)
+
+    assert result.code == 0
+    assert "Nested" not in result.out
+    assert "node_modules/cache.git: a bare repository" in result.section("Notes")
+
+
 def test_tracked_files_that_look_like_a_bare_repository(
     repo: Path, library: Path, preview
 ) -> None:

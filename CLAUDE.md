@@ -96,9 +96,8 @@ binary in `tmp_path` and skip if it's missing.
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
   `_GitView`), so a large `node_modules` costs one directory listing.
 - A file git doesn't mention counts as untracked, so that it is saved.
-- A nested repository or submodule is a problem in the scan. Its files go to `unsaved`, or
-  are split by size where they are gitignored. Built-in ignores do apply in it, because its
-  own git state isn't read.
+- `scan_checkout` stops at a nested repository and reports a `NestedPlace`. See "Nested
+  repositories" below.
 - `explain_path` in `explain.py` runs `scan_checkout` with `within`, so that it can't disagree
   with a plan. `within` also enters Ignored directories that a full scan skips.
 - A file name can hold any byte. Paths are `str` with surrogate escapes, as from
@@ -118,14 +117,15 @@ binary in `tmp_path` and skip if it's missing.
   matched `never` and holds clean tracked files. Searching 100,000 ignored files for an
   unanchored Rule took 0.3 seconds.
 - An `IgnoredPath` for a directory covers everything in it except the files the scan lists.
-  Nothing else in it is listed, and nested repositories in it aren't looked at. Entering a
-  directory because of a Rule must not change anything that no Rule matches.
+  Nothing else in it is listed, apart from nested repositories. Entering a directory because
+  of a Rule must not change anything that no Rule matches.
 - `FileFacts.rule` is the Rule that matches a file, even where it has no effect because the
   file is clean and tracked. Only the deciding Rule is recorded. `check_rules` in
   `rule_checks.py` compares the others with all paths, to tell a Rule that matches nothing
   from one that later Rules always override.
-- A `never` Rule also silences problems with what it leaves out, such as an unreadable file or
-  a nested repository.
+- A `never` Rule also silences problems with what it leaves out, such as an unreadable file. A
+  nested repository that it leaves out is counted in the output and listed in
+  `NOT-INCLUDED.md`, without a look at whether it has work of its own.
 - `conversion_message` in `old_ignore_file.py` stops the run if the directory the Rules are
   read from has a `.private-sync-ignore` and no Rules file. With both, the run continues with
   a note. `preview --rules` looks at neither.
@@ -233,7 +233,6 @@ binary in `tmp_path` and skip if it's missing.
   has refs there. `Head.saved_as` has the name.
 - `tests/test_backup_git.py` and `tests/test_git_state.py` run the commands in `RESTORE.md`.
   Keep each block runnable with `sh` from the unpacked directory.
-- Not saved yet: nested repositories, which are a problem.
 
 ### Repositories without a bundle of all commits (`object_files.py`, `git_directory_copy.py`, `damaged_repository.py`, `unpushed_history.py`)
 
@@ -250,7 +249,7 @@ binary in `tmp_path` and skip if it's missing.
   know `GIT_NO_LAZY_FETCH`, so `GIT_ALLOW_PROTOCOL` is what counts. Reading a bundle needs
   `allow_files`.
 - If git can't use a repository, nothing may ask it about a single Checkout: `scan_checkout`
-  gets `asks_git=False`, and `resolve_project` reads the files itself, so that the Project has
+  gets `without_git`, and `resolve_project` reads the files itself, so that the Project has
   the same root as when it was intact.
 - `rebuild_damaged` takes only what git reads as data out of a copied git directory, and git
   writes the index anew, because it checks paths only then. The rest is set aside, and `HEAD`
@@ -260,6 +259,38 @@ binary in `tmp_path` and skip if it's missing.
   `git/packed-refs` has all of them, and `needed_commits` compares the two. `BaseMissing` means
   that the repository given for the rest lacks something. The source of truth is the user's
   config (`load_project_settings`). Never read such a setting from the Project.
+
+### Nested repositories (`nested.py`, `unpushed_objects.py`, `missing_content.py`)
+
+- A nested repository is a `Project` with Checkouts and a `NestedPlan`, and goes through the
+  same code as the outer one: `Plan`, `SavedRepository`, `Manifest` and `CheckedArchive` have a
+  list of nested ones. Code for a repository should work on any of them, and totals must
+  cover `(plan, *plan.nested)`.
+- `scan_with_nested` puts the files of nested repositories into the scan of the outer
+  Checkout, with their paths there. So Rules, estimates, `main/` in an Archive, `--only` and
+  the documents need no special case for files. `Manifest.directory` is where the rest is.
+- The Checkouts found inside a Project are put together by git directory. The same submodule
+  in two worktrees of the Project has two git directories, below `modules/` and below
+  `worktrees/<name>/modules/`, and is two repositories.
+- `submodule_git_directories` also finds those whose Checkout was removed. git refuses to work
+  in one, because `core.worktree` leads nowhere, so `run_git` names another
+  (`_has_lost_its_checkout`).
+- git can't make a repository of a bundle without the commits it builds on. So
+  `save_unpushed_objects` writes a clone that is shallow and partial, with the known commits
+  and their lists of files in a pack marked `.promisor`. `GitRecord.leaves_out_pushed` says so.
+- git reads `.gitattributes` and `.gitmodules` from its objects when a checkout lacks them, and
+  then nearly every command fails offline. `_settings_for_git` saves them for that reason.
+- `Incomplete.commands` gets the rest in two fetches. `--refetch` has to come before the one
+  with `--depth`, which on its own leaves out files of the commits in between. `--no-filter` is
+  needed because git writes a filter into the config once it has fetched a single file.
+- A restored repository without its remote shows the missing files as deleted. Setting
+  `skip-worktree` on them would hide files that the user creates there later.
+- Most clones have nothing that is only here, and a Project can have hundreds. Starting git
+  is what takes the time, so `has_only_pushed_content` and `_find_lfs_objects` skip questions
+  for those, and settings are read with one command. Threads (`in_parallel`) help only where
+  git works on content, as in `backup`, `verify` and `compare`, and make planning slower.
+- `.git` files, `.gitmodules` and `submodule.*.update` from an Archive are never followed. The
+  tests in `tests/test_nested_untrusted.py` have Archives that try it.
 
 ### Git LFS and git-crypt (`lfs_pointers.py`, `lfs_objects.py`, `git_crypt.py`)
 
@@ -273,11 +304,15 @@ binary in `tmp_path` and skip if it's missing.
 - `LfsObjects.to_save` depends on the Cut-off, because an object that the Archive has as a file
   isn't saved again. So `LayerTotal.size_through` isn't always a sum, and a suggestion saves
   less if the history then needs the object (`_with_history` in `large_items.py`).
+- `restore` calls `collect_lfs_objects` for all repositories before it moves any file, since
+  the only copy of an object can be a file in the Checkout of another one.
 - An object is saved after the files of the Checkouts, whose checksums are known by then.
   `git/lfs/checked-out` lists those that are files, and a restore copies them to the store.
   `RESTORE.md` is written earlier, so its commands look at what is there.
 - An object is a problem if it is needed and can't be saved, unless a remote without
   remote-tracking branches may have it.
+- A linked worktree can have a key of its own in `worktrees/<name>/git-crypt/keys/`.
+  `_write_keys` in `backup.py` covers all places.
 - The key of git-crypt goes only into an encrypted Archive, and the copy of a damaged git
   directory follows the same rule (`with_keys`). Never print its content, or put a copy of it
   into the cache while saving.
@@ -333,8 +368,8 @@ binary in `tmp_path` and skip if it's missing.
 - Everything git does with content from an Archive goes through `run_git(..., isolated=True)`,
   which ignores the user's config, hooks, templates and filters. A setting from an Archive
   goes into a rebuilt repository only through `sort_settings` in `git_settings.py`.
-- `is_git_name` keeps files out of `.git`, and `_nested_place` in `restore.py` keeps worktrees
-  out of git directories, where a file could become a hook.
+- `is_git_name` keeps files out of `.git`, and `_Places.inside` in `restore.py` keeps worktrees
+  and nested repositories out of git directories, where a file could become a hook.
 - `restore` works in the destination, because moving within a file system needs no extra room
   and git records absolute paths of worktrees. The directory `UNFINISHED` is there until the
   end, and a failure removes everything that was created.
@@ -439,7 +474,8 @@ binary in `tmp_path` and skip if it's missing.
 - private-sync never fetches, so what it knows about a remote comes from the local
   remote-tracking refs. After a force-push that moved the remote backwards, commits can be
   wrongly counted as being on the remote.
-- `git status` reports a nested repository as one entry. `git_status` leaves out changes in
+- `git status` reports a nested repository as one entry, or not at all if it is gitignored.
+  `git_status` leaves out changes in
   submodules, because a damaged submodule would make it fail for the outer repository.
   Submodules are found through `index_entries`.
 
