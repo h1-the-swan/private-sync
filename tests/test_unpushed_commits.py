@@ -139,7 +139,7 @@ def test_restore_without_the_remote(
     archive = backups.run(repo).archive
 
     verified = backups.verify(archive)
-    assert verified.code == 0
+    assert verified.code == 1
     assert "Not checked: the history" in verified.out
     outcome = backups.restore(archive, tmp_path / "new")
 

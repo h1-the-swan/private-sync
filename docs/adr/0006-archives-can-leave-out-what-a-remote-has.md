@@ -39,5 +39,6 @@ wants to be safe, and a remote can lose it. Leaving it out has to be the user's 
   there since, a restore may lack its commits. The README says so.
 - A restore of such a repository needs the remote or another clone, which `--history-from`
   names. Until then it exits with 1.
-- `verify` can check the rest of the history only with `--history-from`.
+- `verify` can check the history of a Project without its pushed commits only with
+  `--history-from`. Otherwise it exits with 1.
 - A repository without remote-tracking refs is saved whole.

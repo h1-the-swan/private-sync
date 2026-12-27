@@ -32,7 +32,8 @@ from private_sync.state_restorer import TreeMissing, load_index, refused_files
 
 @dataclass
 class Verification:
-    """An intact Archive. It is incomplete if the manifest or `problems` say so.
+    """An Archive whose files are intact. It is incomplete if the manifest or `problems`
+    say so.
 
     `odd_objects` is what `git fsck` says about objects that are complete, but break a
     rule of git's format. `in_progress` is by the directory of a Checkout in
@@ -50,7 +51,7 @@ class Verification:
 
     @property
     def has_problems(self) -> bool:
-        return bool(self.manifest.problems or self.problems)
+        return bool(self.manifest.problems or self.problems or self.base_missing)
 
 
 def verify_archive(

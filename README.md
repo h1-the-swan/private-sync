@@ -202,6 +202,10 @@ to replace:
 like gitignored ones. A bare repository has no main checkout, so its large files are in
 `extras`.
 
+A tracked file behind a git filter, such as that of git-crypt, counts as modified as soon as its
+modification time changes. Only the filter could show whether its content did, and private-sync
+runs none. Files of Git LFS are compared without it.
+
 The **Cut-off** is the last Layer that a backup includes. `--through small-private` saves
 `unsaved`, `history` and `small-private`, and leaves out the rest. Without `--through`, all
 Layers are saved. A Layer is always saved whole, however large it is, so the same Cut-off always
@@ -544,10 +548,10 @@ with `Intact` if all is well.
 - `verify` needs room in the cache directory for the whole unpacked content, which can be
   several times the size of the Archive.
 - An Archive with [only the unpushed commits](#saving-only-unpushed-commits) needs
-  `--history-from`, as for a restore. Without it, the output says that the history wasn't
-  checked, and the exit code is still 0.
-- Exit code 1 means that the Archive is intact, but that a problem when it was saved leaves it
-  incomplete. The problems are listed again.
+  `--history-from`, as for a restore. Without it, only the files are checked. The output says so,
+  and the exit code is 1.
+- Exit code 1 can also mean that the Archive is intact, but that a problem when it was saved
+  leaves it incomplete. The problems are listed again.
 
 **An intact Archive isn't proof of who made it.** `age` doesn't record
 [who encrypted a file](https://words.filippo.io/age-authentication/), so someone who has your
@@ -765,7 +769,8 @@ private-sync restore ARCHIVE ~/restored --key private-sync-key.txt --history-fro
 All branches and tags are then as they were at the time of the backup. Nothing in the clone
 changes, and you can delete it afterwards. Any other clone with the needed commits works too.
 Without `--history-from` you get only the saved files, with exit code 1, and the output names
-the remotes and the commits. Restore to a new directory once you have the clone.
+the remotes and the commits. Restore to a new directory once you have the clone. `verify` needs
+`--history-from` in the same way, so a scheduled one needs a clone that you keep up to date.
 
 ## Nested Repositories and Submodules
 
@@ -998,7 +1003,7 @@ the old files and the hidden `.private-sync` directory by hand.
 | `explain` | the path is explained | it has a problem that would leave a backup incomplete | it can't be explained |
 | `keygen` | the key was written | | it wasn't |
 | `backup` | everything asked for was saved | an Archive was saved, but a problem leaves it incomplete | nothing was saved |
-| `verify` | the Archive is intact | it is intact, but was saved with a problem | it is damaged or can't be checked |
+| `verify` | the Archive is intact | it is intact, but was saved with a problem, or its history needs `--history-from` to be checked | it is damaged or can't be checked |
 | `restore` | everything asked for was restored | the Archive was saved with a problem, or something couldn't be put back or needs its remote | nothing was restored |
 | `compare` | the Archive was compared, with or without differences | the list may be incomplete | it couldn't be compared |
 
