@@ -204,8 +204,7 @@ def _manifest(data: dict) -> Manifest:
         notes=[_notice(item) for item in _list(data["notes"])],
         **_repository(data, _checkout),
     )
-    # The first Archives have none.
-    for item in _list(data.get("nested_repositories", [])):
+    for item in _list(data["nested_repositories"]):
         nested = Manifest(
             created=outer.created,
             machine=outer.machine,
@@ -230,9 +229,8 @@ def _repository(
         length = _OBJECT_ID_LENGTHS[_one_of(git["object_format"], _OBJECT_ID_LENGTHS)]
     checkouts = [read_checkout(item, length) for item in _list(data["checkouts"])]
     bundle = git["bundle"] if git is not None else None
-    saved_bundle = None if bundle is None else _saved_file(bundle)
-    if saved_bundle is not None and saved_bundle.target is not None:
-        raise _Invalid("the history is a symlink")
+    # It is always a file, so its entry doesn't say what a symlink leads to.
+    saved_bundle = bundle and _saved_file({**bundle, "link_target": None})
     return {
         "name": _name(project["name"]),
         "path": _absolute_path(project["path"]),
@@ -244,8 +242,7 @@ def _repository(
         "bundle": None if bundle is None else _text(bundle["path"]),
         "saved_bundle": saved_bundle,
         "git_files": {} if git is None else _files(git["files"]),
-        # The first Archives don't have it.
-        "git_copy": _optional(_git_copy, data.get("git_directory_copy")),
+        "git_copy": _optional(_git_copy, data["git_directory_copy"]),
     }
 
 
@@ -296,12 +293,11 @@ def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
         stashes=[_stash(item, length) for item in _list(data["stashes"])],
         checkout_refs={item.worktree: item.extra_refs for item in checkouts},
         without_secrets=list(map(_text, _list(data["settings_without_secrets"]))),
-        # The first Archives have none of these.
-        is_shallow=_flag(data.get("is_shallow", False)),
-        is_partial=_flag(data.get("is_partial", False)),
-        only_unpushed=_flag(data.get("only_unpushed", False)),
-        leaves_out_pushed=_flag(data.get("leaves_out_pushed", False)),
-        promisors=list(map(_text, _list(data.get("promisors", [])))),
+        is_shallow=_flag(data["is_shallow"]),
+        is_partial=_flag(data["is_partial"]),
+        only_unpushed=_flag(data["only_unpushed"]),
+        leaves_out_pushed=_flag(data["leaves_out_pushed"]),
+        promisors=list(map(_text, _list(data["promisors"]))),
     )
 
 
@@ -497,7 +493,7 @@ def _checkout_of(path: str) -> str:
 
 
 def _saved_file(data: dict) -> SavedFile:
-    target = _optional(_text, data.get("link_target"))
+    target = _optional(_text, data["link_target"])
     checksum = _optional(_text, data["sha256"])
     if type(data["size"]) is not int or (target is None) is (checksum is None):
         raise _Invalid("a file has no size or checksum")
