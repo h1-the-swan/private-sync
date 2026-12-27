@@ -8,7 +8,6 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from private_sync.archive_reader import is_git_name
 from private_sync.checkout import (
     GIT_FAILED,
     CheckoutScan,
@@ -18,6 +17,7 @@ from private_sync.checkout import (
 from private_sync.config import ConfigError, load_project_settings
 from private_sync.git_directory_copy import git_directory_size
 from private_sync.git_history import GitRecord, try_git_record
+from private_sync.git_names import is_git_name
 from private_sync.git_status import GitError
 from private_sync.history import (
     HistoryForm,

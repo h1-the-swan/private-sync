@@ -441,7 +441,8 @@ def collect_lfs_objects(
     """Complete the store of a repository in an unpacked Archive with the files of
     Checkouts, while all of those are in their places. Raises GitError or OSError."""
     for name, path in checked_out_objects(archive, files, directory).items():
-        shutil.copyfile(archive / path, _new_place(archive / directory, name))
+        if (archive / path).exists():  # Some names aren't unpacked.
+            shutil.copyfile(archive / path, _new_place(archive / directory, name))
 
 
 def move_lfs_objects(

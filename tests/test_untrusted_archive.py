@@ -132,17 +132,42 @@ def test_other_kinds_of_entries(
     "name",
     [
         "main/.git/hooks/post-checkout",
-        "main/.GIT/config",
-        "main/.g\u200cit/config",
         "main/sub/.git/config",
         "worktrees/linked/.git",
-        "main/git~1/config",
+        "git/hooks/.git/config",
     ],
 )
 def test_files_of_git(name: str, forgery: Forgery, rejected) -> None:
     forgery.add_file(name, mode=0o755)
 
     assert "has a name that belongs to git" in rejected(forgery)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "main/.GIT/config",
+        "main/.g\u200cit/config",
+        "main/git~1",
+        "main/x/.git./hooks/a",
+    ],
+)
+def test_files_in_other_names_for_the_git_directory(
+    name: str, tmp_path: Path, forgery: Forgery, backups: Backups
+) -> None:
+    forgery.add_file(name, mode=0o755)
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+
+    verified = backups.verify(archive)
+    outcome = backups.restore(archive, tmp_path / "new")
+
+    assert (verified.code, outcome.code) == (1, 1)
+    for result in (verified, outcome):
+        (problem,) = result.section("Problems (?:that|while)")
+        assert "files that aren't restored" in problem
+    restored = tmp_path / "new" / "api"
+    assert sorted(os.listdir(restored)) == [".git", "a.txt", "sub"]
+    assert (restored / "sub" / "new.txt").read_text() == "new"
 
 
 def test_header_that_claims_to_be_huge(

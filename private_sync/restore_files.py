@@ -61,7 +61,7 @@ def restore_files(
         for name in sorted({path.partition("/")[0] for path in found}):
             new.created.append(new.destination / name)
             os.replace(new.unfinished / name, new.destination / name)
-        problems = disarm_repositories([new.destination], [])
+        problems = checked.left_out + disarm_repositories([new.destination], [])
         problems += finish_files(checked.unpacked, new.destination.joinpath)
         files = checked.unpacked.files
         return RestoredFiles(
@@ -102,10 +102,13 @@ def _find(checked: CheckedArchive, named: Collection[str]) -> list[str]:
     for path in found:
         while path := path.rpartition("/")[0]:
             there.add(path)
+    left_out = set(checked.unpacked.left_out)
+    if found and left_out.issuperset(found):
+        raise ArchiveError("; ".join(checked.left_out))
     absent = [display_path(path) for path in named if path not in there]
     if absent:
         raise ArchiveError(
             f"the Archive has no {', '.join(absent)}. Files that git had without "
             "changes are only in its history, so they need a full restore"
         )
-    return found
+    return [path for path in found if path not in left_out]

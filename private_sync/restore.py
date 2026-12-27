@@ -14,8 +14,6 @@ from pathlib import Path, PurePosixPath
 from private_sync.archive_reader import (
     ArchiveError,
     UnpackedArchive,
-    is_git_name,
-    plain_name,
 )
 from private_sync.bare_repositories import disarm_repositories
 from private_sync.checked_archive import CheckedArchive, open_archive
@@ -28,6 +26,7 @@ from private_sync.damaged_repository import (
 from private_sync.discovery import is_repo
 from private_sync.git_crypt import move_keys
 from private_sync.git_history import INDEX, GitRecord
+from private_sync.git_names import is_git_name, plain_name
 from private_sync.git_status import GitError, run_git
 from private_sync.lfs_objects import collect_lfs_objects, move_lfs_objects
 from private_sync.manifest_reader import Manifest, SavedCheckout
@@ -62,6 +61,7 @@ from private_sync.state_restorer import (
     TreeMissing,
     accept_filtered,
     check_out,
+    refused_files,
     restore_state_files,
     restore_worktree_settings,
     write_set_aside,
@@ -234,6 +234,8 @@ def _restore(
             collect_lfs_objects(
                 archive.unpacked.root, manifest.files, repository.git_directory
             )
+    result.problems += archive.left_out
+    archive.forget_left_out()
     sources = _set_nested_aside(archive)
     restorer = _Restorer(archive, result, places, sources, bases, result.problems)
     restorer.run()
@@ -550,9 +552,9 @@ class _Restorer:
         assert self._git_directory is not None and checkout.head is not None
         assert self._record is not None
         files = self._archive.root / git_files_directory(checkout.worktree)
-        lacking = []
+        lacking, refused = [], []
         try:
-            lacking = check_out(
+            lacking, refused = check_out(
                 place,
                 checkout.head,
                 files,
@@ -562,6 +564,8 @@ class _Restorer:
         except TreeMissing as exc:
             where = display_path(str(place))
             self._add_problem(f"{where} has only the saved files: {exc}")
+        if refused:
+            self._add_problem(refused_files(refused))
         if lacking:
             missing = MissingFiles(place, git_directory, lacking)
             missing.write_list()

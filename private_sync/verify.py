@@ -27,7 +27,7 @@ from private_sync.saved_state import (
     git_files_directory,
     operations,
 )
-from private_sync.state_restorer import TreeMissing, load_index
+from private_sync.state_restorer import TreeMissing, load_index, refused_files
 
 
 @dataclass
@@ -69,7 +69,7 @@ def verify_archive(
             root = temporary / "archive"
             root.mkdir(mode=0o700)
             checked = open_archive(archive, private_key_file, root)
-            result = Verification(checked.manifest)
+            result = Verification(checked.manifest, problems=checked.left_out)
 
             def verify(item: tuple[int, CheckedArchive]) -> _Verified:
                 number, repository = item
@@ -147,9 +147,13 @@ def _verify_repository(
             files = checked.root / git_files_directory(checkout.worktree)
             if checkout.head is not None:
                 try:
-                    load_index(
+                    index = load_index(
                         repository, checkout.head, files, is_partial=record.is_partial
                     )
+                    if index.refused:
+                        name = checkout_directory(checkout.worktree)
+                        problem = f"{name}: {refused_files(index.refused)}"
+                        result.problems.append(problem)
                 except TreeMissing as exc:
                     name = checkout_directory(checkout.worktree)
                     result.problems.append(f"{name}: {exc}")

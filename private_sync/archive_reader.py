@@ -15,7 +15,6 @@ import re
 import shutil
 import stat
 import tarfile
-import unicodedata
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -25,6 +24,7 @@ from typing import BinaryIO
 
 from private_sync import encryption
 from private_sync.archive import SavedFile
+from private_sync.git_names import git_name_in
 from private_sync.paths import display_path
 
 _BLOCK_SIZE = 1024 * 1024
@@ -61,7 +61,8 @@ class UnpackedArchive:
     Directories are open only to the user, and `directories` has what is recorded for
     them. Nothing here has been compared with the manifest. `lost_modes` are files that
     didn't get the mode in the Archive: the file system refused it, or it would let
-    others run the file with the user's rights.
+    others run the file with the user's rights. `left_out` are files that aren't in
+    `root`, because some file system could take a name in their path for `.git`.
     """
 
     root: Path
@@ -69,6 +70,7 @@ class UnpackedArchive:
     metadata: dict[str, Metadata] = field(default_factory=dict)
     directories: dict[str, Metadata] = field(default_factory=dict)
     lost_modes: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
 
 
 def unpack_archive(
@@ -131,22 +133,6 @@ def _no_space(directory: Path, size: int, free: int) -> NoSpaceError:
         f"needed, and {free:,} are free. An Archive is often several times larger once "
         "it is unpacked"
     )
-
-
-def plain_name(name: str) -> str:
-    """The simplest name that some file system could take this one for.
-
-    Case, invisible characters, what follows a colon, and dots or spaces at the end make
-    no difference on some.
-    """
-    visible = (letter for letter in name if unicodedata.category(letter) != "Cf")
-    return "".join(visible).partition(":")[0].rstrip(". ").casefold()
-
-
-def is_git_name(name: str) -> bool:
-    """Whether a file system could take this for the name `.git`."""
-    # The second is a short name on Windows drives.
-    return plain_name(name) in (".git", "git~1")
 
 
 class _StrictEntry(tarfile.TarInfo):
@@ -250,8 +236,12 @@ class _Unpacker:
             raise _rejected(name, "is a directory and something else at once")
         self._check_above(name)
         is_wanted = self._is_wanted is None or self._is_wanted(name)
+        # In such a place, a file could make git run a program.
+        is_left_out = git_name_in(name) is not None
         metadata = Metadata(stat.S_IMODE(entry.mode), _mtime_ns(entry))
         if entry.isdir():
+            if is_left_out:
+                return
             if is_wanted:
                 self._make_directory(name)
             self._unpacked.directories[name] = metadata
@@ -260,7 +250,9 @@ class _Unpacker:
             raise _rejected(name, "is neither a plain file, a directory nor a symlink")
         if entry.issym() and (not entry.linkname or "\0" in entry.linkname):
             raise _rejected(name, "is a symlink that leads nowhere")
-        if is_wanted:
+        if is_left_out:
+            self._unpacked.left_out.append(name)
+        if is_wanted and not is_left_out:
             saved = self._write(tar, entry, metadata)
         elif entry.issym():
             saved = _saved_symlink(entry.linkname)
@@ -281,8 +273,8 @@ class _Unpacker:
             raise _rejected(name, "would be outside of the destination")
         if "" in parts or "." in parts or "\0" in name:
             raise _rejected(name, "has a damaged name")
-        if any(map(is_git_name, parts)):
-            # Such a file could make git run a program.
+        if ".git" in parts:
+            # No Archive has it, because a repository in it is stored in another way.
             raise _rejected(name, "has a name that belongs to git")
 
     def _check_above(self, name: str) -> None:

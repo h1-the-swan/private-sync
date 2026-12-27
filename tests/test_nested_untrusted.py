@@ -76,7 +76,7 @@ def test_places_that_lead_out(
         assert tree_state(outside) == before
 
     for name in (
-        "main", "main/", "main/..", "main/../lib", "main/.git", "main/.GIT/x", "lib",
+        "main", "main/", "main/..", "main/../lib", "main/.git", "main/x/.git/y", "lib",
         "/tmp/lib", "main//lib", "nested/1", "main/lib\0", "", None,
     ):  # fmt: skip
         refused(lambda it, name=name: it["checkouts"][0].update(directory=name))
@@ -87,6 +87,24 @@ def test_places_that_lead_out(
     refused(lambda it: it["project"].update(name="../outside"))
     refused(lambda it: it["project"].update(kind="directory"))
     refused(lambda it: it["git"].update(promisors=[1]))
+
+
+def test_place_in_another_name_for_the_git_directory(
+    repo: Path, forgery: Forgery, tmp_path: Path, backups: Backups
+) -> None:
+    place = str(repo / ".GIT" / "hooks")
+    change_nested(forgery, lambda it: it["project"].update(path=place, name="hooks"))
+    change_nested(
+        forgery,
+        lambda it: it["checkouts"][0].update(path=place, directory="main/.GIT/hooks"),
+    )
+
+    outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
+
+    assert outcome.code == 1
+    assert sorted(os.listdir(tmp_path / "new" / "api")) == [".git", "a.txt", "lib"]
+    assert not (tmp_path / "new" / "api" / ".git" / "hooks").exists()
+    assert (tmp_path / "new" / "hooks" / ".git").is_dir()
 
 
 def test_place_behind_a_symlink(

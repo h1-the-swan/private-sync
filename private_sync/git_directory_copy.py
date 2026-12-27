@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.archive import ArchiveWriter, CopyResult, SavedFile
-from private_sync.archive_reader import is_git_name
 from private_sync.checkout import Notice
+from private_sync.git_names import is_git_name
 from private_sync.git_settings import (
     read_settings,
     without_secret_lines,

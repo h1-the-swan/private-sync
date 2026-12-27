@@ -12,11 +12,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from private_sync.archive import SavedFile
-from private_sync.archive_reader import ArchiveError, is_git_name
+from private_sync.archive_reader import ArchiveError
 from private_sync.git_crypt import is_key_file
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
-from private_sync.git_names import is_ref_name
+from private_sync.git_names import is_git_name, is_ref_name
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.lfs_objects import is_lfs_file
 from private_sync.manifest import SCHEMA_VERSION
@@ -121,6 +121,16 @@ class Manifest:
         """The files of a Checkout by their paths in it, without those in nested
         repositories."""
         return self.files_by_checkout.get(checkout.directory, {})
+
+    def leave_out(self, path: str) -> None:
+        """Forget a file of a Checkout, given its path in the Archive."""
+        if self.files.pop(path, None) is None:
+            return
+        del self.file_layers[path]
+        directory = path
+        while directory not in self.files_by_checkout:
+            directory = directory.rpartition("/")[0]
+        del self.files_by_checkout[directory][path.removeprefix(f"{directory}/")]
 
     @property
     def is_repository(self) -> bool:
@@ -372,8 +382,8 @@ def _check_consistency(manifest: Manifest) -> None:
             inside = directory.removeprefix(f"{outer}/")
             if outer not in directories or directory in (outer, *directories):
                 raise _Invalid("a nested repository is in no Checkout, or in two")
-            for part in inside.split("/"):
-                _name(part)
+            if not all(map(_is_name, inside.split("/"))):
+                raise _Invalid("a name can't be used")
             directories.add(directory)
     by_checkout = manifest.files_by_checkout
     for path, saved in manifest.files.items():
@@ -533,9 +543,14 @@ def _one_of(value: object, allowed) -> str:
 def _name(value: object) -> str:
     """A name for one file or directory."""
     name = _text(value)
-    if name in ("", ".", "..") or re.search(r"[/\0]", name) or is_git_name(name):
+    if not _is_name(name) or is_git_name(name):
         raise _Invalid("a name can't be used")
     return name
+
+
+def _is_name(name: str) -> bool:
+    """Whether a name is that of one file or directory, and not that of git data."""
+    return name not in ("", ".", "..", ".git") and not re.search(r"[/\0]", name)
 
 
 def _absolute_path(value: object) -> str:

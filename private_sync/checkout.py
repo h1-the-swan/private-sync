@@ -11,6 +11,7 @@ from pathlib import Path
 
 from private_sync.built_in_ignores import ignored_directory, ignored_file
 from private_sync.discovery import is_git_directory, is_repo
+from private_sync.git_names import git_name_in, is_git_name, is_refused_in_index
 from private_sync.git_status import (
     GitError,
     IndexEntry,
@@ -80,6 +81,7 @@ class Notice:
 
 
 GIT_FAILED = "git-failed"
+NAME_LIKE_GIT = "name-like-git"
 IGNORED_REPOSITORY = "ignored-bare-repository"
 SPECIAL_FILE = "special-file"
 UNREADABLE = "unreadable"
@@ -167,6 +169,8 @@ def scan_checkout(
             git_view = _GitView(root)
             scan.filters = git_view.filters
             scan.has_staged_content = git_view.has_staged_content
+            refused = (path for path in git_view.refused if _is_in(path, within))
+            scan.problems += map(_name_like_git, refused)
         except GitError as exc:
             scan.git_failed = True
             scan.problems.append(git_failure(exc))
@@ -176,6 +180,14 @@ def scan_checkout(
     for found in (scan.files, scan.ignored, scan.problems, scan.notes, scan.nested):
         found.sort(key=lambda item: item.path)
     return scan
+
+
+def _name_like_git(path: str) -> Notice:
+    message = (
+        "a name that some file systems and git take for `.git`. It is saved, but "
+        "`restore` leaves it out. Rename it"
+    )
+    return Notice(NAME_LIKE_GIT, path, message)
 
 
 def git_failure(error: GitError) -> Notice:
@@ -190,6 +202,10 @@ class _GitView:
         entries = index_entries(root)
         self.filters, promisors = filters_and_promisors(root)
         self.has_staged_content = False
+        # Paths by which git can't fill the index of a restored repository.
+        self.refused = sorted(
+            {entry.path for entry in entries if is_refused_in_index(entry.path)}
+        )
         self.submodules = {entry.path for entry in entries if entry.is_submodule}
         self.gitignored_directories: set[str] = set()
         self._states = {
@@ -313,7 +329,8 @@ def _with_parents(paths: Iterable[str]) -> set[str]:
 class _Directory:
     """A directory to visit, with what its files take over from the ones above it.
 
-    `is_ignored` means that the scan lists it, or one above it, as Ignored.
+    `is_ignored` means that the scan lists it, or one above it, as Ignored. A name like
+    `.git` can be its own or that of a directory above it.
     """
 
     path: str
@@ -321,6 +338,7 @@ class _Directory:
     built_in_ignore: str | None = None
     rule: Rule | None = None
     is_ignored: bool = False
+    has_name_like_git: bool = False
 
     def child(self, name: str) -> str:
         return f"{self.path}/{name}" if self.path else name
@@ -343,6 +361,8 @@ class _Walk:
         self._leave_out = leave_out
         self._within = within
         self._root = str(scan.root)
+        # Those with a problem for the name of a file or directory in it.
+        self._named_like_git = set(self._git.refused if self._git else ())
         # What comes before a path for the Rules.
         self._prefix = f"{inside}/" if inside else ""
         self._in_linked_worktree = in_linked_worktree
@@ -418,7 +438,10 @@ class _Walk:
                 continue
             if entry.is_dir(follow_symlinks=False):
                 if path not in self._leave_out:
-                    subdirectories.append(replace(directory, path=path))
+                    is_like_git = directory.has_name_like_git or is_git_name(entry.name)
+                    subdirectories.append(
+                        replace(directory, path=path, has_name_like_git=is_like_git)
+                    )
             elif lists_files:
                 self._add_file(entry, path, directory)
         return subdirectories
@@ -452,6 +475,7 @@ class _Walk:
             self._scan.notes.append(Notice(IGNORED_REPOSITORY, path, message))
         else:
             self._scan.nested.append(NestedPlace(path, directory.rule, is_bare))
+            self._check_name(path)
         return False
 
     def _look_up(self, directory: _Directory) -> _Directory:
@@ -533,6 +557,8 @@ class _Walk:
                 )
             )
             return
+        if directory.has_name_like_git or is_git_name(entry.name):
+            self._check_name(path)
         lfs_object = self._git.lfs_object(path, info.st_size) if self._git else None
         self._scan.files.append(
             ScannedFile(path, facts, assignment, info.st_mtime_ns, lfs_object)
@@ -543,6 +569,13 @@ class _Walk:
             and not os.access(entry.path, os.R_OK)
         ):
             self._unreadable(path)
+
+    def _check_name(self, path: str) -> None:
+        """Add a problem for the first name like `.git` in a path, if it has one."""
+        place = git_name_in(path)
+        if place is not None and not {path, place} & self._named_like_git:
+            self._named_like_git.add(place)
+            self._scan.problems.append(_name_like_git(place))
 
     def _ignore(self, directory: _Directory) -> None:
         if directory.rule is not None:

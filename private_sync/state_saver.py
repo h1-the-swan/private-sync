@@ -11,7 +11,6 @@ import stat
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from private_sync.archive_reader import is_git_name
 from private_sync.checkout import CheckoutScan, Notice
 from private_sync.git_history import (
     INDEX,
@@ -20,6 +19,7 @@ from private_sync.git_history import (
     Head,
     read_stashes,
 )
+from private_sync.git_names import is_git_name
 from private_sync.git_settings import (
     Setting,
     read_settings,
@@ -215,7 +215,9 @@ class _StateSaver:
 
     def write_object(self, *args: str, stdin: bytes = b"") -> str:
         """Run git where new objects can be written, and those of the Project aren't."""
-        return run_git(self._written, *args, stdin=stdin)
+        # The Project may have files with names that git usually refuses.
+        settings = {"core.protectHFS": "false", "core.protectNTFS": "false"}
+        return run_git(self._written, *args, stdin=stdin, settings=settings)
 
     def write(self, name: str, content: bytes) -> None:
         self._new(name).write_bytes(content)

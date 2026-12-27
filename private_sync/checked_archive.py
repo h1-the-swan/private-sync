@@ -10,7 +10,7 @@ from private_sync.archive import SavedFile
 from private_sync.archive_reader import ArchiveError, UnpackedArchive, unpack_archive
 from private_sync.backup_record import MANIFEST, NOT_INCLUDED, RESTORE
 from private_sync.manifest_reader import Manifest, parse_manifest
-from private_sync.paths import display_path
+from private_sync.paths import display_path, name_some
 from private_sync.saved_state import GIT_DIRECTORY
 
 _MAX_DIFFERENCES = 10
@@ -43,6 +43,22 @@ class CheckedArchive:
         """The Archive itself, and what it has of each nested repository."""
         nested = [replace(self, manifest=manifest) for manifest in self.manifest.nested]
         return [self, *nested]
+
+    @property
+    def left_out(self) -> list[str]:
+        """What a user has to know about files that weren't unpacked for their names."""
+        names = self.unpacked.left_out
+        if not names:
+            return []
+        return [
+            "files that aren't restored, because some file systems take a name in "
+            f"their path for `.git`: {name_some(names)}. `tar` can unpack them"
+        ]
+
+    def forget_left_out(self) -> None:
+        """Take the same files out of the manifest."""
+        for name in self.unpacked.left_out:
+            self.manifest.leave_out(name)
 
 
 def open_archive(

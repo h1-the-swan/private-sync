@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.git_history import GitRecord, Head, Stash
-from private_sync.git_names import is_remote_name
+from private_sync.git_names import is_refused_in_index, is_remote_name
 from private_sync.git_settings import (
     Setting,
     SortedSettings,
@@ -34,7 +34,7 @@ from private_sync.git_status import (
     index_entries,
     run_git,
 )
-from private_sync.paths import display_path, shell_word
+from private_sync.paths import display_path, name_some, shell_word
 from private_sync.saved_state import (
     ASSUME_UNCHANGED,
     ATTRIBUTES,
@@ -184,17 +184,27 @@ class TreeMissing(GitError):
     """A partial clone lacks the list of files of the commit that is checked out."""
 
 
+@dataclass(frozen=True)
+class LoadedIndex:
+    """The entries of a restored index. `missing` are the paths whose content isn't
+    there, which is possible only in a partial clone. `refused` are paths that aren't in
+    it, because git takes a name in them for `.git`."""
+
+    entries: list[IndexEntry]
+    missing: set[str]
+    refused: list[str]
+
+
 def load_index(
     directory: Path, head: Head, files: Path, *, is_partial: bool = False
-) -> tuple[list[IndexEntry], set[str]]:
+) -> LoadedIndex:
     """Fill the index of a Checkout, or of a bare repository to try it out.
 
-    Returns its entries, and the paths whose content is missing, which is possible only
-    with `is_partial`. Raises TreeMissing, or GitError if git refuses the index, or if
-    content is missing from the history of a complete repository.
+    Raises TreeMissing, or GitError if git refuses the index, or if content is missing
+    from the history of a complete repository, one without `is_partial`.
     """
     try:
-        run_git(directory, "read-tree", head.commit or "--empty", isolated=True)
+        refused = _read_tree(directory, head.commit)
     except GitError as exc:
         if not is_partial:
             raise
@@ -202,17 +212,16 @@ def load_index(
             f"only the remote has the list of files of commit {head.commit}, because "
             "this is a partial clone. `git reset` gets it"
         ) from exc
-    changes = _read(files / INDEX_CHANGES)
-    if changes:
-        run_git(
-            directory, "update-index", "-z", "--index-info", stdin=changes,
-            isolated=True,
-        )  # fmt: skip
-    entries = index_entries(directory, isolated=True)
-    # git skips a path that it doesn't allow, such as one in `.git`, without an error.
-    staged = {(it.mode, it.object_id, it.stage, it.path) for it in entries}
-    if any(change not in staged for change in staged_entries(changes)):
-        raise GitError("git refuses some of the staged files")
+    changes = []
+    for record in filter(None, os.fsdecode(_read(files / INDEX_CHANGES)).split("\0")):
+        path = record.partition("\t")[2]
+        if not is_refused_in_index(path):
+            changes.append(record)
+        elif record.startswith("0 "):
+            refused.discard(path)
+        else:
+            refused.add(path)
+    entries = _add_to_index(directory, changes)
     listed = {
         path
         for name in (INTENT_TO_ADD, SKIP_WORKTREE, ASSUME_UNCHANGED, NOT_ON_DISK)
@@ -232,7 +241,62 @@ def load_index(
         missing = _without_blob(directory, sorted(blobs))
     if missing and not is_partial:
         raise GitError("the history lacks some of the staged content")
-    return entries, {entry.path for entry in entries if entry.object_id in missing}
+    paths = {entry.path for entry in entries if entry.object_id in missing}
+    return LoadedIndex(entries, paths, sorted(refused))
+
+
+def _read_tree(directory: Path, commit: str | None) -> set[str]:
+    """Fill the index with the files of a commit, and return the paths git refuses."""
+    try:
+        run_git(directory, "read-tree", commit or "--empty", isolated=True)
+        return set()
+    except GitError:
+        if commit is None:
+            raise
+        options = ("ls-tree", "-r", "-z", "--full-tree")
+        tree = run_git(directory, *options, commit, isolated=True).split("\0")
+        refused = {
+            path
+            for record in filter(None, tree)
+            if is_refused_in_index(path := record.partition("\t")[2])
+        }
+        if not refused:
+            raise
+    run_git(directory, "read-tree", "--empty", isolated=True)
+    lines = []
+    for record in filter(None, tree):
+        details, _, path = record.partition("\t")
+        if path not in refused:
+            mode, _, object_id = details.split(" ")
+            lines.append(f"{mode} {object_id} 0\t{path}")
+    _add_to_index(directory, lines)
+    return refused
+
+
+def _add_to_index(directory: Path, changes: list[str]) -> list[IndexEntry]:
+    """Change the index with lines for `git update-index --index-info`, and return all
+    that is in it then. Raises GitError if git refuses a path."""
+    content = os.fsencode("".join(f"{change}\0" for change in changes))
+    if content:
+        run_git(
+            directory, "update-index", "-z", "--index-info", stdin=content,
+            isolated=True,
+        )  # fmt: skip
+    entries = index_entries(directory, isolated=True)
+    # git skips a path that it doesn't allow, such as one in `.git`, without an error.
+    staged = {(it.mode, it.object_id, it.stage, it.path) for it in entries}
+    if any(change not in staged for change in staged_entries(content)):
+        raise GitError("git refuses some of the staged files")
+    return entries
+
+
+def refused_files(paths: list[str]) -> str:
+    """The problem with paths that a restored index doesn't have."""
+    return (
+        "files that git had and that aren't restored, because it takes a name in their "
+        f"path for `.git`: {name_some(paths)}. They are in the history, and the next "
+        "commit would delete them"
+    )
 
 
 def _without_blob(directory: Path, ids: list[str]) -> set[str]:
@@ -264,22 +328,23 @@ def check_out(
     saved: Collection[str],
     *,
     is_partial: bool = False,
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """Fill the index and the empty directory of a Checkout.
 
     `saved` are the paths of files that the Archive has a copy of. Those are left out
     here, as are files that weren't there when the Archive was made. Returns the paths
-    of files that should be there, but whose content a partial clone doesn't have.
+    of files that should be there, but whose content a partial clone doesn't have, and
+    those that git refuses.
     """
-    entries, missing = load_index(place, head, files, is_partial=is_partial)
+    index = load_index(place, head, files, is_partial=is_partial)
     left_out = {*saved, *_paths(files / NOT_ON_DISK), *_paths(files / INTENT_TO_ADD)}
-    lacking = sorted(missing - left_out)
-    left_out |= missing
+    lacking = sorted(index.missing - left_out)
+    left_out |= index.missing
     _change_index(
         place,
         [
             entry.path
-            for entry in entries
+            for entry in index.entries
             if not entry.stage and entry.path not in left_out
         ],
         "checkout-index", "--force", "--index", "--quiet", "-z", "--stdin",
@@ -294,7 +359,7 @@ def check_out(
         _change_index(
             place, _paths(files / name), "update-index", "-z", f"--{name}", "--stdin"
         )
-    return lacking
+    return lacking, index.refused
 
 
 def accept_filtered(place: Path, files: Path, saved: Collection[str]) -> None:
@@ -376,7 +441,9 @@ def _read(file: Path) -> bytes:
 
 
 def _paths(file: Path) -> list[str]:
-    return list(filter(None, os.fsdecode(_read(file)).split("\0")))
+    """The paths in a list, without those that an index can't have here."""
+    paths = os.fsdecode(_read(file)).split("\0")
+    return [path for path in paths if path and not is_refused_in_index(path)]
 
 
 # What isn't in effect.
