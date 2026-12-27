@@ -205,6 +205,21 @@ def test_missing_object_is_a_problem(
     assert restored_store(tmp_path / "new").names() == {checksum(b"\0kept")}
 
 
+def test_object_that_only_a_file_still_has(
+    repo: Path, store: Store, remote: Path, tmp_path: Path, backups: Backups
+) -> None:
+    store.commit("big.bin", b"\0only here")
+    store.check_out("big.bin", b"\0only here")
+    store.place(b"\0only here").unlink()
+
+    check_round_trip(backups, repo, tmp_path, [b"\0only here"])
+
+    # With this Cut-off, the Archive doesn't have the file.
+    run = backups.run(repo, "--through", "history")
+    assert run.code == 1
+    assert run.unpack(tmp_path / "history").problems == [NOT_SAVED]
+
+
 def test_missing_object_that_a_pushed_commit_has_as_well(
     repo: Path, store: Store, remote: Path, backups: Backups
 ) -> None:
@@ -268,6 +283,41 @@ def test_large_objects_of_a_shallow_clone(
     set_old_times(clone)
 
     check_round_trip(backups, clone, tmp_path, [own])
+
+
+def test_partial_clone(
+    home: Path, repo: Path, store: Store, tmp_path: Path, backups: Backups
+) -> None:
+    store.commit("d/big.bin", b"\0pushed")
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    clone = home / "partial" / "repo"
+    clone.parent.mkdir()
+    options = ("--filter=blob:none", "--no-checkout")
+    git(home, "clone", "-q", *options, f"file://{repo}", str(clone))
+    git(clone, "sparse-checkout", "set", "other")
+    git(clone, "checkout", "-q")
+    git(clone, "config", "filter.unused.clean", "false")
+    store = Store(clone)
+    store.commit("own.bin", b"\0own")
+    store.add("staged.bin", b"\0staged")
+    set_old_times(clone)
+
+    check_round_trip(backups, clone, tmp_path, [b"\0own", b"\0staged"])
+
+
+def test_sparse_index(
+    repo: Path, store: Store, remote: Path, tmp_path: Path, backups: Backups
+) -> None:
+    store.commit("outside/big.bin", b"\0outside")
+    git(repo, "push", "-q")
+    write(repo / "inside" / "a.txt", "a")
+    git(repo, "add", "inside")
+    git(repo, "commit", "-q", "-m", "inside")
+    git(repo, "sparse-checkout", "set", "--cone", "--sparse-index", "inside")
+    store.add("inside/staged.bin", b"\0staged")
+    assert "outside/\n" in git(repo, "ls-files", "--sparse")
+
+    check_round_trip(backups, repo, tmp_path, [b"\0staged"])
 
 
 def test_nothing_is_looked_for_without_git_lfs(

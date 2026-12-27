@@ -261,6 +261,27 @@ binary in `tmp_path` and skip if it's missing.
   that the repository given for the rest lacks something. The source of truth is the user's
   config (`load_project_settings`). Never read such a setting from the Project.
 
+### Git LFS and git-crypt (`lfs_pointers.py`, `lfs_objects.py`, `git_crypt.py`)
+
+- These modules take a git directory and run neither tool. The tests write stores and
+  keys themselves, so they show nothing about real versions of the tools.
+- `find_lfs_objects` returns None at once if there is neither a store nor the filter `lfs`.
+  With the filter alone, which `git lfs install` sets for all repositories, it goes through
+  the commits on no remote.
+- `rev-list --all` doesn't lead to older stashes, staged content and what state files name.
+  `_tips` in `lfs_objects.py` adds those.
+- `LfsObjects.to_save` depends on the Cut-off, because an object that the Archive has as a file
+  isn't saved again. So `LayerTotal.size_through` isn't always a sum, and a suggestion saves
+  less if the history then needs the object (`_with_history` in `large_items.py`).
+- An object is saved after the files of the Checkouts, whose checksums are known by then.
+  `git/lfs/checked-out` lists those that are files, and a restore copies them to the store.
+  `RESTORE.md` is written earlier, so its commands look at what is there.
+- An object is a problem if it is needed and can't be saved, unless a remote without
+  remote-tracking branches may have it.
+- The key of git-crypt goes only into an encrypted Archive, and the copy of a damaged git
+  directory follows the same rule (`with_keys`). Never print its content, or put a copy of it
+  into the cache while saving.
+
 ### Git state beside the history (`saved_state.py`, `state_saver.py`, `state_restorer.py`, `git_settings.py`)
 
 - `saved_state.py` describes the files in `git/` and holds all their names. The manifest

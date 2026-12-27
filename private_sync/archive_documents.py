@@ -258,7 +258,8 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
 
 def _fill_lfs_store(backup: Backup) -> list[str]:
     """Commands that work whichever objects the Archive gets after this document."""
-    if backup.plan.lfs is None or not backup.plan.lfs.needed:
+    lfs = backup.plan.lfs
+    if lfs is None or not (lfs.needed or lfs.lacking):
         return []
     objects, checked_out = f"{GIT_DIRECTORY}/{LFS_OBJECTS}", LFS_CHECKED_OUT
     store = f"{_RESTORED}/.git/{LFS_OBJECTS}"

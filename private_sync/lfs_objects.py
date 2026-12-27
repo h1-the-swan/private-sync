@@ -367,6 +367,11 @@ def save_lfs_objects(
             result.files[path] = saved
         else:
             result.lost[item.name] = item.path
+    for name, path in objects.lacking.items():
+        if name in copies:
+            checked_out += [name, copies[name]]
+        elif name in objects.copies:  # The Cut-off leaves the only copy out.
+            result.lost[name] = path
     if checked_out:
         file = temporary / LFS_CHECKED_OUT
         file.parent.mkdir()

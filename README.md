@@ -295,7 +295,7 @@ preview the whole repository, name the top directory of a checkout.
 | Layer | Contents |
 |---|---|
 | `unsaved` | modified files, and untracked files that aren't gitignored |
-| `history` | commits, refs, stashes, staged content, operations in progress such as a rebase, git's config and hooks. The size is an estimate |
+| `history` | commits, refs, stashes, staged content, operations in progress such as a rebase, git's config and hooks, and [Git LFS objects](#unusual-repositories) that these need. The size is an estimate |
 | `small-private` | gitignored files that are text under 1 MB, or of any kind under 16 KB |
 | `everything-else` | any other file in the main checkout |
 | `extras` | any other file in a linked worktree, and anything [Rules](#rules) move here |
@@ -571,8 +571,19 @@ disk, with their full or decrypted content. They are assigned to Layers like git
 because git's history has only what the filter made of them. Built-in ignores don't apply to
 them, and Rules do. git can't tell without the filter whether such a file was edited if its
 time has changed. It is then in `unsaved`, unless it is a Git LFS file with the size and
-checksum that git has stored. What Git LFS or git-crypt keeps in the git directory, such as
-the large files of other branches or the key, isn't saved.
+checksum that git has stored.
+
+**Git LFS objects** belong to `history` if a commit on no remote, a stash or staged content
+needs them, also on branches that aren't checked out. Without a remote, that is every commit.
+An object that the Archive has as a file of a checkout isn't saved twice, so with a later
+Cut-off the history can be smaller. Those that only commits on a remote need are left out, and
+the output says how many there are. If one that is needed isn't on this computer or is damaged,
+that is a problem with exit code 1. In a repository that has a remote but no remote-tracking
+branches, such as a bare clone, a missing one is only a note, because the remote may have it.
+
+**The key of git-crypt** is saved with `history` only in an encrypted Archive, because it can
+decrypt the repository. Otherwise the output says that it was left out. Keep a copy of the key
+elsewhere in that case.
 
 **Shallow and partial clones** are saved without the part of the history that they lack.
 `NOT-INCLUDED.md` names the remotes that have it. A partial clone can also lack the content of
@@ -580,7 +591,8 @@ files that you have deleted here. `restore` lists them as a problem.
 
 **A repository that git can't use**, because of a missing object, a damaged config or a `.git`
 that leads nowhere, for example, is a problem with exit code 1. The Archive then has a copy of
-the git directory without passwords, and all files, split by size like gitignored ones. The
+the git directory without passwords, and without the key of git-crypt unless the Archive is
+encrypted, and all files, split by size like gitignored ones. The
 output says what git said. This also happens if git refuses a repository because another user
 owns it, which `git config --global --add safe.directory <path>` changes. If git isn't
 installed at all, only plain directories can be previewed or backed up.
@@ -768,7 +780,9 @@ These differ from the original:
 - Committed files without changes have the modification time of the restore.
 - Files behind a git filter have the content they had, but the filter isn't set up. Until you
   do that, for example with `git lfs install`, git may show them as changed once you touch
-  them.
+  them. The key of git-crypt is back in its place, if the Archive has it.
+- Git LFS objects are in `.git/lfs`, where `git lfs checkout` finds them, also if `lfs.storage`
+  named another place. If you turn that setting on again, move them there.
 - Of a repository that git couldn't use, you get what can be used: objects, branches, reflogs
   and staged content. Refs to missing commits are left out and listed. The rest of the git
   directory is in `~/restored/api-not-in-effect/git-directory`, where git doesn't take it for
@@ -906,6 +920,12 @@ git fetch --no-tags ~/restored/api "$stash:refs/restored/stash-1"
 git stash apply restored/stash-1
 ```
 
+`git fetch` doesn't bring the files of Git LFS. Copy those before you check out such a branch:
+
+```bash
+mkdir -p .git/lfs && cp -R ~/restored/api/.git/lfs/objects .git/lfs/
+```
+
 Don't fetch into `refs/remotes`. private-sync takes commits there for commits that are on a
 remote, and would no longer count them as unpushed. When you are done, remove the refs, or they
 will be in every later Archive:
@@ -935,6 +955,9 @@ An Archive holds:
   couldn't use it
 - `git/config`, `git/hooks/` and `git/info/`: git's config without passwords, hooks, and the
   files `exclude` and `attributes`
+- `git/lfs/objects/`: Git LFS objects, named by their SHA-256 checksums. `git/lfs/checked-out`
+  lists those that are among the saved files of a checkout
+- `git/git-crypt/keys/`: the keys of git-crypt, only in an encrypted Archive
 - `git/main/` and `git/worktrees/<name>/`: what git knows of each checkout, such as which files
   are staged or deleted, the output of `git status`, and the state of an unfinished merge or
   rebase
