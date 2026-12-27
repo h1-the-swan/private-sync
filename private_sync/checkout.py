@@ -13,10 +13,14 @@ from private_sync.built_in_ignores import ignored_directory, ignored_file
 from private_sync.discovery import is_repo
 from private_sync.git_status import (
     GitError,
+    IndexEntry,
     check_checkout,
+    filter_names,
+    filtered_files,
     git_status,
     hidden_edits,
     index_entries,
+    lfs_files_without_changes,
 )
 from private_sync.layers import (
     HISTORY,
@@ -83,6 +87,7 @@ class CheckoutScan:
     """What a Checkout holds. A backup of it is incomplete if there are `problems`.
 
     `worktree` is git's name for a linked worktree, and None for the main checkout.
+    `filters` are the git filters in the config that change what git stores.
     """
 
     root: Path
@@ -92,6 +97,7 @@ class CheckoutScan:
     ignored: list[IgnoredPath] = field(default_factory=list)
     problems: list[Notice] = field(default_factory=list)
     notes: list[Notice] = field(default_factory=list)
+    filters: list[str] = field(default_factory=list)
 
 
 def scan_checkout(
@@ -120,6 +126,7 @@ def scan_checkout(
     if scan.is_repository:
         try:
             git_view = _GitView(root)
+            scan.filters = git_view.filters
         except GitError as exc:
             scan.problems.append(git_failure(exc))
     _Walk(scan, git_view, rules, inside, within).run()
@@ -138,13 +145,15 @@ class _GitView:
     def __init__(self, root: Path) -> None:
         check_checkout(root)
         entries = index_entries(root)
+        self.filters = filter_names(root)
         self.submodules = {entry.path for entry in entries if entry.is_submodule}
         self.gitignored_directories: set[str] = set()
         self._states = {
             entry.path: GitState.CLEAN for entry in entries if not entry.is_submodule
         }
         kept = set(self.submodules)
-        for path, status in git_status(root).items():
+        differing: set[str] = set()
+        for path, status in git_status(root, self.filters).items():
             if status == "!!" and path.endswith("/"):
                 self.gitignored_directories.add(path.removesuffix("/"))
             elif path.endswith("/"):
@@ -155,14 +164,41 @@ class _GitView:
                 self._states[path] = GitState.UNTRACKED
             else:
                 self._states[path] = GitState.MODIFIED
-        for path in hidden_edits(root, entries):
+                if status == " M":
+                    differing.add(path)
+        for path in hidden_edits(root, entries, self.filters):
             self._states[path] = GitState.HIDDEN_EDIT
+            differing.add(path)
+        self._look_at_filtered(root, entries, differing)
         kept.update(
             path
             for path, state in self._states.items()
             if state is not GitState.GITIGNORED
         )
         self._kept_directories = _with_parents(kept)
+
+    def _look_at_filtered(
+        self, root: Path, entries: list[IndexEntry], differing: set[str]
+    ) -> None:
+        """Set the states of files behind a filter, which nothing here runs.
+
+        A file in `differing` isn't what git stores. That says nothing about one behind
+        a filter, unless git stores a checksum of it.
+        """
+        candidates = {
+            entry.path: entry
+            for entry in entries
+            if entry.mode.startswith("100")
+            and (entry.path in differing or self._states[entry.path] is GitState.CLEAN)
+        }
+        filtered = filtered_files(root, self.filters, candidates)
+        unsure = [candidates[path] for path in filtered & differing]
+        unchanged = lfs_files_without_changes(root, unsure)
+        for path in filtered:
+            is_unsure = path in differing and path not in unchanged
+            self._states[path] = (
+                GitState.POSSIBLY_MODIFIED if is_unsure else GitState.FILTERED
+            )
 
     def state(self, path: str) -> GitState | None:
         """The state of a file that git reports by name."""

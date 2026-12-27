@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,13 +26,20 @@ from private_sync.git_settings import (
     sort_worktree_settings,
     write_settings,
 )
-from private_sync.git_status import GitError, IndexEntry, index_entries, run_git
+from private_sync.git_status import (
+    GitError,
+    IndexEntry,
+    filter_attributes,
+    index_entries,
+    run_git,
+)
 from private_sync.paths import display_path
 from private_sync.saved_state import (
     ASSUME_UNCHANGED,
     ATTRIBUTES,
     CONFIG,
     EXCLUDE,
+    FILTERED,
     HOOKS,
     INDEX_CHANGES,
     INTENT_TO_ADD,
@@ -41,6 +48,9 @@ from private_sync.saved_state import (
     SPARSE_CHECKOUT,
     STATE,
 )
+
+# As a git filter, this prints what the index has for a file.
+STORED_CONTENT = "git cat-file blob :%f"
 
 HOW_TO_TURN_ON = "HOW-TO-TURN-ON.txt"
 
@@ -242,10 +252,33 @@ def check_out(place: Path, head: Head, files: Path, saved: Collection[str]) -> N
         )
 
 
-def _change_index(place: Path, paths: list[str], *command: str) -> None:
+def accept_filtered(place: Path, files: Path, saved: Collection[str]) -> None:
+    """Make git take restored files that go through a filter for unchanged.
+
+    That is what they were, but only the filter could show it, and nothing of an Archive
+    may be run. So a stand-in gives git what it has stored for each file.
+    """
+    # git doesn't compare a file with one of these flags, and refuses to refresh it.
+    flagged = {*_paths(files / SKIP_WORKTREE), *_paths(files / ASSUME_UNCHANGED)}
+    listed = _paths(files / FILTERED)
+    paths = [path for path in listed if path in saved and path not in flagged]
+    if not paths:
+        return
+    names = set(filter_attributes(place, paths, isolated=True).values())
+    if names:
+        _change_index(
+            place, paths, "--literal-pathspecs", "add", "--refresh",
+            "--pathspec-from-file=-", "--pathspec-file-nul",
+            settings={f"filter.{name}.clean": STORED_CONTENT for name in names},
+        )  # fmt: skip
+
+
+def _change_index(
+    place: Path, paths: list[str], *command: str, settings: Mapping[str, str] = {}
+) -> None:
     if paths:
         content = os.fsencode("".join(f"{path}\0" for path in paths))
-        run_git(place, *command, stdin=content, isolated=True)
+        run_git(place, *command, stdin=content, isolated=True, settings=settings)
 
 
 def restore_state_files(git_directory: Path, files: Path) -> None:

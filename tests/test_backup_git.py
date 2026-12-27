@@ -334,7 +334,7 @@ def test_nested_repository_is_a_problem(
     assert set(unpacked.files) == {"main/vendor/lib/b.txt"}
 
 
-def test_filtered_file_is_a_problem(
+def test_filtered_file_is_saved_beside_the_history(
     home: Path, tmp_path: Path, backups: Backups
 ) -> None:
     repo = make_repo(home / "repo", {"a.txt": "a"})
@@ -346,10 +346,11 @@ def test_filtered_file_is_a_problem(
 
     run = backups.run(repo)
 
-    assert run.code == 1
+    assert run.code == 0
     unpacked = run.unpack(tmp_path / "unpacked")
-    assert unpacked.problems == [("filtered-files", "main", None)]
-    assert "in their place: large.dat\n" in unpacked.not_included
+    assert unpacked.problems == []
+    assert set(unpacked.files) == {"main/large.dat"}
+    assert (unpacked.root / "main" / "large.dat").read_text() == "real content"
 
 
 def test_unusable_git_state_of_one_worktree_is_a_problem(

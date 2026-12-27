@@ -8,7 +8,7 @@ import re
 import signal
 import stat
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,11 +61,15 @@ _ISOLATED_ENV = {
     "HOME": os.devnull,
     "XDG_CONFIG_HOME": os.devnull,
     "GIT_TERMINAL_PROMPT": "0",
+    "GIT_NO_LAZY_FETCH": "1",
     "GIT_DEFAULT_REF_FORMAT": "files",
     # git counts a bundle as a use of this protocol.
     "GIT_ALLOW_PROTOCOL": "file",
     "LC_ALL": "C",
 }
+
+
+_NO_SETTINGS: Mapping[str, str] = {}
 
 
 class GitError(Exception):
@@ -88,12 +92,14 @@ def run_git(
     stdin: bytes = b"",
     fatal_warning: str | None = None,
     isolated: bool = False,
+    settings: Mapping[str, str] = _NO_SETTINGS,
 ) -> str:
     """Run git in a repository without changing it, and return what it printed.
 
     `fatal_warning` is part of an English message that counts as a failure even if git
     exits with 0. With `isolated`, git uses no settings, hooks, filters or templates of
     the user, so that content from an Archive can't make it run one of their programs.
+    `settings` take the place of those in any config file.
     """
     # --no-optional-locks keeps `git status` from refreshing the index.
     command = ["git", "--no-optional-locks"]
@@ -101,8 +107,10 @@ def run_git(
         command += ["-c", setting]
     command += ["-C", str(repo_path), *args]
     env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
-    # Without this, git may fetch objects that a partial clone doesn't have.
+    # Without these, git may fetch objects that a partial clone doesn't have. The first
+    # is enough for every version of git, and the second has clearer messages.
     env["GIT_ALLOW_PROTOCOL"] = "none"
+    env["GIT_NO_LAZY_FETCH"] = "1"
     if isolated:
         env = {
             key: value
@@ -112,6 +120,7 @@ def run_git(
         env |= _ISOLATED_ENV
     if fatal_warning is not None:
         env["LC_ALL"] = "C"
+    _add_settings(env, settings)
     try:
         exit_code, stdout, stderr = _run(command, stdin, env)
     except OSError as exc:
@@ -124,6 +133,19 @@ def run_git(
         output = hide_credentials(reason)
         raise GitError(hide_credentials(message), exit_code, output)
     return os.fsdecode(stdout)
+
+
+def _add_settings(env: dict[str, str], settings: Mapping[str, str]) -> None:
+    """Add settings to an environment. Unlike `-c`, this takes any name."""
+    if not settings:
+        return
+    before = env.get("GIT_CONFIG_COUNT", "")
+    number = int(before) if before.isdecimal() else 0
+    for key, value in settings.items():
+        env[f"GIT_CONFIG_KEY_{number}"] = key
+        env[f"GIT_CONFIG_VALUE_{number}"] = value
+        number += 1
+    env["GIT_CONFIG_COUNT"] = str(number)
 
 
 def _run(
@@ -157,7 +179,7 @@ def check_checkout(root: Path) -> None:
         raise GitError("git doesn't accept its `.git` as the repository of this path")
 
 
-def git_status(repo_path: Path) -> dict[str, str]:
+def git_status(repo_path: Path, filters: Collection[str] = ()) -> dict[str, str]:
     """Map each path `git status` reports to its two-letter status code.
 
     Paths are relative to the repository, with "/" separators. One ending in "/" stands
@@ -165,6 +187,9 @@ def git_status(repo_path: Path) -> dict[str, str]:
     nested repository. Changes in submodules aren't reported. A rename is reported as a
     deletion and an addition, because git may need missing objects to detect one. A file
     removed only from the index has the status of an untracked or gitignored file.
+
+    `filters` are those of `filter_names`, which aren't run. A file that needs one for a
+    comparison then counts as modified.
     """
     output = run_git(
         repo_path,
@@ -176,6 +201,7 @@ def git_status(repo_path: Path) -> dict[str, str]:
         "--ignored=matching",
         # A damaged submodule makes `git status` fail for the outer repository.
         "--ignore-submodules=all",
+        settings=without_filters(filters),
     )
     return {entry[3:]: entry[:2] for entry in output.split("\0") if entry}
 
@@ -245,10 +271,13 @@ def _entries_of_tree(
     return entries
 
 
-def hidden_edits(repo_path: Path, entries: Iterable[IndexEntry]) -> set[str]:
+def hidden_edits(
+    repo_path: Path, entries: Iterable[IndexEntry], filters: Collection[str] = ()
+) -> set[str]:
     """Paths whose edits an index flag hides from `git status`.
 
     A file that can't be read counts as edited, because nothing shows that it isn't.
+    `filters` are as for `git_status`.
     """
     edited: set[str] = set()
     to_hash: list[IndexEntry] = []
@@ -275,10 +304,14 @@ def hidden_edits(repo_path: Path, entries: Iterable[IndexEntry]) -> set[str]:
                 mode_changed.add(entry.path)
 
     if to_hash:
-        # git applies line ending conversion and filters before hashing.
+        # git applies line ending conversion before hashing.
         names = "".join(f"{quote_path(entry.path)}\n" for entry in to_hash)
         output = run_git(
-            repo_path, "hash-object", "--stdin-paths", stdin=names.encode()
+            repo_path,
+            "hash-object",
+            "--stdin-paths",
+            stdin=names.encode(),
+            settings=without_filters(filters),
         )
         for entry, object_id in zip(to_hash, output.split(), strict=True):
             if object_id != entry.object_id:
@@ -298,27 +331,110 @@ def _blob_id(content: bytes, like: IndexEntry) -> str:
     return algorithm(b"blob %d\0" % len(content) + content).hexdigest()
 
 
-def filtered_files(repo_path: Path, paths: Iterable[str]) -> list[str]:
-    """Those paths that go through a filter set up in git's config, such as Git LFS.
+def filter_names(repo_path: Path) -> list[str]:
+    """The filters in git's config that change what git stores of a file.
 
-    git stores what the filter makes of such a file, which can be a mere reference.
+    git runs them to compare a file with its index, and one such as that of Git LFS can
+    then write into the repository. So every command that may do this needs
+    `without_filters`.
     """
-    filters = {
-        key.removeprefix("filter.").rpartition(".")[0]
-        for key in _config_values(repo_path, r"^filter\..*\.(clean|process)$")
-    }
+    values = _config_values(repo_path, r"^filter\..*\.(clean|process)$")
+    return sorted({key.split(".", 1)[1].rpartition(".")[0] for key in values})
+
+
+def without_filters(names: Iterable[str]) -> dict[str, str]:
+    """Settings that keep git from running filters."""
+    settings = {}
+    for name in names:
+        settings |= {f"filter.{name}.{kind}": "" for kind in ("clean", "process")}
+        settings[f"filter.{name}.required"] = "false"
+    return settings
+
+
+def filtered_files(
+    repo_path: Path, filters: Collection[str], paths: Iterable[str]
+) -> set[str]:
+    """Those paths that go through one of these filters."""
     if not filters:
-        return []
+        return set()
+    chosen = filter_attributes(repo_path, paths)
+    return {path for path, name in chosen.items() if name in filters}
+
+
+def filter_attributes(
+    repo_path: Path, paths: Iterable[str], *, isolated: bool = False
+) -> dict[str, str]:
+    """The filter that the attributes of each path name, if they do."""
     names = "".join(f"{path}\0" for path in paths)
     output = run_git(
-        repo_path, "check-attr", "-z", "--stdin", "filter", stdin=os.fsencode(names)
-    )
+        repo_path, "check-attr", "-z", "--stdin", "filter", stdin=os.fsencode(names),
+        isolated=isolated,
+    )  # fmt: skip
     fields = output.split("\0")
-    return [
-        path
+    return {
+        path: value
         for path, value in zip(fields[::3], fields[2::3], strict=False)
-        if value in filters
+        if value not in ("unspecified", "unset", "set")
+    }
+
+
+_LFS_POINTER = re.compile(
+    rb"version https?://[^\n]+\n(?:ext-[^\n]+\n)*"
+    rb"oid sha256:([0-9a-f]{64})\nsize (\d+)\n"
+)
+_LFS_POINTER_LIMIT = 1024
+
+
+def lfs_files_without_changes(
+    repo_path: Path, entries: Collection[IndexEntry]
+) -> set[str]:
+    """The paths whose file is the one that git has a Git LFS pointer to.
+
+    A pointer names the checksum of the file, so this doesn't need Git LFS.
+    """
+    if not entries:
+        return set()
+    ids = sorted({entry.object_id for entry in entries})
+    sizes = run_git(
+        repo_path,
+        "cat-file",
+        "--batch-check=%(objectname) %(objectsize)",
+        stdin="".join(f"{name}\n" for name in ids).encode(),
+    )
+    small = [
+        name
+        for name, size in (line.split(" ") for line in sizes.splitlines())
+        if size.isdecimal() and int(size) < _LFS_POINTER_LIMIT
     ]
+    pointers = {
+        name: match
+        for name in small
+        if (match := _LFS_POINTER.fullmatch(_blob(repo_path, name)))
+    }
+    return {
+        entry.path
+        for entry in entries
+        if entry.object_id in pointers
+        and _has_checksum(repo_path, entry, *pointers[entry.object_id].groups())
+    }
+
+
+def _blob(repo_path: Path, object_id: str) -> bytes:
+    return os.fsencode(run_git(repo_path, "cat-file", "blob", object_id))
+
+
+def _has_checksum(
+    repo_path: Path, entry: IndexEntry, checksum: bytes, size: bytes
+) -> bool:
+    try:
+        with open(repo_path / entry.path, "rb") as file:
+            info = os.fstat(file.fileno())
+            is_executable = bool(info.st_mode & stat.S_IXUSR)
+            if info.st_size != int(size) or is_executable != (entry.mode == "100755"):
+                return False
+            return hashlib.file_digest(file, "sha256").hexdigest() == checksum.decode()
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True, slots=True)

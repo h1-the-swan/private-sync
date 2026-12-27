@@ -26,6 +26,8 @@ SKIP_WORKTREE = "skip-worktree"
 ASSUME_UNCHANGED = "assume-unchanged"
 # Paths in the index that had no file.
 NOT_ON_DISK = "not-on-disk"
+# Files without changes that git stores through a filter, such as that of Git LFS.
+FILTERED = "filtered"
 # What `git status` said, for people.
 STATUS = "status"
 WORKTREE_CONFIG = "config.worktree"
@@ -34,8 +36,8 @@ SPARSE_CHECKOUT = "sparse-checkout"
 STATE = "state"
 
 FILES_OF_CHECKOUT = (
-    INDEX_CHANGES, INTENT_TO_ADD, SKIP_WORKTREE, ASSUME_UNCHANGED, NOT_ON_DISK, STATUS,
-    WORKTREE_CONFIG, SPARSE_CHECKOUT,
+    INDEX_CHANGES, INTENT_TO_ADD, SKIP_WORKTREE, ASSUME_UNCHANGED, NOT_ON_DISK,
+    FILTERED, STATUS, WORKTREE_CONFIG, SPARSE_CHECKOUT,
 )  # fmt: skip
 
 # What git keeps in the git directory of a Checkout about something it has begun.

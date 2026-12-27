@@ -1318,8 +1318,16 @@
           "description": "Not tracked and not gitignored"
         },
         {
+          "const": "possibly-modified",
+          "description": "Tracked, and perhaps modified. Only a git filter could tell, and private-sync runs none"
+        },
+        {
           "const": "clean",
           "description": "Tracked and without changes, so the history covers it"
+        },
+        {
+          "const": "filtered",
+          "description": "Tracked and without changes, but git stores what a filter makes of it, such as that of Git LFS"
         },
         {
           "const": "gitignored",
@@ -1916,10 +1924,6 @@
         {
           "const": "changed",
           "description": "A file changed while it was copied"
-        },
-        {
-          "const": "filtered-files",
-          "description": "Files go through a git filter, such as Git LFS. Only what git stores in their place is saved"
         },
         {
           "const": "git-state-not-saved",

@@ -30,6 +30,7 @@ from private_sync.saved_state import (
 )
 from private_sync.state_restorer import (
     SetAside,
+    accept_filtered,
     check_out,
     restore_state_files,
     restore_worktree_settings,
@@ -164,6 +165,7 @@ class _Restorer:
             if checkout.worktree is None:
                 result.root.mkdir(exist_ok=True)
                 self._put_files(checkout, result.root)
+                self._accept_filtered(checkout, result.root)
         # In this order, one that is nested in another comes after it.
         worktrees = [item for item in included if item.worktree is not None]
         for checkout in sorted(worktrees, key=lambda item: item.path or ""):
@@ -227,13 +229,7 @@ class _Restorer:
         assert self._git_directory is not None and checkout.head is not None
         name = git_files_directory(checkout.directory)
         files = self._archive.root / name
-        prefix = f"{checkout.directory}/"
-        saved = {
-            path.removeprefix(prefix)
-            for path in self._manifest.files
-            if path.startswith(prefix)
-        }
-        check_out(place, checkout.head, files, saved)
+        check_out(place, checkout.head, files, self._saved_files(checkout))
         found = operations(files / STATE)
         if found:
             self._result.in_progress[checkout.directory] = found
@@ -251,6 +247,20 @@ class _Restorer:
             self._result.set_aside,
         )
 
+    def _saved_files(self, checkout: SavedCheckout) -> set[str]:
+        """The files of a Checkout that the Archive has a copy of."""
+        prefix = f"{checkout.directory}/"
+        return {
+            path.removeprefix(prefix)
+            for path in self._manifest.files
+            if path.startswith(prefix)
+        }
+
+    def _accept_filtered(self, checkout: SavedCheckout, place: Path) -> None:
+        if self._git_directory is not None:
+            files = self._archive.root / git_files_directory(checkout.directory)
+            accept_filtered(place, files, self._saved_files(checkout))
+
     def _restore_worktree(self, checkout: SavedCheckout) -> None:
         assert checkout.worktree is not None and checkout.path is not None
         place = self._nested_place(checkout.path)
@@ -265,6 +275,7 @@ class _Restorer:
             git_directory = self._git_directory / "worktrees" / checkout.worktree
             self._restore_checkout(checkout, place, git_directory)
         self._put_files(checkout, place)
+        self._accept_filtered(checkout, place)
 
     def _nested_place(self, path: str) -> Path | None:
         """Where a worktree goes that was inside a restored directory of the Project."""

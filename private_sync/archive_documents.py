@@ -16,6 +16,7 @@ from private_sync.saved_state import (
     ATTRIBUTES,
     CONFIG,
     EXCLUDE,
+    FILTERED,
     GIT_DIRECTORY,
     HOOKS,
     INDEX_CHANGES,
@@ -27,10 +28,13 @@ from private_sync.saved_state import (
     WORKTREE_CONFIG,
     git_files_directory,
 )
+from private_sync.state_restorer import STORED_CONTENT
 
 # Where the commands in RESTORE.md put the repository and its linked worktrees.
 _RESTORED = "restored"
 _RESTORED_WORKTREES = "restored-worktrees"
+# Keeps git from running filters that the user has set up for all repositories.
+_WITHOUT_FILTERS = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1"
 
 
 def restore_document(backup: Backup) -> str:
@@ -135,6 +139,7 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
     if any(scan.worktree is None for scan in backup.plan.checkouts):
         commands += _fill_checkout(backup, None, git.head, _RESTORED)
         commands += _copy_files("main", _RESTORED)
+        commands += _accept_filtered(backup, None, _RESTORED)
 
     lines = [
         f"## The history and the {what}",
@@ -181,7 +186,13 @@ def _fill_checkout(
         # For now these are empty files in the index, whose content has to exist.
         commands.append(f"{git} hash-object -w /dev/null >/dev/null")
     if commands:
-        commands.append(f"{git} checkout-index --all --force --index --quiet")
+        without_filters = ""
+        if _filters(backup, worktree):
+            commands.append("# Some files go through a git filter, which isn't run.")
+            without_filters = f"{_WITHOUT_FILTERS} "
+        commands.append(
+            f"{without_filters}{git} checkout-index --all --force --index --quiet"
+        )
     if path := saved(INTENT_TO_ADD):
         commands.append(
             f"{git} --literal-pathspecs reset --quiet --intent-to-add "
@@ -203,6 +214,33 @@ def _fill_checkout(
             f'"$({git} rev-parse --absolute-git-dir)/"',
         ]
     return commands
+
+
+def _filters(backup: Backup, worktree: str | None) -> list[str]:
+    """The filters that were in git's config for a Checkout."""
+    scans = [scan for scan in backup.plan.checkouts if scan.worktree == worktree]
+    return scans[0].filters if scans else []
+
+
+def _accept_filtered(backup: Backup, worktree: str | None, place: str) -> list[str]:
+    """Commands that tell git that the files behind a filter are unchanged."""
+    path = f"{git_files_directory(checkout_directory(worktree))}/{FILTERED}"
+    if path not in backup.git_files:
+        return []
+    stand_ins = [
+        word
+        for name in _filters(backup, worktree)
+        if "=" not in name  # `-c` can't have it.
+        for word in ("-c", f"filter.{name}.clean={STORED_CONTENT}")
+    ]
+    refresh = ["--literal-pathspecs", "add", "--refresh"]
+    refresh += ["--pathspec-from-file=-", "--pathspec-file-nul"]
+    return [
+        "# These files didn't differ from what git has of them, which only the filter",
+        "# could show. Until you set it up, git may say that they do.",
+        f"{_WITHOUT_FILTERS} {_command('git', '-C', place, *stand_ins, *refresh)} "
+        f"<{shlex.quote(path)} || true",
+    ]
 
 
 def _left_to_do(backup: Backup) -> list[str]:
@@ -281,6 +319,7 @@ def _worktrees(backup: Backup, git: GitRecord) -> list[str]:
             commands.append(_command(*add, "--no-checkout", f"../{place}", branch))
         commands += _fill_checkout(backup, scan.worktree, head, place)
         commands += _copy_files(checkout_directory(scan.worktree), place)
+        commands += _accept_filtered(backup, scan.worktree, place)
     lines: list[str] = []
     if scans:
         lines += ["## The linked worktrees", "", "They were in these places:", ""]

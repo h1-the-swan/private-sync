@@ -18,7 +18,7 @@ from private_sync.backup_record import (
     files_size,
     layers_through,
 )
-from private_sync.checkout import UNREADABLE, CheckoutScan, Notice, git_failure
+from private_sync.checkout import UNREADABLE, CheckoutScan, Notice
 from private_sync.config import Target, load_target
 from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
@@ -29,7 +29,7 @@ from private_sync.git_history import (
     create_bundle,
     read_git_record,
 )
-from private_sync.git_status import GitError, filtered_files
+from private_sync.git_status import GitError
 from private_sync.history import directory_size
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.manifest import manifest_document
@@ -47,10 +47,7 @@ from private_sync.report import format_size
 from private_sync.saved_state import BUNDLE, GIT_DIRECTORY
 from private_sync.state_saver import save_git_state
 
-FILTERED_FILES = "filtered-files"
 MISSING_CHECKOUT = "missing-checkout"
-
-_MAX_NAMES = 5
 
 
 class BackupError(Exception):
@@ -273,22 +270,3 @@ def _add_notices(backup: Backup, scan: CheckoutScan) -> None:
         if problem.code != UNREADABLE or problem.path not in files
     ]
     backup.notes += [(scan, note) for note in scan.notes]
-    if not backup.includes_history:
-        return
-    in_history = [
-        file.path for file in scan.files if file.assignment.layer == HISTORY.name
-    ]
-    try:
-        filtered = filtered_files(scan.root, in_history) if in_history else []
-    except GitError as exc:
-        backup.problems.append((scan, git_failure(exc)))
-        return
-    if filtered:
-        names = ", ".join(map(display_path, filtered[:_MAX_NAMES]))
-        if len(filtered) > _MAX_NAMES:
-            names += f" and {len(filtered) - _MAX_NAMES:,} more"
-        message = (
-            "tracked files that go through a git filter, such as Git LFS, aren't "
-            f"saved yet, only what git stores in their place: {names}"
-        )
-        backup.problems.append((scan, Notice(FILTERED_FILES, "", message)))

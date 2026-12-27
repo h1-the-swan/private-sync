@@ -26,7 +26,14 @@ from private_sync.git_settings import (
     without_secrets,
     write_settings,
 )
-from private_sync.git_status import GitError, IndexEntry, index_entries, run_git
+from private_sync.git_status import (
+    GitError,
+    IndexEntry,
+    index_entries,
+    run_git,
+    without_filters,
+)
+from private_sync.layers import GitState
 from private_sync.paths import display_path
 from private_sync.plan import Plan
 from private_sync.saved_state import (
@@ -34,6 +41,7 @@ from private_sync.saved_state import (
     ATTRIBUTES,
     CONFIG,
     EXCLUDE,
+    FILTERED,
     HOOKS,
     INDEX_CHANGES,
     INTENT_TO_ADD,
@@ -250,6 +258,14 @@ class _CheckoutSaver:
         )
         if self._scan is None:
             return
+        self._write(
+            FILTERED,
+            (
+                file.path
+                for file in self._scan.files
+                if file.facts.git_state is GitState.FILTERED
+            ),
+        )
         saved = {file.path for file in self._scan.files}
         modes = {entry.path: entry.mode for entry in entries}
         is_on_disk = _DiskLookup(self._scan.root)
@@ -266,6 +282,7 @@ class _CheckoutSaver:
                 self._scan.root, "status", "--porcelain=v2", "--branch",
                 # A damaged submodule makes `git status` fail.
                 "--ignore-submodules=all",
+                settings=without_filters(self._scan.filters),
             )  # fmt: skip
             self._saver.write(f"{self._directory}/{STATUS}", os.fsencode(status))
 

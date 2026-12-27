@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 # Raise this whenever `assign`, or how its facts are found, changes a file's Layer.
-ASSIGNMENT_RULES_VERSION = 1
+ASSIGNMENT_RULES_VERSION = 2
 
 # Files below these sizes, in bytes, are small enough for `small-private`.
 SMALL_FILE_LIMIT = 16 * 1024
@@ -53,14 +53,23 @@ class GitState(StrEnum):
     MODIFIED = "modified"
     HIDDEN_EDIT = "modified, and hidden by skip-worktree or assume-unchanged"
     UNTRACKED = "untracked"
+    # Whether it is can't be told without running a git filter.
+    POSSIBLY_MODIFIED = "tracked, and possibly modified behind a git filter"
     CLEAN = "tracked and unchanged"
+    # git stores what a filter makes of the file, which can be a mere reference to it.
+    FILTERED = "tracked and unchanged, but git stores it through a filter"
     GITIGNORED = "gitignored"
     NO_GIT = "no git state"
     # The outer repository reports a nested repository or submodule as one entry.
     NESTED = "in a nested repository"
 
 
-_UNSAVED_STATES = (GitState.MODIFIED, GitState.HIDDEN_EDIT, GitState.UNTRACKED)
+_UNSAVED_STATES = (
+    GitState.MODIFIED,
+    GitState.HIDDEN_EDIT,
+    GitState.UNTRACKED,
+    GitState.POSSIBLY_MODIFIED,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +118,8 @@ def assign(facts: FileFacts) -> Assignment:
         return assign_by_rule(facts.rule)
     if state in _UNSAVED_STATES:
         return Assignment(UNSAVED.name, state.value)
-    if facts.built_in_ignore is not None:
+    # Someone chose to track a filtered file, which its name alone doesn't outweigh.
+    if facts.built_in_ignore is not None and state is not GitState.FILTERED:
         return built_in_assignment(facts.built_in_ignore)
     if state is GitState.NESTED:
         return Assignment(UNSAVED.name, state.value)
