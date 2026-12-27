@@ -255,10 +255,11 @@ Below the table, `preview` lists what deserves a look:
   suggested for a directory that holds unsaved work.
 - **SQLite databases** that some Cut-offs leave out.
 - **Warnings**, such as a history over 500 MB or a Rule without an effect.
-- **Problems** that would leave a backup incomplete: a file that can't be read, a repository
-  that git can't use, or a linked worktree whose files can't be found. If you deleted the
-  worktree, `git worktree prune` makes git forget it. If you moved it, `git worktree repair`
-  records the new place. `backup` reads more than `preview` does and can find further damage.
+- **Problems** that would leave a backup incomplete: a file that can't be read, a file name that
+  `restore` has to refuse, a repository that git can't use, or a linked worktree whose files
+  can't be found. If you deleted the worktree, `git worktree prune` makes git forget it. If you
+  moved it, `git worktree repair` records the new place. `backup` reads more than `preview` does
+  and can find further damage.
 
 `--no-worktrees` leaves out the files of linked worktrees. Their commits and staged content
 remain, because they are part of the history.
@@ -409,6 +410,9 @@ Use different `--machine` names in two cases where Projects would otherwise shar
   drives and cloud folders do. Within one `--multi-project` run, private-sync refuses the second
   one.
 
+A plain directory without any content is a problem with exit code 1, because its drive may not be
+mounted. A repository without commits and files gets a note.
+
 ### Maximum Size
 
 `--max-size 500MB` saves nothing if the content is larger than that before compression, so a
@@ -425,7 +429,7 @@ newest 5 stay after each backup, including the new one. The output lists every f
 
 - Only Archives of the same Project, Machine, Cut-off and `--no-worktrees` setting are counted
   together. Daily small backups never push out a monthly full one.
-- Nothing is deleted after a run with a problem.
+- Nothing is deleted after a run with a problem, or by a backup that has no content.
 - Only files whose whole name is one that private-sync gives are deleted. To keep a certain
   Archive, rename it.
 - A Project is known by its path. After you move or rename it, its old Archives stay until you
@@ -450,7 +454,7 @@ yourself.
 
 Temporary files go to `~/.cache/private-sync`, or `private-sync` in `$XDG_CACHE_HOME`. During a
 backup it needs room for about twice the size of the git history. Set `XDG_CACHE_HOME` to use
-another drive.
+another drive. A Target can't be in this directory, or the other way round.
 
 ## Scheduled Backups
 
@@ -565,6 +569,8 @@ that fails removes what it wrote. Nothing in an Archive is run.
 - Private files are in their places, with their modification times. Committed files without
   changes have the time of the restore. A Cut-off or Rule that left some out is named in the
   output.
+- Files have the bytes they had, whatever git's settings for line endings are here. They have
+  their modes too, so nobody can read a file who couldn't before.
 - Absolute symlinks that led into the Project now lead to the restored copy. The output lists
   those that lead elsewhere.
 - An Archive made with `--through unsaved` has no history, so it gives directories with just the
@@ -575,11 +581,18 @@ Some things are deliberately different or need a step from you:
 - **Hooks and many git settings are turned off**, because they can run programs and an Archive
   can't show who made it. Harmless settings, such as your name, the remotes and the upstream of
   each branch, are applied. The others are in `~/restored/api-not-in-effect`. Read them, and use
-  the commands in the output, which are also in `HOW-TO-TURN-ON.txt` there.
+  the commands in the output, which are also in `HOW-TO-TURN-ON.txt` there. A remote with a
+  relative path as its URL is among them.
 - **Passwords and tokens in git's config** aren't in an Archive, including those in URLs. The
   output names the settings.
 - **Files behind a git filter**, such as those of Git LFS, have the content they had. The filter
   itself isn't set up. Run `git lfs install`, for example, or git may show them as changed.
+- **A directory that git would take for a repository**, such as a bare repository kept as test
+  data, is listed with exit code 1. If its settings could run a program, its `HEAD` is called
+  `HEAD-not-in-effect`. Rename it to use the repository.
+- **Files whose name some system takes for `.git`**, such as `.GIT` or `git~1`, are left out and
+  listed, with exit code 1. They are in the Archive, so you can get them
+  [by hand](#by-hand).
 - **Nested repositories that have a remote** need
   [one more step](#completing-nested-repositories).
 
@@ -721,7 +734,8 @@ beside it, in no worktree, are listed in a note and not saved.
 **A damaged repository** is a problem with exit code 1. The Archive then has a copy of the git
 directory without passwords, and all files, split by size like gitignored ones. `restore`
 recovers the commits, branches and staged content that are usable, and puts the rest beside the
-Project. The same happens if git refuses a repository because another user owns it, which
+Project. A submodule that has lost its `.git` file is a problem too, and its files are split in
+the same way. The same happens if git refuses a repository because another user owns it, which
 `git config --global --add safe.directory <path>` changes.
 
 ### Saving Only Unpushed Commits
@@ -751,7 +765,7 @@ private-sync restore ARCHIVE ~/restored --key private-sync-key.txt --history-fro
 All branches and tags are then as they were at the time of the backup. Nothing in the clone
 changes, and you can delete it afterwards. Any other clone with the needed commits works too.
 Without `--history-from` you get only the saved files, with exit code 1, and the output names
-the remotes and the commits.
+the remotes and the commits. Restore to a new directory once you have the clone.
 
 ## Nested Repositories and Submodules
 
@@ -804,8 +818,8 @@ private-sync restore ARCHIVE ~/restored --key private-sync-key.txt \
   --history-from ~/code/lib --history-from ~/clones
 ```
 
-Each `--history-from` names a clone, or a directory with several. Their submodules are used as
-well, but a clone inside another one has to be named itself. private-sync changes nothing there.
+Each `--history-from` names a clone, or a directory with several. Submodules and other clones
+inside them are used as well. private-sync changes nothing there.
 What is still missing stays in the script.
 
 A restored submodule has its git directory in its own directory. git accepts that, and
@@ -894,8 +908,8 @@ every field and code. Read it before you use the output. In short:
   previews are complete.
 - Act on codes, which are stable. Messages may be reworded.
 - Sizes are integers in bytes. Fields that hold estimates say so.
-- Long lists are cut at `--top N`. `items` has the entries, and `omitted` has the number and
-  size of the rest.
+- Long lists, also those of problems and notes, are cut at `--top N`. `items` has the entries,
+  and `omitted` has the number and size of the rest.
 - A path that starts with a double quote is quoted. The schema says how to turn it back into the
   name.
 - Two runs on an unchanged Project print the same bytes.
@@ -1002,6 +1016,9 @@ the Cut-off leaves out or a file deleted before it could be copied, don't change
   backups of large Projects need a lot of space.
 - A running app's files are copied as they are at that moment. See [Databases](#databases).
 - What is on a remote is known only from your last fetch or push.
+- In a repository with a [split index](https://git-scm.com/docs/git-update-index#_split_index),
+  git sets the time of a file in `.git` whenever it reads the index, so `preview` and `backup`
+  do too. Nothing else in a Project ever changes.
 
 ## Development
 

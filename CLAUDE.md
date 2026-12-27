@@ -20,7 +20,8 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 ### Invariants every change must keep
 
 1. **Nothing is written into a source Project**, including its `.git`. Temporary files go in
-   a private directory under the user's cache directory.
+   a private directory under the user's cache directory, and those of a restore in the directory
+   that it creates. The one known exception is the time of a shared index (see "Running git").
 2. **`preview` and `explain` change nothing** in the Project, the Target or the config. They
    don't contact a network, and they work before any config or key exists.
 3. **Every file that isn't Ignored is in exactly one Layer, and Layers are included whole**
@@ -34,8 +35,8 @@ The output of `compare` refers to the README's section "Compare", so keep that h
    and Repo Folders" below.
 6. **A file with an Archive's name is a finished Archive** (ADR 0005). Write to a temporary
    name on the Target, check every step, then rename. Never reuse a name. Delete old Archives
-   only when the user set a number to keep, and only after a new one finished with exit
-   code 0. The Target directory must already exist.
+   only when the user set a number to keep, and only after a new one that has content finished
+   with exit code 0. The Target directory must already exist.
 7. **Only post-quantum `age` keys (`age1pq1...`) are accepted** (ADR 0005), in tests too,
    except to test that others are refused. An unencrypted Archive needs `encrypt = false` in
    the config. The config never holds a secret, and all encryption stays in one module.
@@ -61,13 +62,14 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - Commands are added in `main`, and the help lists a command only once it exists.
 - With `--json`, `_report_as_json` prints exactly one document, whatever goes wrong.
   `_Parser.error` raises `_UsageError` so that this covers argparse too. A command returns
-  its text and `main` prints it, so an error can't follow half a document.
+  a `_Report` and doesn't print, so an error can't follow half a document.
 - An error that stops `preview` or `explain` is a `CodedError` from `errors.py`.
-- Print error messages that may quote the config or `age` through `without_keys` in
-  `encryption.py`. A private key must never be shown, and a public one only by `keygen`.
-- An uncaught exception makes Python exit with 1, which stands for an Archive with a problem.
-  `_backup` therefore catches all of them and returns 2. Once the Archive is complete,
-  failing to print the summary doesn't change the exit code.
+- `_describe` puts error messages through `without_keys` in `encryption.py`, because they may
+  quote the config or `age`. A private key must never be shown, and a public one only by `keygen`.
+- An uncaught exception makes Python exit with 1, which stands for work that has a problem.
+  Every command goes through `_guarded`, which catches all of them and returns 2. Render a
+  result with `_render`, so that an error there isn't reported as one of the work. Output that
+  can't be printed never changes the exit code.
 - `stop_signals` turns SIGTERM and SIGHUP into `Stopped`, a `BaseException`, so that the
   usual cleaning up happens. `create_backup` calls `before_finishing` just before the Archive
   gets its name. From then on a signal, Ctrl-C included, is only recorded in
@@ -94,12 +96,21 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `scan_checkout` in `checkout.py` finds the files of one Checkout, without those of other
   Checkouts inside it. `plan_project` in `plan.py` combines Checkouts and the history
   estimate, and is what every command that needs to know a Project's content should use.
-  Only `report.py`, `summary_report.py` and `archive_report.py` format text.
+- Output for people is formatted in `report.py`, `summary_report.py` and `archive_report.py`,
+  and the documents of an Archive in `archive_documents.py`. What the text and the JSON output
+  both need, such as an order or a sum, belongs to `Plan` or `Preview`.
 - `preview_plan` in `preview.py` adds what only `preview` needs, as data with stable codes.
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
   `_GitView`), so a large `node_modules` costs one directory listing.
 - A file git doesn't mention counts as untracked, so that it is saved.
+- `git status` calls a file unchanged if git would store the same content, although a checkout
+  might write other bytes, such as other line endings. `Conversions` in `conversions.py` finds
+  those, and they are copied (`GitState.CONVERTED`). It asks git only about files that
+  attributes or settings can concern, so that `preview` stays fast in a large repository.
+- `_add_emptiness` in `plan.py` finds a plan without content, for which `keep` deletes nothing.
+- `is_git_name` in `git_names.py` covers names that some system takes for `.git`. A scan
+  reports them as a problem, because `restore` leaves them out.
 - `scan_checkout` stops at a nested repository and reports a `NestedPlace`. See "Nested
   repositories" below.
 - `explain_path` in `explain.py` runs `scan_checkout` with `within`, so that it can't disagree
@@ -161,7 +172,7 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 
 ### JSON output (`json_output.py`, `file_facts.py`)
 
-- `schemas/private-sync-output.schema.json` covers both commands and errors, and is the one
+- `schemas/private-sync-output.schema.json` covers every document and errors, and is the one
   place that describes the stable codes, including those only an Archive's manifest uses.
   `tests/test_codes.py` finds the codes in the source, so pass a constant to `Notice` and the
   other classes that take one, and describe a new code in the schema.
@@ -172,7 +183,7 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   `_message`. A document must not hold lone surrogates, which many JSON parsers replace. The
   manifest does hold them, in place of bytes that aren't UTF-8.
 - Every list needs an order that doesn't depend on the file system, and a long one goes
-  through `_cut`. Problems and notes ignore a `--top` below 20, so none are hidden by it.
+  through `_cut`, which says how many are left out.
 - `gitignore_rules` in `git_status.py` runs `git check-ignore` once for each Checkout, with
   all paths. `git check-ignore -v` also reports lines that bring a path back.
 - `ScannedFile.modified_ns` is only for information, and is left out of comparisons.
@@ -205,7 +216,8 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   candidates. The file stays while a listed one can't be reached. Don't lock the `.partial`
   file itself: on SMB mounts Linux makes `flock` mandatory, and `age` couldn't write to it.
 - `private_directory` in the same module locks a file for each directory with decrypted
-  content. `backup` and `verify` remove those whose lock is free.
+  content. Every command that uses it, and `backup`, removes those whose lock is free. Only names
+  that it gives match `_LEFTOVER`.
 - Closing a pipe waits until its buffer is written. After an error, `_Sink` in `archive.py`
   drops what gzip still writes and `_stop` in `encryption.py` kills `age` before closing its
   input. Otherwise a stop signal hangs on a Target that no longer responds.
@@ -227,6 +239,9 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - Tar entries use the PAX format, with owner 0 and no names. File names that aren't UTF-8 are
   written with `hdrcharset=BINARY`, which GNU tar warns about but unpacks correctly.
   Directories get entries for their modes, always with full access for the owner.
+- Modes of tracked files and directories are saved where git wouldn't give the same ones
+  (`file_modes.py`). `umask` in the manifest is what the repository keeps from others, and a
+  restore creates everything under it.
 - A bundle is made in a temporary bare repository that borrows the source's objects.
   `packed-refs` is written directly, so refs that differ only in case can't clash.
   `create_bundle` compares the refs in the bundle with those it was given, because git skips
@@ -258,7 +273,8 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - If git can't use a repository, nothing may ask it about a single Checkout: `scan_checkout`
   gets `without_git`, and `resolve_project` reads the files itself, so that the Project has
   the same root as when it was intact.
-- `rebuild_damaged` takes only what git reads as data out of a copied git directory, and git
+- `rebuild_damaged` first takes every symlink out of a copied git directory, so that no path
+  below it leads elsewhere. Then it takes only what git reads as data out of it, and git
   writes the index anew, because it checks paths only then. The rest is set aside, and `HEAD`
   files there get another name, or git would take the git directory of a submodule for a
   repository.
@@ -355,6 +371,12 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `accept_filtered` makes git take restored files behind a filter for unchanged, with a
   stand-in filter that prints what the index has. An empty `process` breaks a set `clean`, so
   leave `process` alone.
+- Files from the history are written with `CHECKOUT_SETTINGS`, in `restore` and in the commands
+  of `RESTORE.md`, so that the settings on another computer don't change line endings.
+- git passes the names of remotes and other settings to commands of its own, sometimes where an
+  option could stand. `_harmless_remotes` in `git_settings.py` lets only names pass that git's
+  own check accepts and that don't start with a dash, and only URLs that can't lead to a
+  restored file.
 - `git status --porcelain=v2` of the original and the restored Checkout must be the same. The
   tests compare them for each kind of state.
 
@@ -370,16 +392,21 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   `_Content` and the check of the empty blocks at the end find those. The stream is read to
   its very end, because the gzip checksum and the last part of `age` come there.
 - `find_bases` in `rebuild.py` looks for the clones that `--history-from` names. In a directory
-  it finds what `search_below` finds, so a clone inside another clone has to be named itself.
-  Submodules are found.
+  it finds what `search_below` finds, and then clones and submodules inside those.
 - `manifest_reader.py` lets only values pass that are safe as a path or an argument to git. A
   new field that is used as either needs such a check. Bring anything from an Archive through
-  `printable` or `display_path` before printing it.
+  `printable` or `display_path` before printing it or writing it to a file for people. A path
+  in a command goes through `shell_word`, and in a script through `script_word` and
+  `script_lines`, which work in any POSIX shell.
 - Everything git does with content from an Archive goes through `run_git(..., isolated=True)`,
   which ignores the user's config, hooks, templates and filters. A setting from an Archive
   goes into a rebuilt repository only through `sort_settings` in `git_settings.py`.
 - `is_git_name` keeps files out of `.git`, and `_Places.inside` in `restore.py` keeps worktrees
   and nested repositories out of git directories, where a file could become a hook.
+  `CheckedArchive.left_out` has the files that this concerns. The rest is still restored.
+- git takes any directory with `HEAD`, `objects` and `refs` for a repository, and its config can
+  name programs. `disarm_repositories` in `bare_repositories.py` looks for those among the
+  restored files, with `--only` too.
 - `restore` works in the destination, because moving within a file system needs no extra room
   and git records absolute paths of worktrees. The directory `UNFINISHED` is there until the
   end, and a failure removes everything that was created.
@@ -411,7 +438,6 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   of its last commit is used in its place.
 - Paths in an Archive are chosen by whoever made it. `_CheckoutComparer` never looks behind a
   symlink to a directory.
-- Print a path that is part of a command through `shell_word`. `display_path` is for reading.
 - `restoring_into` in `restore.py` cleans up after a failure for both kinds of restore.
 
 ### Finding a Project's Checkouts (`project.py`)
@@ -477,6 +503,10 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   changed, and those of Git LFS can write into `.git`. Pass `without_filters` in `settings` to
   every command that compares files. `_look_at_filtered` in `checkout.py` then decides what a
   difference means.
+- With a split index, git sets the time of `sharedindex.*` each time it reads the index, and no
+  setting turns that off. A copy of the index in `GIT_INDEX_FILE` doesn't help, because git looks
+  for the shared part in the git directory. This is accepted.
+- `look_up` in `object_lookup.py` asks git which objects some names stand for.
 - git skips a damaged `.git` directory and uses a parent repository instead.
   `check_checkout` turns that into a `GitError`, so call it before other commands.
 - `git status` doesn't report edits to files flagged `skip-worktree` or `assume-unchanged`.

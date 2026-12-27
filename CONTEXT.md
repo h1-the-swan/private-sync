@@ -63,8 +63,9 @@ _Avoid_: excluded, skipped, and "ignored" for gitignored
 ### Where it goes
 
 **Archive**:
-One dated backup file for one Project. It is complete up to its Cut-off and doesn't depend
-on any other Archive.
+One dated backup file for one Project. It has everything up to its Cut-off, apart from what a
+remote has of a Nested Repository, or of a Project that is set to save only Unpushed Commits. It
+never depends on another Archive.
 _Avoid_: snapshot, mirror, copy, bundle (which is git's own format)
 
 **Target**:
