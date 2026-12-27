@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 
 _ESCAPES = {ord('"'): '\\"', ord("\\"): "\\\\", ord("\n"): "\\n", ord("\t"): "\\t"}
 
@@ -17,6 +18,24 @@ def display_path(path: str) -> str:
     if path.isprintable() and path == path.strip() and '"' not in path:
         return path
     return quote_path(path)
+
+
+def shell_word(path: str) -> str:
+    """The path as one word for a shell, on one line and in printable characters.
+
+    Other characters need the form `$'...'`, which bash, zsh and ksh understand.
+    """
+    if path.isprintable():
+        return shlex.quote(path)
+    escaped = "".join(
+        letter if letter.isprintable() and letter not in "'\\" else _octal(letter)
+        for letter in path
+    )
+    return f"$'{escaped}'"
+
+
+def _octal(letter: str) -> str:
+    return "".join(f"\\{byte:03o}" for byte in os.fsencode(letter))
 
 
 def printable(text: str) -> str:

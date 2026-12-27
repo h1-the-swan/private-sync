@@ -1,22 +1,34 @@
-"""Render what `verify` and `restore` found as text for people.
+"""Render what `verify`, `restore` and `compare` found as text for people.
 
 Most of it comes from the Archive, so everything is made printable first.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import os
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 
+from private_sync.compare import Comparison
+from private_sync.compare_commits import MissingRef
+from private_sync.compare_files import Difference, Status
+from private_sync.grouped_paths import group_paths
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
-from private_sync.paths import display_path, printable
+from private_sync.paths import display_path, printable, shell_word
 from private_sync.report import format_size
 from private_sync.restore import Restoration
+from private_sync.restore_files import RestoredFiles
 from private_sync.saved_state import Operation
 from private_sync.state_restorer import HOW_TO_TURN_ON
 from private_sync.verify import Verification
 
 _MAX_ITEMS = 20
+# How many files or directories `compare` lists for a Layer.
+_MAX_DIFFERENCES = 50
+_MAX_EXAMPLES = 3
+_MAX_SUBJECT = 100
 
 
 def render_verification(verification: Verification) -> str:
@@ -77,13 +89,34 @@ def render_restoration(restoration: Restoration) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_restored_files(restored: RestoredFiles) -> str:
+    manifest = restored.manifest
+    links = [
+        f"{display_path(path)} -> {display_path(target)}"
+        for path, target in restored.symlinks.items()
+    ]
+    lines = [
+        f"Restored: {_count(len(restored.paths), 'file')}, "
+        f"{format_size(restored.size)}, to {_path(restored.destination)}",
+        *_origin(manifest),
+        *_section("Symlinks, left as they are", links),
+        *_saved_notices(manifest),
+        *_section("Problems while restoring", restored.problems),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _origin(manifest: Manifest) -> list[str]:
+    line = (
+        f"Project: {display_path(manifest.path)}, saved {manifest.created} on the "
+        f"Machine {display_path(manifest.machine)}"
+    )
+    return [printable(line)]
+
+
 def _facts(manifest: Manifest) -> list[str]:
     size = sum(file.size for file in manifest.files.values())
-    lines = [
-        f"Project: {display_path(manifest.path)}, saved {manifest.created} on the "
-        f"Machine {display_path(manifest.machine)}",
-        f"Layers: {', '.join(manifest.layers)}",
-    ]
+    lines = [*_origin(manifest), f"Layers: {', '.join(manifest.layers)}"]
     if manifest.layers_left_out:
         lines.append(f"Left out: {', '.join(manifest.layers_left_out)}")
     lines.append(f"Files: {len(manifest.files):,}, {format_size(size)}")
@@ -215,3 +248,249 @@ def _section(title: str, found: Iterable[str], *, whole: bool = False) -> list[s
 
 def _path(path: Path) -> str:
     return display_path(str(path))
+
+
+# What `compare` found.
+
+
+def render_comparison(comparison: Comparison) -> str:
+    manifest = comparison.manifest
+    lines = [
+        f"Compared with: {_path(comparison.project.root)}",
+        *_facts(manifest),
+        *_warnings(comparison),
+        *_section(
+            "Checkouts that aren't in the Archive",
+            [_absent(item) for item in manifest.checkouts if not item.is_included],
+        ),
+    ]
+    found = _missing_history(comparison)
+    absent = comparison.files.absent
+    found += _section(
+        "Checkouts that aren't here, so that all of their files count as missing",
+        map(display_path, absent),
+    )
+    unsaved = group_paths([it.path for it in comparison.unsaved], _MAX_DIFFERENCES)
+    private = group_paths([it.path for it in comparison.private], _MAX_DIFFERENCES)
+    by_path = {item.path: item for item in comparison.files.differences}
+    for title, groups in (("Unsaved edits", unsaved), ("Private files", private)):
+        items = [
+            _difference(name, [by_path[path] for path in paths])
+            for name, paths in groups.items()
+        ]
+        title = f"{title} that are missing or different here"
+        found += _section(title, items, whole=True)
+    if not found:
+        found = ["", "Nothing that is compared is missing or different here."]
+    lines += found
+    lines += _others(comparison)
+    if unsaved or private:
+        lines += _restore_command(comparison, sorted({*unsaved, *private}))
+    history = comparison.history
+    if history.refs or history.stashes or history.staged:
+        lines += [
+            "",
+            "Commits, stashes and staged content need a full restore. `git fetch` can "
+            "then bring them",
+            "here from the restored copy. The section Compare in the README has the "
+            "commands.",
+        ]
+    unreadable = [
+        f"{_path(path)}: {reason}"
+        for path, reason in comparison.files.unreadable.items()
+    ]
+    lines += _section(
+        "Files here that can't be read, so they aren't compared", unreadable
+    )
+    lines += _saved_notices(manifest)
+    return "\n".join(lines) + "\n"
+
+
+def _warnings(comparison: Comparison) -> list[str]:
+    manifest, project = comparison.manifest, comparison.project
+    history = comparison.history
+    lines = []
+    if manifest.is_repository and not project.is_repository:
+        lines.append("There is no git repository here, so every commit is missing.")
+    elif project.is_repository and not manifest.is_repository:
+        lines.append("The Archive is of a plain directory, so it has no commits.")
+    elif history.is_unrelated and history.not_saved:
+        lines.append(
+            "None of the commits that the Archive names is here. This may be a "
+            "different Project."
+        )
+    elif history.is_unrelated:
+        lines.append(
+            "No commit in the Archive is here. This seems to be a different Project, "
+            "or one with a new history."
+        )
+    if manifest.is_repository and not manifest.includes_history:
+        lines.append(
+            "The Archive was made without its git history, so its commits can't be "
+            "listed."
+        )
+    if history.is_shallow:
+        lines.append(
+            "The Project here is a shallow clone. Older commits that it lacks can "
+            "count as missing."
+        )
+    return ["", *lines] if lines else []
+
+
+def _missing_history(comparison: Comparison) -> list[str]:
+    history = comparison.history
+    refs = [_missing_ref(ref) for ref in history.refs]
+    if history.more_refs:
+        refs.append(f"and {history.more_refs:,} more, with older commits")
+    title = f"Commits that are missing here ({history.commits:,} in all)"
+    lines = _section(title, refs, whole=True)
+    if history.only_remote:
+        count = history.only_remote
+        lines += [
+            "",
+            f"Commits missing here that only remote-tracking branches had: {count:,}. "
+            "`git fetch` may get them.",
+        ]
+    lines += _section(
+        "Stashes that are missing here",
+        [
+            f"stash@{{{number}}}: {_date(int(stash.date.split()[0]))} "
+            f"{_shortened(stash.message)}"
+            for number, stash in history.stashes.items()
+        ],
+    )
+    lines += _section(
+        "Staged content that is nowhere here, and in none of the files or commits "
+        "listed",
+        map(display_path, history.staged),
+    )
+    lines += _section(
+        "At commits that aren't here, and that the Archive doesn't have either",
+        [f"{display_path(name)}: {of}" for name, of in history.not_saved.items()],
+    )
+    return lines
+
+
+def _missing_ref(ref: MissingRef) -> str:
+    count = _count(ref.commits, "commit")
+    pushed = ref.commits - ref.unpushed
+    if not ref.unpushed:
+        count += ", on a remote when the Archive was made"
+    elif pushed:
+        count += f", {pushed:,} of them on a remote when the Archive was made"
+    lines = [f"{display_path(ref.name)}: {count}"]
+    lines += [f"{_date(it.time)} {_shortened(it.subject)}" for it in ref.newest]
+    if ref.newest and ref.commits > len(ref.newest):
+        lines.append(f"and {ref.commits - len(ref.newest):,} more")
+    return "\n".join(lines)
+
+
+def _count(number: int, what: str) -> str:
+    return f"{number:,} {what}{'s' * (number != 1)}"
+
+
+def _shortened(text: str) -> str:
+    return text if len(text) <= _MAX_SUBJECT else f"{text[:_MAX_SUBJECT]}..."
+
+
+def _difference(name: str, items: Sequence[Difference]) -> str:
+    """Describe one file, or all those in a directory."""
+    if not name.endswith("/"):
+        return f"{display_path(name)}: {_status(items[0])}"
+    counts = Counter(item.status for item in items)
+    missing = counts.pop(Status.MISSING, 0)
+    newer = counts[Status.NEWER_THERE]
+    parts = [f"{missing:,} missing"] if missing else []
+    if different := counts.total():
+        parts.append(f"{different:,} different ({newer:,} newer in the Archive)")
+    newest = sorted(items, key=lambda item: (-item.there, item.path))[:_MAX_EXAMPLES]
+    examples = ", ".join(display_path(item.path.removeprefix(name)) for item in newest)
+    size = format_size(sum(item.size for item in items))
+    return (
+        f"{display_path(name)}: {_count(len(items), 'file')}, {size}: "
+        f"{', '.join(parts)}\n"
+        f"newest: {examples}"
+    )
+
+
+def _status(item: Difference) -> str:
+    there = _time(item.there)
+    if item.status is Status.MISSING:
+        return f"missing ({format_size(item.size)}, {there})"
+    if item.status is Status.EXECUTABLE_THERE:
+        return "same content, but executable only in the Archive"
+    if item.status is Status.EXECUTABLE_HERE:
+        return "same content, but executable only here"
+    here = "committed before that" if item.here is None else _time(item.here)
+    which = {
+        Status.NEWER_THERE: "newer in the Archive",
+        Status.NEWER_HERE: "newer here",
+        Status.SAME_TIME: "from the same time",
+    }[item.status]
+    return f"different, {which} ({there}, here {here})"
+
+
+def _others(comparison: Comparison) -> list[str]:
+    """Count what is in the later Layers, which would hide the rest if listed."""
+    by_layer: dict[str, list[Difference]] = {}
+    for item in comparison.others:
+        by_layer.setdefault(item.layer, []).append(item)
+    items = []
+    for layer, found in by_layer.items():
+        # The first entries below the Checkouts, those with the most content first.
+        sizes: Counter[str] = Counter()
+        for item in found:
+            parts = item.path.split("/")
+            depth = 2 if parts[0] == "main" else 3
+            name = "/".join(parts[:depth]) + "/" * (len(parts) > depth)
+            sizes[name] += item.size
+        largest = [name for name, _ in sizes.most_common(_MAX_EXAMPLES)]
+        names = ", ".join(map(display_path, largest))
+        if len(sizes) > len(largest):
+            names += f" and {len(sizes) - len(largest):,} more"
+        size = format_size(sum(item.size for item in found))
+        items.append(f"{layer}: {_count(len(found), 'file')}, {size}, in {names}")
+    title = "Also missing or different, in Layers that aren't listed"
+    return _section(title, items)
+
+
+def _restore_command(comparison: Comparison, names: list[str]) -> list[str]:
+    root = comparison.project.root
+    number, new = 1, f"{root}-from-archive"
+    while os.path.lexists(new):
+        number += 1
+        new = f"{root}-from-archive-{number}"
+    words = [f"private-sync restore {_word(comparison.archive)} {shell_word(new)}"]
+    lines = [
+        "",
+        "This unpacks the listed files into a new directory, and changes nothing here. "
+        "Of a",
+        "directory, it unpacks everything that the Archive has:",
+    ]
+    key = comparison.private_key_file
+    if key is not None and key.is_file():
+        words.append(f"--key {_word(key)}")
+    elif key is not None:
+        words.append("--key KEY-FILE")
+        lines[-1] = f"{lines[-1][:-1]}. Put your key file for KEY-FILE:"
+    words += [f"--only {shell_word(name)}" for name in names]
+    return [*lines, "", "  " + " \\\n    ".join(words)]
+
+
+def _word(path: Path) -> str:
+    return shell_word(os.path.abspath(path))
+
+
+def _time(nanoseconds: int) -> str:
+    return _format_time(nanoseconds // 10**9, "%Y-%m-%d %H:%M:%S")
+
+
+def _date(seconds: int) -> str:
+    return _format_time(seconds, "%Y-%m-%d")
+
+
+def _format_time(seconds: int, form: str) -> str:
+    try:
+        return datetime.fromtimestamp(seconds).strftime(form)
+    except (OSError, OverflowError, ValueError):
+        return "unknown date"
