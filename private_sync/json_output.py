@@ -162,7 +162,7 @@ def _omitted(entries: Sequence[_Entry], size: Callable[[_Entry], int] | None) ->
     }
 
 
-# The parts that both commands use.
+# The parts that several documents use.
 
 
 def _project(project: Project) -> dict:

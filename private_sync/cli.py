@@ -7,8 +7,10 @@ import sys
 import traceback
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import NoReturn, TextIO
+from typing import Any, NoReturn, TextIO
 
 from private_sync.archive_reader import ArchiveError
 from private_sync.archive_report import (
@@ -169,19 +171,60 @@ def _asks_for_json(argv: list[str]) -> bool:
     return any(len(name) > 2 and "--json".startswith(name) for name in names)
 
 
-def _as_text(report: Callable[..., tuple[str, int]]) -> Callable[..., int]:
+@dataclass(frozen=True)
+class _Report:
+    """What a command prints, and its exit code. `instead` is for stderr if standard
+    output can't take the text."""
+
+    text: str
+    code: int
+    instead: str = "can't print to standard output"
+
+
+class _Undescribed(Exception):
+    """The work of a command is done, but describing it failed with the cause."""
+
+
+def _render(render: Callable[[Any], str], result: object) -> str:
+    try:
+        return render(result)
+    except Exception as exc:
+        raise _Undescribed from exc
+
+
+def _guarded(
+    run: Callable[[argparse.Namespace], int], failure: str = ""
+) -> Callable[[argparse.Namespace], int]:
+    """A command that exits with 2 after any error, and says what `failure` means.
+
+    Python would exit with 1, which stands for work that is done but has a problem.
+    """
+
+    def guarded(args: argparse.Namespace) -> int:
+        try:
+            return run(args)
+        except _Undescribed as exc:
+            assert exc.__cause__ is not None
+            _report_error(exc.__cause__, "error: can't describe the result: ")
+        except (Exception, Stopped) as exc:
+            _report_error(exc, f"error: {failure}")
+        return 2
+
+    return guarded
+
+
+def _as_text(
+    report: Callable[[argparse.Namespace], _Report], failure: str = ""
+) -> Callable[[argparse.Namespace], int]:
     """A command that prints what `report` returns, or its error."""
 
     def run(args: argparse.Namespace) -> int:
-        try:
-            text, code = report(args)
-        except CodedError as exc:
-            print(f"private-sync: error: {without_keys(str(exc))}", file=sys.stderr)
-            return 2
-        _print(text)
-        return code
+        found = report(args)
+        if not _try_to_print(found.text):
+            _report(found.instead)
+        return found.code
 
-    return run
+    return _guarded(run, failure)
 
 
 def _report_as_json(argv: list[str]) -> int:
@@ -189,41 +232,36 @@ def _report_as_json(argv: list[str]) -> int:
     try:
         args = _parse_arguments(argv)
         _configure_logging(args.verbose)
-        text, code = args.report(args)
+        found = args.report(args)
     except CodedError as exc:
-        text, code = error_document(exc.code, str(exc)), 2
+        found = _Report(error_document(exc.code, str(exc)), 2)
     except KeyboardInterrupt:
-        text, code = error_document(INTERRUPTED, "stopped before it was done"), 2
+        text = error_document(INTERRUPTED, "stopped before it was done")
+        found = _Report(text, 2)
     except Exception as exc:
-        text, code = error_document(INTERNAL_ERROR, _unexpected(exc)), 2
-    _print(text)
-    return code
+        found = _Report(error_document(INTERNAL_ERROR, _unexpected(exc)), 2)
+    if not _try_to_print(found.text):
+        _report(found.instead)
+    return found.code
 
 
 def _unexpected(error: Exception) -> str:
     """The message for a JSON document. The details go to stderr."""
-    details = "".join(traceback.format_exception(error))
-    print(hide_credentials(without_keys(details)), file=sys.stderr, end="")
+    _report_error(error, "error: ")
     return f"unexpected {type(error).__name__}, with details on standard error"
 
 
-def _preview(args: argparse.Namespace) -> tuple[str, int]:
+def _preview(args: argparse.Namespace) -> _Report:
     if args.multi_project:
         return _previews_as_json(args)
     rules = read_rules(args.rules) if args.rules is not None else None
     plan = plan_project(args.project, rules=rules, include_worktrees=args.worktrees)
     preview = preview_plan(plan, top=args.top)
     text = preview_document(preview) if args.json else render_preview(preview)
-    return text, 1 if plan.has_problems else 0
+    return _Report(text, 1 if plan.has_problems else 0)
 
 
-def _preview_text(args: argparse.Namespace) -> int:
-    if args.multi_project:
-        return _preview_each(args)
-    return _as_text(_preview)(args)
-
-
-def _previews_as_json(args: argparse.Namespace) -> tuple[str, int]:
+def _previews_as_json(args: argparse.Namespace) -> _Report:
     found = find_projects(args.project)
     entries: list[dict] = []
 
@@ -243,16 +281,12 @@ def _previews_as_json(args: argparse.Namespace) -> tuple[str, int]:
     previews = [entry["preview"] for entry in entries]
     has_problems = any(preview["has_problems"] for preview in previews if preview)
     text = previews_document(found, entries, has_problems=has_problems, top=args.top)
-    return text, 2 if None in previews else int(has_problems)
+    return _Report(text, 2 if None in previews else int(has_problems))
 
 
 def _preview_each(args: argparse.Namespace) -> int:
     """Print a short preview of every Project as soon as it is done, and a summary."""
-    try:
-        found = find_projects(args.project)
-    except CodedError as exc:
-        _report(f"error: {_describe(exc)}")
-        return 2
+    found = find_projects(args.project)
 
     def work(project: Project, signals: StopSignals) -> PreviewTotals:
         plan = plan_project(project, include_worktrees=args.worktrees)
@@ -269,26 +303,23 @@ def _preview_each(args: argparse.Namespace) -> int:
     return _exit_code(results)
 
 
-def _explain(args: argparse.Namespace) -> tuple[str, int]:
+def _explain(args: argparse.Namespace) -> _Report:
     explanation = explain_path(args.path, args.project)
     if args.json:
         text = explanation_document(explanation)
     else:
         text = render_explanation(explanation)
-    return text, 1 if explanation.problems else 0
+    return _Report(text, 1 if explanation.problems else 0)
 
 
-def _keygen(args: argparse.Namespace) -> int:
-    try:
-        public_key = create_key_file(args.output)
-    except EncryptionError as exc:
-        print(f"private-sync: error: {without_keys(str(exc))}", file=sys.stderr)
-        return 2
-    _print(render_key_pair(args.output, public_key))
-    return 0
+def _keygen(args: argparse.Namespace) -> _Report:
+    public_key = create_key_file(args.output)
+    return _Report(_render(partial(render_key_pair, args.output), public_key), 0)
 
 
+_NOTHING_SAVED = "nothing was saved: "
 _EXPECTED_ERRORS = (
+    ArchiveError,
     BackupError,
     CodedError,
     ConfigError,
@@ -301,7 +332,7 @@ def _describe(error: BaseException) -> str:
     message = str(error)
     if not isinstance(error, _EXPECTED_ERRORS):
         message = f"unexpected {type(error).__name__}: {message}"
-    return hide_credentials(without_keys(message))
+    return printable(hide_credentials(without_keys(message)))
 
 
 def _report_error(error: BaseException, start: str) -> None:
@@ -309,7 +340,8 @@ def _report_error(error: BaseException, start: str) -> None:
     details = ""
     if not isinstance(error, _EXPECTED_ERRORS):
         trace = "".join(traceback.format_exception(error))
-        details = f"{hide_credentials(without_keys(trace))}private-sync: "
+        shown = printable(hide_credentials(without_keys(trace)))
+        details = f"{shown}private-sync: "
     _report(f"{details}{start}{_describe(error)}")
 
 
@@ -333,30 +365,18 @@ def _save(
     )
 
 
-def _backup(args: argparse.Namespace) -> int:
-    if args.multi_project:
-        return _backup_each(args)
-    try:
-        with stop_signals() as signals:
-            target = prepare_target(args.to, args.machine)
-            backup = _save(args, args.project, target, signals)
-    except (Exception, Stopped) as exc:
-        # Python would exit with 1, which stands for an Archive with a problem.
-        _report_error(exc, "error: nothing was saved: ")
-        return 2
-    _report_backup(backup)
-    return 1 if backup.has_problems else 0
+def _backup(args: argparse.Namespace) -> _Report:
+    with stop_signals() as signals:
+        target = prepare_target(args.to, args.machine)
+        backup = _save(args, args.project, target, signals)
+    return _report_backup(backup)
 
 
 def _backup_each(args: argparse.Namespace) -> int:
     """Back up every Project, and print a summary at the end."""
-    try:
-        with stop_signals():
-            target = prepare_target(args.to, args.machine)
-            found = find_projects(args.project)
-    except (Exception, Stopped) as exc:
-        _report_error(exc, "error: nothing was saved: ")
-        return 2
+    with stop_signals():
+        target = prepare_target(args.to, args.machine)
+        found = find_projects(args.project)
     folders = RepoFolders()
     all_printed = True
 
@@ -364,9 +384,14 @@ def _backup_each(args: argparse.Namespace) -> int:
         nonlocal all_printed
         backup = _save(args, project, target, signals, folders)
         try:
-            all_printed = _report_backup(backup, "\n") and all_printed
-        except Exception as exc:  # The Archive is there all the same.
-            _report_error(exc, f"can't describe {display_path(str(backup.path))}: ")
+            report = _report_backup(backup)
+            if not _try_to_print(f"{report.text}\n"):
+                _report(report.instead)
+                all_printed = False
+        except _Undescribed as exc:  # The Archive is there all the same.
+            assert exc.__cause__ is not None
+            start = f"can't describe {display_path(str(backup.path))}: "
+            _report_error(exc.__cause__, start)
         return BackupTotals.of(backup)
 
     def report_error(path: Path, error: Exception) -> None:
@@ -387,63 +412,46 @@ def _exit_code(results: Sequence[Result]) -> int:
     return int(any(it.done.problems for it in results))
 
 
-def _report_backup(backup: Backup, end: str = "") -> bool:
-    """Print what a backup saved. False if that has to go to stderr."""
-    if not _try_to_print(render_backup(backup) + end):
-        place = display_path(str(backup.path))
-        problems = " There were problems." if backup.has_problems else ""
-        _report(
-            f"can't print the summary, but the Archive was saved: {place}{problems}"
-            + "".join(f"\n{line}" for line in old_archives_lines(backup.old_archives))
+def _report_backup(backup: Backup) -> _Report:
+    place = display_path(str(backup.path))
+    problems = " There were problems." if backup.has_problems else ""
+    return _Report(
+        _render(render_backup, backup),
+        1 if backup.has_problems else 0,
+        f"can't print the summary, but the Archive was saved: {place}{problems}"
+        + "".join(f"\n{line}" for line in old_archives_lines(backup.old_archives)),
+    )
+
+
+def _verify(args: argparse.Namespace) -> _Report:
+    with stop_signals():
+        verification = verify_archive(args.archive, args.key, args.history_from)
+    text = _render(render_verification, verification)
+    return _Report(text, 1 if verification.has_problems else 0)
+
+
+def _restore(args: argparse.Namespace) -> _Report:
+    where = (args.archive, args.directory, args.key)
+    with stop_signals() as signals:
+        if args.only:
+            restored = restore_files(
+                *where, args.only, before_finishing=signals.postpone
+            )
+        else:
+            restored = restore_archive(
+                *where, bases=args.history_from, before_finishing=signals.postpone
+            )
+        text = _render(
+            render_restored_files if args.only else render_restoration, restored
         )
-        return False
-    return True
+    return _Report(text, 1 if restored.has_problems else 0)
 
 
-def _verify(args: argparse.Namespace) -> int:
-    try:
-        with stop_signals():
-            verification = verify_archive(args.archive, args.key, args.history_from)
-    except (ArchiveError, EncryptionError, Stopped) as exc:
-        message = without_keys(printable(str(exc)))
-        print(f"private-sync: error: not verified: {message}", file=sys.stderr)
-        return 2
-    _print(render_verification(verification))
-    return 1 if verification.has_problems else 0
-
-
-def _restore(args: argparse.Namespace) -> int:
-    try:
-        with stop_signals() as signals:
-            where = (args.archive, args.directory, args.key)
-            if args.only:
-                restored = restore_files(
-                    *where, args.only, before_finishing=signals.postpone
-                )
-                text = render_restored_files(restored)
-            else:
-                restored = restore_archive(
-                    *where, bases=args.history_from, before_finishing=signals.postpone
-                )
-                text = render_restoration(restored)
-    except (ArchiveError, EncryptionError, Stopped) as exc:
-        message = without_keys(printable(str(exc)))
-        print(f"private-sync: error: nothing was restored: {message}", file=sys.stderr)
-        return 2
-    _print(text)
-    return 1 if restored.has_problems else 0
-
-
-def _compare(args: argparse.Namespace) -> int:
-    try:
-        with stop_signals():
-            comparison = compare_archive(args.archive, args.project, args.key)
-    except (ArchiveError, CodedError, EncryptionError, Stopped) as exc:
-        message = without_keys(printable(str(exc)))
-        print(f"private-sync: error: not compared: {message}", file=sys.stderr)
-        return 2
-    _print(render_comparison(comparison))
-    return 1 if comparison.has_problems else 0
+def _compare(args: argparse.Namespace) -> _Report:
+    with stop_signals():
+        comparison = compare_archive(args.archive, args.project, args.key)
+    text = _render(render_comparison, comparison)
+    return _Report(text, 1 if comparison.has_problems else 0)
 
 
 def _add_multi_project(command: argparse.ArgumentParser, does: str) -> None:
@@ -490,6 +498,9 @@ def main(argv: list[str] | None = None) -> int:
     except _UsageError as exc:
         exc.parser.print_usage(sys.stderr)
         exc.parser.exit(2, f"{exc.parser.prog}: error: {exc}\n")
+    except Exception as exc:
+        _report_error(exc, "error: ")
+        return 2
     _configure_logging(args.verbose)
     return args.run(args)
 
@@ -508,8 +519,8 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         help="Increase logging verbosity (-v, -vv).",
     )
     # Each command's parser sets `run`, a function from the parsed arguments to the exit
-    # code, with `set_defaults`. One with `--json` also sets `report`, which returns the
-    # text to print and the exit code.
+    # code, with `set_defaults`. It goes through `_guarded`. One with `--json` also sets
+    # `report`, which returns the document to print.
     commands = parser.add_subparsers(
         title="commands", dest="command", metavar="COMMAND", required=True
     )
@@ -546,7 +557,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         help="show at most N large files and directories (default: %(default)s)",
     )
     _add_json(preview)
-    preview.set_defaults(run=_preview_text, report=_preview)
+    preview.set_defaults(run=_as_text(_preview), report=_preview)
 
     explain = commands.add_parser(
         "explain",
@@ -580,7 +591,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         metavar="FILE",
         help="where to write the private key. An existing file is never replaced",
     )
-    keygen.set_defaults(run=_keygen)
+    keygen.set_defaults(run=_as_text(_keygen))
 
     backup = commands.add_parser(
         "backup",
@@ -626,7 +637,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         metavar="NAME",
         help="the name of this Machine on the Target (default: %(default)s)",
     )
-    backup.set_defaults(run=_backup)
+    backup.set_defaults(run=_as_text(_backup, _NOTHING_SAVED))
 
     verify = commands.add_parser(
         "verify",
@@ -638,7 +649,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     )
     _add_archive_arguments(verify)
     _add_history_from(verify)
-    verify.set_defaults(run=_verify)
+    verify.set_defaults(run=_as_text(_verify, "not verified: "))
 
     restore = commands.add_parser(
         "restore",
@@ -665,7 +676,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         "it. Can be repeated",
     )
     _add_history_from(restore)
-    restore.set_defaults(run=_restore)
+    restore.set_defaults(run=_as_text(_restore, "nothing was restored: "))
 
     compare = commands.add_parser(
         "compare",
@@ -684,7 +695,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         type=Path,
         help="any Checkout of the Project here. Its name and place don't matter",
     )
-    compare.set_defaults(run=_compare)
+    compare.set_defaults(run=_as_text(_compare, "not compared: "))
 
     message = replacement_message(argv, commands.choices)
     if message is not None:
@@ -694,6 +705,10 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         preview.error("--rules is for one Project, so it can't go with --multi-project")
     if args.command == "restore" and args.only and args.history_from:
         restore.error("--only restores no history, so it can't go with --history-from")
+    if args.command == "preview" and args.multi_project:
+        args.run = _guarded(_preview_each)
+    if args.command == "backup" and args.multi_project:
+        args.run = _guarded(_backup_each, _NOTHING_SAVED)
     return args
 
 

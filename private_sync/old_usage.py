@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Collection
 from pathlib import Path
 
+from private_sync.paths import display_path
+from private_sync.user_directories import config_file
+
 _OLD_FORM_REPLACEMENT = (
     "`private-sync <source> <target>` was replaced by `private-sync backup <project> "
-    "--to <target>`, where <target> is the name of a Target in "
-    "~/.config/private-sync/config.toml. `private-sync preview <project>` shows what a "
-    "backup would contain."
+    "--to <target>`, where <target> is the name of a Target in {config}. "
+    "`private-sync preview <project>` shows what a backup would contain."
 )
 
 _REMOVED_OPTIONS = {
@@ -69,7 +71,8 @@ def replacement_message(argv: list[str], commands: Collection[str]) -> str | Non
     lines: list[str] = []
     word = _first_word(argv)
     if word is not None and word not in commands and _looks_like_path(word):
-        lines.append(_OLD_FORM_REPLACEMENT)
+        config = display_path(str(config_file()))
+        lines.append(_OLD_FORM_REPLACEMENT.format(config=config))
 
     options = argv[: argv.index("--")] if "--" in argv else argv
     names = dict.fromkeys(option.partition("=")[0] for option in options)

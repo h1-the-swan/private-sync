@@ -142,8 +142,6 @@ def test_unexpected_exception(
     assert "ValueError" in result.error["message"]
     assert "Traceback" in captured.err
     assert "hunter2" not in captured.out + captured.err
-    with pytest.raises(ValueError):
-        main(["preview", str(tmp_path)])
 
 
 def test_interrupt(tmp_path: Path) -> None:

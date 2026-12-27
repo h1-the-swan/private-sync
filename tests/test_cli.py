@@ -1,7 +1,9 @@
+import tomllib
 from pathlib import Path
 
 import pytest
 
+from private_sync import __version__
 from private_sync.cli import main
 
 
@@ -52,6 +54,25 @@ def test_old_form_is_recognised_however_it_is_written(
     monkeypatch.chdir(tmp_path)
 
     assert "private-sync backup <project> --to <target>" in _usage_error(argv, capsys)
+
+
+def test_old_form_names_the_config_file_in_use(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "settings"))
+
+    error = _usage_error([str(tmp_path), "target"], capsys)
+
+    assert str(tmp_path / "settings" / "private-sync" / "config.toml") in error
+
+
+def test_version_is_the_one_of_the_package() -> None:
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    project = tomllib.loads(pyproject.read_text())["project"]
+
+    assert project["version"] == __version__
 
 
 @pytest.mark.parametrize(

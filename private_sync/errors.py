@@ -1,4 +1,4 @@
-"""Errors that stop `preview` and `explain`, each with a stable code."""
+"""Errors that stop a command, each with a stable code for the JSON output."""
 
 from __future__ import annotations
 
