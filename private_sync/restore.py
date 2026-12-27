@@ -29,7 +29,7 @@ from private_sync.git_history import INDEX
 from private_sync.git_status import GitError, run_git
 from private_sync.manifest_reader import Manifest, SavedCheckout
 from private_sync.paths import display_path
-from private_sync.rebuild import link_worktree, rebuild_repository
+from private_sync.rebuild import BaseMissing, link_worktree, rebuild_repository
 from private_sync.restored_links import RestoredLinks, restore_links
 from private_sync.rules import RULES_FILE_NAME
 from private_sync.saved_state import (
@@ -72,7 +72,8 @@ class Restoration:
     those worktrees weren't restored. `kept_work` does so for staged content and what an
     operation in progress needs. `set_aside` is what isn't in effect, and `in_progress`
     is by the directory of a Checkout in the Archive. `problems` are what differs from
-    the original in ways that a user has to know of.
+    the original in ways that a user has to know of. `base_missing` is why the history
+    isn't restored, if it needs commits from a remote.
     """
 
     manifest: Manifest
@@ -85,10 +86,11 @@ class Restoration:
     set_aside: SetAside = field(default_factory=SetAside)
     in_progress: dict[str, list[Operation]] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
+    base_missing: BaseMissing | None = None
 
     @property
     def has_problems(self) -> bool:
-        return bool(self.manifest.problems or self.problems)
+        return bool(self.manifest.problems or self.problems or self.base_missing)
 
 
 def restore_archive(
@@ -96,16 +98,18 @@ def restore_archive(
     destination: Path,
     private_key_file: Path | None,
     *,
+    base: Path | None = None,
     before_finishing: Callable[[], None] = lambda: None,
 ) -> Restoration:
     """Rebuild a Project below `destination`, which must be empty or not exist yet.
 
+    `base` is that of `rebuild_repository`.
     After a failure, `destination` is as it was before. `before_finishing` is called
     when everything is in its place. Raises ArchiveError or EncryptionError.
     """
     with restoring_into(destination, before_finishing) as new:
         checked = open_archive(archive, private_key_file, new.unfinished)
-        return _Restorer(checked, new.destination, new.created).run()
+        return _Restorer(checked, new.destination, new.created, base).run()
 
 
 @dataclass
@@ -181,8 +185,13 @@ def _prepare(destination: Path) -> bool:
 
 class _Restorer:
     def __init__(
-        self, archive: CheckedArchive, destination: Path, created: list[Path]
+        self,
+        archive: CheckedArchive,
+        destination: Path,
+        created: list[Path],
+        base: Path | None,
     ) -> None:
+        self._base = base
         self._archive = archive
         self._manifest = archive.manifest
         self._destination = destination
@@ -298,8 +307,20 @@ class _Restorer:
     def _restore_repository(self) -> None:
         manifest, root = self._manifest, self._result.root
         directory = self._git_directory = self._make_git_directory()
-        repository = rebuild_repository(self._archive, directory)
+        try:
+            repository = rebuild_repository(self._archive, directory, self._base)
+        except BaseMissing as exc:
+            self._result.base_missing = exc
+            self._git_directory = None
+            shutil.rmtree(root, ignore_errors=True)
+            return
         self._result.problems += repository.problems
+        if repository.lacking:
+            names = [f"{name} at {of}" for name, of in repository.lacking.items()]
+            self._result.problems.append(
+                "refs that aren't restored, because their commits aren't on the remote "
+                f"any more: {_names(names)}"
+            )
         self._result.set_aside = repository.set_aside
         if not manifest.is_bare:
             run_git(directory, "config", "core.bare", "false", isolated=True)

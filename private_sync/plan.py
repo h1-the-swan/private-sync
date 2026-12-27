@@ -13,6 +13,7 @@ from private_sync.checkout import (
     git_failure,
     scan_checkout,
 )
+from private_sync.config import ConfigError, load_project_settings
 from private_sync.git_directory_copy import git_directory_size
 from private_sync.git_history import read_git_record
 from private_sync.git_status import GitError
@@ -28,10 +29,14 @@ from private_sync.paths import display_path
 from private_sync.project import MissingCheckout, Project, resolve_project
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
 from private_sync.saved_state import GIT_STATE
+from private_sync.user_directories import config_file
 
 MISSING_WORKTREE = "missing-worktree"
 MISSING_MAIN_CHECKOUT = "missing-main-checkout"
 UNUSED_IGNORE_FILE = "unused-ignore-file"
+CONFIG_UNUSABLE = "config-unusable"
+ONLY_UNPUSHED = "only-unpushed-commits"
+SETTING_UNUSED = "setting-without-effect"
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,7 @@ class Plan:
 
     `history_form` is how a backup saves the history, and `history_size` is an estimate
     in bytes. Both are None for a plain directory.
+    `only_unpushed` is the user's setting to save only commits on no remote.
     `git_error` is why git can't use the repository, and `index_error` is why it can't
     read staged content in one that it can use. `unpushed_commits` is None if git
     couldn't count them. `problems` are about the Project as a whole, and each Checkout
@@ -66,6 +72,7 @@ class Plan:
     history_size: int | None = None
     git_error: GitError | None = None
     index_error: GitError | None = None
+    only_unpushed: bool = False
     unpushed_commits: int | None = None
     problems: list[Notice] = field(default_factory=list)
 
@@ -126,7 +133,9 @@ def plan_project(
     ]
     problems = [*project.problems, *map(_missing_checkout, missing)]
     plan = Plan(project, rules, [], problems=problems)
+    plan.only_unpushed = _only_unpushed(project)
     _add_history(plan, git_error)
+    _add_note_on_history(plan)
     plan.checkouts = [
         scan_checkout(
             checkout.path,
@@ -175,6 +184,41 @@ def find_git_error(project: Project) -> GitError | None:
     return None
 
 
+def _only_unpushed(project: Project) -> bool:
+    try:
+        return load_project_settings(project.root).only_unpushed
+    except ConfigError as exc:
+        message = f"{exc}, so its settings for this Project aren't used"
+        _add_note(project, Notice(CONFIG_UNUSABLE, "", message))
+        return False
+
+
+def _add_note_on_history(plan: Plan) -> None:
+    if not plan.only_unpushed or not plan.project.is_repository:
+        return
+    form = plan.history_form
+    if form is HistoryForm.UNPUSHED_COMMITS:
+        message = (
+            "the history has only the commits that are on no remote, as of the last "
+            f"fetch or push, because {config_file()} says so. A restore needs the "
+            "remote for the others"
+        )
+        _add_note(plan.project, Notice(ONLY_UNPUSHED, "", message))
+        return
+    reason = {
+        HistoryForm.BUNDLE: "no remote with a URL has remote-tracking branches here",
+        HistoryForm.OBJECT_FILES: "this is a shallow or partial clone",
+    }.get(form, "git can't use the repository")
+    message = f"`only_unpushed_commits` has no effect, because {reason}"
+    _add_note(plan.project, Notice(SETTING_UNUSED, "", message))
+
+
+def _add_note(project: Project, note: Notice) -> None:
+    # A Project can be planned more than once.
+    if note not in project.notes:
+        project.notes.append(note)
+
+
 def _add_history(plan: Plan, git_error: GitError | None) -> None:
     project = plan.project
     git_directory = project.git_directory
@@ -183,7 +227,7 @@ def _add_history(plan: Plan, git_error: GitError | None) -> None:
     git_error = git_error or find_git_error(project)
     if git_error is None:
         try:
-            form = history_form(git_directory)
+            form = history_form(git_directory, only_unpushed=plan.only_unpushed)
             size, index_error = estimate_history_size(git_directory, form)
             plan.unpushed_commits = count_unpushed_commits(git_directory)
             plan.history_form, plan.history_size = form, size

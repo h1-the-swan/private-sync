@@ -123,6 +123,7 @@ def _git(backup: Backup, git: GitRecord) -> dict:
         "settings_without_secrets": git.without_secrets,
         "is_shallow": git.is_shallow,
         "is_partial": git.is_partial,
+        "only_unpushed": git.only_unpushed,
         "bundle": bundle
         and {"path": BUNDLE, "size": bundle.size, "sha256": bundle.sha256},
         "files": _git_files(

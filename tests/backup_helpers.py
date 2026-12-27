@@ -118,6 +118,11 @@ class Backups:
         line = f'public_key = "{key}"\n' if key else ""
         write(self.config, f"{line}[targets.usb]\n{target_settings}\n")
 
+    def save_only_unpushed(self, project: str) -> None:
+        """Turn the setting on for a Project, named as in the config."""
+        with open(self.config, "a") as config:
+            config.write(f'[projects."{project}"]\nonly_unpushed_commits = true\n')
+
     def run(self, project: Path, *options: str) -> Run:
         code = main(["backup", str(project), "--to", "usb", *options])
         captured = self._capsys.readouterr()

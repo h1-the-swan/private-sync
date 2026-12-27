@@ -93,6 +93,7 @@ def run_git(
     isolated: bool = False,
     settings: Mapping[str, str] = _NO_SETTINGS,
     allow_files: bool = False,
+    in_english: bool = False,
 ) -> str:
     """Run git in a repository without changing it, and return what it printed.
 
@@ -100,7 +101,8 @@ def run_git(
     exits with 0. With `isolated`, git uses no settings, hooks, filters or templates of
     the user, so that content from an Archive can't make it run one of their programs.
     `settings` take the place of those in any config file. git fetches from nowhere, or
-    only from files with `allow_files`, as reading a bundle counts as that.
+    only from files with `allow_files`, as reading a bundle counts as that. `in_english`
+    is for messages that the caller looks into.
     """
     # --no-optional-locks keeps `git status` from refreshing the index.
     command = ["git", "--no-optional-locks"]
@@ -121,7 +123,7 @@ def run_git(
         env |= _ISOLATED_ENV
     if allow_files:
         env["GIT_ALLOW_PROTOCOL"] = "file"
-    if fatal_warning is not None:
+    if fatal_warning is not None or in_english:
         env["LC_ALL"] = "C"
     _add_settings(env, settings)
     try:

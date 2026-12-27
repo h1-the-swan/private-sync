@@ -33,9 +33,11 @@ from private_sync.saved_state import (
     git_files_directory,
 )
 from private_sync.state_restorer import STORED_CONTENT
+from private_sync.unpushed_history import tracked_remotes
 
 # Where the commands in RESTORE.md put the repository and its linked worktrees.
 _RESTORED = "restored"
+_MAX_COMMITS = 20
 _RESTORED_WORKTREES = "restored-worktrees"
 # In a git directory. git doesn't run anything because of these.
 _PLAIN_DATA = (
@@ -159,7 +161,9 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
     is_bare = backup.plan.project.is_bare
     what = "bare repository" if is_bare else "main checkout"
     commands = []
-    if backup.bundle is not None:
+    if git.only_unpushed:
+        commands += _join_remote(backup, git)
+    elif backup.bundle is not None:
         commands += [
             "git clone --quiet --mirror --origin origin git/history.bundle "
             f"{_RESTORED}/.git",
@@ -235,7 +239,49 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
     return [*lines, *_left_to_do(backup)]
 
 
+def _join_remote(backup: Backup, git: GitRecord) -> list[str]:
+    """Commands that add the unpushed commits to a clone of the remote."""
+    names = tracked_remotes(git.refs, git.remotes)
+    first, *others = sorted(names, key=lambda name: name != "origin")
+    clone = ["git", "clone", "--quiet", "--mirror", "--origin", "origin"]
+    commands = [
+        "# This needs the remote. The path of another clone will do as well.",
+        _command(*clone, git.remotes[first], f"{_RESTORED}/.git"),
+        f"cd {_RESTORED}",
+        "git config --remove-section remote.origin",
+    ]
+    for number, name in enumerate(others, start=1):
+        refs = f"+refs/*:refs/private-sync-remote/{number}/*"
+        commands.append(_command("git", "fetch", "--quiet", git.remotes[name], refs))
+    if backup.bundle is not None:
+        commands.append("git bundle unbundle ../git/history.bundle >/dev/null")
+    return [
+        *commands,
+        "# The saved refs take the place of those of the remote.",
+        "git for-each-ref --format='delete %(refname)' | "
+        "git update-ref --no-deref --stdin",
+        "while read -r commit ref; do",
+        '  git update-ref "$ref" "$commit" ||',
+        '    echo "Not on the remote any more: $commit $ref"',
+        f"done <../{GIT_DIRECTORY}/{PACKED_REFS}",
+    ]
+
+
 def _describe_history(backup: Backup, git: GitRecord) -> str:
+    if git.only_unpushed:
+        commits = ", ".join(git.builds_on[:_MAX_COMMITS])
+        if len(git.builds_on) > _MAX_COMMITS:
+            commits += f" and {len(git.builds_on) - _MAX_COMMITS:,} more"
+        return (
+            "`git/history.bundle` has only the commits that were on no remote, as of "
+            "the last fetch or push. A restore needs the others from there. "
+            f"{_where_it_is(git)}. If a URL has changed, any clone with these commits "
+            f"will do: {commits}. If the "
+            "remote has removed a branch, `git fetch URL COMMIT` may still get them. "
+            f"`{GIT_DIRECTORY}/{PACKED_REFS}` lists all branches, tags and stashes. "
+            "With private-sync, clone the remote with `git clone --mirror`, and name "
+            "that clone with `--history-from`."
+        )
     if git.is_incomplete:
         return (
             f"The repository was a {git.clone_kind} clone, which lacks some of the "
@@ -527,6 +573,14 @@ def _git_state_left_out(backup: Backup) -> list[str]:
             0,
             f"- the part of the history that wasn't here, because this is a "
             f"{backup.git.clone_kind} clone. {_where_it_is(backup.git)}",
+        )
+    if backup.git is not None and backup.git.only_unpushed:
+        lines.insert(
+            0,
+            "- commits that are on a remote, as of the last fetch or push. A restore "
+            f"needs the remote for them. {_where_it_is(backup.git)}. If someone has "
+            "removed commits there since, by a force push for example, this Archive "
+            "doesn't have them either",
         )
     if backup.git is not None and backup.git.without_secrets:
         names = ", ".join(map(display_path, backup.git.without_secrets))

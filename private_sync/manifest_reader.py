@@ -235,9 +235,10 @@ def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
         stashes=[_stash(item, length) for item in _list(data["stashes"])],
         checkout_refs={item.worktree: item.extra_refs for item in checkouts},
         without_secrets=list(map(_text, _list(data["settings_without_secrets"]))),
-        # The first Archives have neither.
+        # The first Archives have none of these.
         is_shallow=_flag(data.get("is_shallow", False)),
         is_partial=_flag(data.get("is_partial", False)),
+        only_unpushed=_flag(data.get("only_unpushed", False)),
     )
 
 
@@ -307,9 +308,12 @@ def _check_consistency(manifest: Manifest) -> None:
         if (manifest.git is None) is (manifest.git_copy is None):
             raise _Invalid("it has no git state, or two")
         if manifest.git is not None:
-            has_refs = bool(manifest.git.refs or manifest.git.extra_refs)
-            needs_bundle = has_refs and not manifest.git.is_incomplete
-            if needs_bundle is not (manifest.bundle is not None):
+            git = manifest.git
+            may_have_bundle = bool(git.refs or git.extra_refs) and not git.is_incomplete
+            has_bundle = manifest.bundle is not None
+            # Without unpushed commits, there is nothing to put into a bundle.
+            is_optional = git.only_unpushed and not has_bundle
+            if may_have_bundle is not has_bundle and not is_optional:
                 raise _Invalid("its refs and its history don't agree")
     elif manifest.bundle is not None or manifest.git_copy is not None:
         raise _Invalid("it has a history that the Cut-off leaves out")
@@ -319,6 +323,8 @@ def _check_consistency(manifest: Manifest) -> None:
             raise _Invalid("it has files of git that the Cut-off leaves out")
         for path, saved in manifest.git_files.items():
             is_object = manifest.git.is_incomplete and _is_file_of_clone(path, saved)
+            if manifest.git.only_unpushed and path == f"{GIT_DIRECTORY}/{PACKED_REFS}":
+                is_object = saved.target is None
             if not is_object and not _is_git_file(path, saved, manifest.checkouts):
                 raise _Invalid("a file of git has the wrong name")
     directories = tuple(f"{item.directory}/" for item in included)

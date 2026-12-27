@@ -185,6 +185,15 @@ def _warnings(preview: Preview) -> list[str]:
         lines.append(
             f"  history is very large (~{size}). Only the Cut-off unsaved leaves it out"
         )
+        saving = preview.history_saving
+        if saving is not None:
+            lines += [
+                "  To save only the commits on no remote "
+                f"(~{format_size(saving.size)}), add these lines",
+                f"  to {display_path(str(config_file()))}. A restore then needs the "
+                "remote:",
+                *(f"    {line}" for line in saving.lines.splitlines()),
+            ]
     for warning in preview.rule_warnings:
         rule = display_path(str(warning.rule))
         lines.append(f"  line {warning.rule.line}: {rule} {warning.message}")

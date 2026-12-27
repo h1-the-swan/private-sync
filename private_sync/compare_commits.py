@@ -20,7 +20,7 @@ from private_sync.git_history import (
 from private_sync.git_status import GitError, index_entries, run_git
 from private_sync.object_files import borrow_objects, object_directories
 from private_sync.project import Project
-from private_sync.rebuild import rebuild_repository
+from private_sync.rebuild import BaseMissing, rebuild_repository
 from private_sync.saved_state import (
     INDEX_CHANGES,
     INTENT_TO_ADD,
@@ -75,6 +75,11 @@ class HistoryComparison:
     `not_saved` maps names to commits that aren't here, for an Archive without the
     history. `is_unrelated` means that no commit in the Archive is here. `is_shallow`
     means that the Project lacks older commits itself.
+
+    The others are for an Archive with only the commits that were on no remote.
+    `base_missing` are commits that it builds on and that aren't here, so that nothing
+    else is known. `on_remote` maps refs to commits that it doesn't have and that aren't
+    here either.
     """
 
     commits: int = 0
@@ -86,6 +91,8 @@ class HistoryComparison:
     not_saved: dict[str, str] = field(default_factory=dict)
     is_unrelated: bool = False
     is_shallow: bool = False
+    base_missing: list[str] = field(default_factory=list)
+    on_remote: dict[str, str] = field(default_factory=dict)
 
 
 def compare_history(
@@ -139,8 +146,16 @@ class _HistoryComparer:
         self._here = b""  # What leads to the commits here, as input for `rev-list`.
 
     def run(self) -> HistoryComparison:
-        rebuild_repository(self._archive, self._repository)
-        # This writes to the new repository, so it comes before borrowing objects.
+        try:
+            base = self._project.git_directory
+            rebuilt = rebuild_repository(
+                self._archive, self._repository, base, temporary=True
+            )
+        except BaseMissing as exc:
+            return HistoryComparison(base_missing=exc.commits)
+        self._record = rebuilt.record
+        # This writes to the new repository, so it comes before borrowing objects. For
+        # an Archive with only unpushed commits, it writes nothing but an index.
         staged = self._staged_content()
         tips_here = self._borrow()
         self._here = "".join(f"^{commit}\n" for commit in tips_here).encode()
@@ -168,6 +183,7 @@ class _HistoryComparer:
                 if commit in missing
             },
             is_shallow=_is_shallow(self._project),
+            on_remote=rebuilt.lacking,
         )
         for number, name in enumerate(ordered[:MAX_REFS]):
             commits = [commit for commit, _ in self._missing([found[name]])]

@@ -7,41 +7,93 @@ gets only settings that can't make git run a program.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+import shutil
+from collections.abc import Collection
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from private_sync.archive_reader import check_space
 from private_sync.checked_archive import CheckedArchive
 from private_sync.git_history import GitRecord, Head, packed_refs, read_refs
 from private_sync.git_status import GitError, run_git
-from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW
+from private_sync.object_files import (
+    OBJECTS,
+    PACKED_REFS,
+    SHALLOW,
+    borrow_objects,
+    object_directories,
+)
 from private_sync.paths import display_path
 from private_sync.saved_state import GIT_DIRECTORY
 from private_sync.state_restorer import SetAside, restore_settings, restore_stashes
+from private_sync.unpushed_history import (
+    BundleHeader,
+    missing_objects,
+    needed_commits,
+    read_bundle_header,
+)
 
 
 @dataclass
 class RebuiltRepository:
     """A repository made from an Archive. `problems` are parts that git refused, and
-    `set_aside` are settings and hooks that have no effect in it."""
+    `set_aside` are settings and hooks that have no effect in it. `lacking` maps refs
+    that aren't in it to their commits, which were on a remote and aren't any more."""
 
     directory: Path
     record: GitRecord
     set_aside: SetAside
     problems: list[str] = field(default_factory=list)
+    lacking: dict[str, str] = field(default_factory=dict)
 
 
-def rebuild_repository(archive: CheckedArchive, directory: Path) -> RebuiltRepository:
+class BaseMissing(Exception):
+    """An Archive with only the unpushed commits needs others, which aren't there.
+
+    `commits` are those it builds on. `reason` is None if no repository was named.
+    """
+
+    def __init__(self, commits: Collection[str], reason: str | None = None) -> None:
+        self.commits = sorted(commits)
+        self.reason = reason
+        super().__init__(
+            f"{reason or 'the history needs commits from a remote'}: "
+            + ", ".join(self.commits)
+        )
+
+
+def rebuild_repository(
+    archive: CheckedArchive,
+    directory: Path,
+    base: Path | None = None,
+    *,
+    temporary: bool = False,
+) -> RebuiltRepository:
     """Make a bare repository with the history, stashes and settings of an Archive.
 
     `directory` must not exist, but the one above it must. The refs in
     `GitRecord.extra_refs` stay. Removes the bundle from the unpacked Archive
     to save space. Raises GitError, also if the refs aren't those in the manifest.
+
+    `base` is a repository that has the commits of the remote, for an Archive with only
+    those that were on no remote. Raises BaseMissing if it lacks some of them. Their
+    objects are copied, unless the result is `temporary`. It then borrows them.
     """
     manifest = archive.manifest
     record = manifest.git
     assert record is not None
-    if manifest.bundle is None:
+    lacking: dict[str, str] = {}
+    if record.only_unpushed:
+        try:
+            lacking = _join(archive, record, directory, base, temporary=temporary)
+        except BaseMissing:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        kept = {name: of for name, of in record.refs.items() if name not in lacking}
+        targets = record.symbolic_refs
+        links = {name: to for name, to in targets.items() if to not in lacking}
+        record = replace(record, refs=kept, symbolic_refs=links)
+    elif manifest.bundle is None:
         directory.mkdir()
         options = ("--quiet", "--bare", "--template=")
         object_format = f"--object-format={record.object_format}"
@@ -69,7 +121,66 @@ def rebuild_repository(archive: CheckedArchive, directory: Path) -> RebuiltRepos
     set_aside, problems = restore_settings(
         archive.root / GIT_DIRECTORY, record, directory
     )
-    return RebuiltRepository(directory, record, set_aside, problems)
+    return RebuiltRepository(directory, record, set_aside, problems, lacking)
+
+
+def _join(
+    archive: CheckedArchive,
+    record: GitRecord,
+    directory: Path,
+    base: Path | None,
+    *,
+    temporary: bool,
+) -> dict[str, str]:
+    """Make a repository from the unpushed commits in an Archive and those in `base`.
+
+    Returns the refs that `base` has no commits for, which are left out.
+    """
+    manifest = archive.manifest
+    bundle = archive.root / manifest.bundle if manifest.bundle is not None else None
+    header = read_bundle_header(bundle) if bundle is not None else BundleHeader()
+    all_refs = record.refs | record.extra_refs
+    needed = needed_commits(all_refs, record.required_refs, header)
+    if base is None:
+        raise BaseMissing(needed.required)
+    try:
+        common = run_git(base, "rev-parse", "--git-common-dir").removesuffix("\n")
+        found = run_git(base, "rev-parse", "--show-object-format").strip()
+    except GitError as exc:
+        message = f"{display_path(str(base))} can't be used: {exc}"
+        raise BaseMissing(needed.required, message) from exc
+    if found != record.object_format:
+        message = f"{display_path(str(base))} has another object format"
+        raise BaseMissing(needed.required, message)
+
+    directory.mkdir()
+    options = ("--quiet", "--bare", "--template=")
+    object_format = f"--object-format={record.object_format}"
+    run_git(directory, "init", *options, object_format, isolated=True)
+    borrow_objects(directory, object_directories(base / common))
+    missing = missing_objects(directory, {*needed.required, *needed.optional.values()})
+    if missing & needed.required:
+        raise BaseMissing(
+            missing & needed.required,
+            f"{display_path(str(base))} doesn't have all the commits it needs",
+        )
+    if bundle is not None:
+        run_git(directory, "bundle", "unbundle", str(bundle), isolated=True)
+        bundle.unlink()
+    lacking = {name: of for name, of in needed.optional.items() if of in missing}
+    _use_packed_refs(archive.root / GIT_DIRECTORY, record, directory)
+    if lacking:
+        kept = {name: of for name, of in record.refs.items() if name not in lacking}
+        content = packed_refs(replace(record, refs=kept))
+        (directory / PACKED_REFS).write_bytes(content)
+    if not temporary:
+        try:
+            run_git(directory, "repack", "-a", "-d", "--quiet", isolated=True)
+        except GitError as exc:
+            message = f"{display_path(str(base))} lacks a part of its history: {exc}"
+            raise BaseMissing(needed.required, message) from exc
+        (directory / OBJECTS / "info" / "alternates").unlink()
+    return lacking
 
 
 def _place_objects(files: Path, record: GitRecord, directory: Path) -> None:
@@ -84,6 +195,10 @@ def _place_objects(files: Path, record: GitRecord, directory: Path) -> None:
             os.replace(os.path.join(dirpath, name), into / name)
     if record.is_shallow:
         os.replace(files / SHALLOW, directory / SHALLOW)
+    _use_packed_refs(files, record, directory)
+
+
+def _use_packed_refs(files: Path, record: GitRecord, directory: Path) -> None:
     # RESTORE.md uses this file, so it has to be right.
     if (files / PACKED_REFS).read_bytes() != packed_refs(record):
         raise GitError("the list of refs isn't that in the manifest")

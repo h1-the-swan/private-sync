@@ -4,15 +4,29 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from private_sync.config import project_settings_lines
 from private_sync.contents import CheckoutContents, sample_contents
 from private_sync.databases import Databases, find_databases
+from private_sync.git_status import GitError
+from private_sync.history import HistoryForm, estimate_history_size, history_form
 from private_sync.large_items import LargeItem, add_suggestions, find_large_items
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.plan import Plan
 from private_sync.rule_checks import RuleWarning, check_rules
 
 VERY_LARGE_HISTORY = "very-large-history"
+# About where the history alone makes an Archive slow to upload or to copy to a USB
+# drive. Few projects get there without large files in old commits.
 VERY_LARGE_HISTORY_SIZE = 500 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class HistorySaving:
+    """How to make a very large history smaller: `lines` for the user's config, and the
+    estimated size in bytes with them."""
+
+    lines: str
+    size: int
 
 
 @dataclass
@@ -22,6 +36,7 @@ class Preview:
     `contents` has an entry for each scan in the plan, in the same order. `large_items`
     is cut to the number asked for, and `more_large_items` holds the rest, which have no
     suggestions. `top` is that number, which also applies to other lists.
+    `history_saving` is None unless the history is very large and mostly on a remote.
     """
 
     plan: Plan
@@ -31,6 +46,7 @@ class Preview:
     databases: Databases
     rule_warnings: list[RuleWarning]
     top: int
+    history_saving: HistorySaving | None = None
 
     @property
     def has_very_large_history(self) -> bool:
@@ -65,7 +81,7 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
     separate = {str(path) for path in plan.project.separate_directories}
     for item in items[:top]:
         add_suggestions(item, contents, plan.rules, separate)
-    return Preview(
+    preview = Preview(
         plan,
         contents,
         items[:top],
@@ -74,3 +90,23 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
         check_rules(plan, separate),
         top,
     )
+    if preview.has_very_large_history:
+        preview.history_saving = _history_saving(plan)
+    return preview
+
+
+def _history_saving(plan: Plan) -> HistorySaving | None:
+    git_directory = plan.project.git_directory
+    lines = project_settings_lines(plan.project.root)
+    if git_directory is None or lines is None:
+        return None
+    if plan.history_form is not HistoryForm.BUNDLE:
+        return None
+    try:
+        form = history_form(git_directory, only_unpushed=True)
+        if form is not HistoryForm.UNPUSHED_COMMITS:
+            return None
+        size, _ = estimate_history_size(git_directory, form)
+    except GitError:
+        return None
+    return HistorySaving(lines, size) if size < (plan.history_size or 0) else None

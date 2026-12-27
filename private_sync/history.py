@@ -7,7 +7,7 @@ from collections.abc import Collection
 from enum import StrEnum
 from pathlib import Path
 
-from private_sync.git_status import GitError, index_entries, run_git
+from private_sync.git_status import GitError, index_entries, remote_urls, run_git
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     find_object_files,
@@ -15,6 +15,7 @@ from private_sync.object_files import (
     is_shallow_clone,
     object_directories,
 )
+from private_sync.unpushed_history import not_on, tracked_remotes
 
 
 class HistoryForm(StrEnum):
@@ -23,16 +24,26 @@ class HistoryForm(StrEnum):
     BUNDLE = "bundle"
     # Of a shallow or partial clone, which a bundle can't represent.
     OBJECT_FILES = "object-files"
+    # With only the commits that are on no remote, because the user asked for that.
+    UNPUSHED_COMMITS = "unpushed-commits"
     # Of a repository that git can't use, with everything else in it.
     GIT_DIRECTORY = "git-directory"
 
 
-def history_form(git_directory: Path) -> HistoryForm:
+def history_form(git_directory: Path, *, only_unpushed: bool = False) -> HistoryForm:
+    """`only_unpushed` has an effect only if the rest can be had from a remote."""
     if is_shallow_clone(git_directory) or is_partial_clone(
         object_directories(git_directory)
     ):
         return HistoryForm.OBJECT_FILES
+    if only_unpushed and _tracked_remotes(git_directory):
+        return HistoryForm.UNPUSHED_COMMITS
     return HistoryForm.BUNDLE
+
+
+def _tracked_remotes(git_directory: Path) -> list[str]:
+    refs = run_git(git_directory, "for-each-ref", "--format=%(refname)", "refs/remotes")
+    return tracked_remotes(refs.splitlines(), remote_urls(git_directory))
 
 
 def count_unpushed_commits(git_directory: Path) -> int:
@@ -99,6 +110,9 @@ def _size_of_objects(
     options, settings = ["--use-bitmap-index"], {}
     if form is HistoryForm.OBJECT_FILES:
         options, settings = ["--missing=allow-promisor"], MAY_LACK_OBJECTS
+    but = []
+    if form is HistoryForm.UNPUSHED_COMMITS:
+        but = not_on(_tracked_remotes(git_directory))
     # --all and --indexed-objects cover the HEAD and index of every Checkout.
     size = run_git(
         git_directory,
@@ -109,6 +123,7 @@ def _size_of_objects(
         "--all",
         *indexed,
         "--stdin",
+        *but,
         stdin=(stashes + staged).encode(),
         settings=settings,
     )

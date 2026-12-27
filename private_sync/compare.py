@@ -49,7 +49,12 @@ class Comparison:
     @property
     def has_problems(self) -> bool:
         """Whether something could be missing from the comparison."""
-        return bool(self.manifest.problems or self.files.unreadable)
+        return bool(
+            self.manifest.problems
+            or self.files.unreadable
+            or self.history.base_missing
+            or self.history.on_remote
+        )
 
 
 def compare_archive(

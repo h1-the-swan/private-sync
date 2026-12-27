@@ -31,13 +31,15 @@ from private_sync.git_history import (
     check_bundle,
     create_borrowing_repository,
     create_bundle,
+    packed_refs,
     read_git_record,
     save_object_files,
 )
 from private_sync.git_status import GitError
-from private_sync.history import directory_size
+from private_sync.history import HistoryForm, directory_size
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.manifest import manifest_document
+from private_sync.object_files import PACKED_REFS
 from private_sync.old_archives import delete_old_archives
 from private_sync.paths import display_path
 from private_sync.plan import Plan, plan_project
@@ -51,6 +53,11 @@ from private_sync.repo_folder import (
 from private_sync.report import format_size
 from private_sync.saved_state import BUNDLE, GIT_DIRECTORY
 from private_sync.state_saver import save_git_state
+from private_sync.unpushed_history import (
+    BundleHeader,
+    needed_commits,
+    read_bundle_header,
+)
 
 # What git says if the cache is full, or one of its processes was killed for using too
 # much memory (9) or for making too large a file (25).
@@ -269,14 +276,24 @@ def _save_history(
             return record, None
         repository, git_files = temporary / "history.git", temporary / GIT_DIRECTORY
         written = temporary / "written.git"
+        record.only_unpushed = plan.history_form is HistoryForm.UNPUSHED_COMMITS
         create_borrowing_repository(plan.project, record, repository, written)
         git_files.mkdir()
         save_git_state(plan, record, repository, written, git_files)
         if record.is_incomplete:
             project = plan.project
             save_object_files(project, record, repository, written, git_files)
-        elif create_bundle(repository, record, temporary / BUNDLE):
-            check_bundle(temporary / BUNDLE, record, temporary / "check.git")
+        else:
+            bundle = temporary / BUNDLE
+            header = BundleHeader()
+            if create_bundle(repository, record, bundle):
+                check_bundle(bundle, record, temporary / "check.git", repository)
+                header = read_bundle_header(bundle)
+            if record.only_unpushed:
+                needed = needed_commits(record.refs, record.required_refs, header)
+                record.builds_on = sorted(needed.required)
+                # A bundle leaves out the refs that lead to nothing else.
+                (git_files / PACKED_REFS).write_bytes(packed_refs(record))
         return record, git_files
     except GitError:
         if not includes_history:

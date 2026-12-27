@@ -239,6 +239,7 @@
         "settings_without_secrets",
         "is_shallow",
         "is_partial",
+        "only_unpushed",
         "bundle",
         "files"
       ],
@@ -294,6 +295,10 @@
         },
         "is_partial": {
           "title": "The same for a partial clone, which lacks objects that its remote has",
+          "type": "boolean"
+        },
+        "only_unpushed": {
+          "title": "Whether the bundle has only the commits that were on no remote, as the user can choose. It leaves out refs that lead to nothing else, and is null if there are no such commits",
           "type": "boolean"
         },
         "files": {

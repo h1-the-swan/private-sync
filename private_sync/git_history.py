@@ -21,6 +21,11 @@ from private_sync.object_files import (
     object_directories,
 )
 from private_sync.project import Project
+from private_sync.unpushed_history import (
+    not_on,
+    read_bundle_header,
+    tracked_remotes,
+)
 
 # Where a bundle keeps commits that no ref of the source leads to.
 _EXTRA_REFS = "refs/private-sync"
@@ -28,6 +33,7 @@ _STASH = "refs/stash"
 # What an ExtraRef stands for if it holds staged content.
 INDEX = "index"
 _BROKEN_REF = "ignoring broken ref"
+_EMPTY_BUNDLE = "empty bundle"
 
 # What `git fsck` prints about an object that is all there, but breaks a rule of git's
 # format. Old programs made such objects, and they are in the history of some projects.
@@ -90,6 +96,8 @@ class GitRecord:
 
     `is_shallow` and `is_partial` say that the repository is a clone that lacks some of
     the history, so that an Archive has copies of git's own files in place of a bundle.
+    `only_unpushed` means that an Archive has only the commits that are on no remote,
+    and `builds_on` names those that a restore then needs from one.
     `promisors` are the remotes that have the rest of a partial clone.
 
     `stashes` starts with the newest. `checkout_refs` is by git's name for the worktree,
@@ -110,7 +118,19 @@ class GitRecord:
     extra: str = _EXTRA_REFS
     is_shallow: bool = False
     is_partial: bool = False
+    only_unpushed: bool = False
     promisors: list[str] = field(default_factory=list)
+    builds_on: list[str] = field(default_factory=list)
+
+    @property
+    def required_refs(self) -> dict[str, str]:
+        """What the Checkouts and stashes are made of, by the ref that keeps it."""
+        heads = [self.head, *self.worktree_heads.values()]
+        return self.extra_refs | {
+            head.branch: head.commit
+            for head in heads
+            if head.branch is not None and head.commit is not None
+        }
 
     @property
     def is_incomplete(self) -> bool:
@@ -260,51 +280,73 @@ def _log(directory: Path, option: str, *fields: str) -> list[list[str]]:
 
 
 def create_bundle(repository: Path, record: GitRecord, bundle: Path) -> bool:
-    """Bundle all refs of a record into a new file. False if there are no refs.
+    """Bundle all refs of a record into a new file. False if there is nothing to save.
 
-    `repository` is one from `create_borrowing_repository`. Raises GitError.
+    With `only_unpushed`, commits on a remote are left out, and so are refs that lead
+    only to those. `repository` is one from `create_borrowing_repository`. Raises
+    GitError.
     """
     refs = record.refs | record.extra_refs
     if not refs:
         return False
     _write_refs(repository, record)
-    # Replacement objects are saved as refs, and mustn't stand in for the real ones.
-    run_git(
-        repository,
-        "--no-replace-objects",
-        "bundle",
-        "create",
-        "--quiet",
-        str(bundle),
-        "--all",
-    )
+    but = []
+    if record.only_unpushed:
+        but = not_on(tracked_remotes(record.refs, record.remotes))
+    try:
+        # Replacement objects are saved as refs, and mustn't stand in for the real ones.
+        run_git(
+            repository, "--no-replace-objects", "bundle", "create", "--quiet",
+            str(bundle), "--all", *but, in_english=True,
+        )  # fmt: skip
+    except GitError as exc:
+        if record.only_unpushed and _EMPTY_BUNDLE in exc.output:
+            return False
+        raise
     bundled = {}
     heads = run_git(repository, "bundle", "list-heads", str(bundle))
     for line in filter(None, heads.split("\n")):
         object_id, _, name = line.partition(" ")
         if name != "HEAD":
             bundled[name] = object_id
-    if bundled != refs:
+    expected = refs
+    if record.only_unpushed:
+        expected = {name: of for name, of in refs.items() if name in bundled}
+    if bundled != expected:
         raise GitError("the bundle that git made doesn't have all refs")
     return True
 
 
-def check_bundle(bundle: Path, record: GitRecord, scratch: Path) -> None:
+def check_bundle(
+    bundle: Path, record: GitRecord, scratch: Path, repository: Path
+) -> None:
     """Raise GitError unless a new bundle can be used.
 
     git copies damaged objects from a pack into a bundle without noticing. `scratch` is
-    the path of a repository that exists only during the check.
+    the path of a repository that exists only during the check, and `repository` is the
+    one that the bundle was made from.
     """
     scratch.mkdir()
     object_format = f"--object-format={record.object_format}"
     options = ("--quiet", "--bare", "--template=", object_format)
     run_git(scratch, "init", *options, isolated=True)
-    run_git(scratch, "bundle", "unbundle", str(bundle), isolated=True)
     refs = record.refs | record.extra_refs
+    if record.only_unpushed:
+        # The bundle builds on commits that it doesn't have.
+        borrow_objects(scratch, [repository / OBJECTS])
+        refs = read_bundle_header(bundle).refs
+    run_git(scratch, "bundle", "unbundle", str(bundle), isolated=True)
+    tips = [f"{object_id}\n" for object_id in refs.values()]
+    if record.only_unpushed:
+        tips += [
+            f"^{record.refs[name]}\n"
+            for remote in tracked_remotes(record.refs, record.remotes)
+            for name in record.refs
+            if name.startswith(f"refs/remotes/{remote}/")
+        ]
     run_git(
         scratch, "rev-list", "--objects", "--quiet", "--stdin",
-        stdin="".join(f"{object_id}\n" for object_id in refs.values()).encode(),
-        isolated=True,
+        stdin="".join(tips).encode(), isolated=True,
     )  # fmt: skip
     shutil.rmtree(scratch)
 

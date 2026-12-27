@@ -181,6 +181,7 @@
         "checkouts",
         "remotes",
         "commits_on_no_remote",
+        "history_form",
         "unchanged_tracked_files",
         "rules",
         "layers",
@@ -223,6 +224,16 @@
             "null"
           ],
           "minimum": 0
+        },
+        "history_form": {
+          "description": "How a backup saves the history. `bundle`: all of it. `unpushed-commits`: only the commits that are on no remote, because the user's config says so. `object-files`: git's own files, for a shallow or partial clone. `git-directory`: a copy of the whole git directory, because git can't use it. null for a plain directory",
+          "enum": [
+            "bundle",
+            "unpushed-commits",
+            "object-files",
+            "git-directory",
+            null
+          ]
         },
         "unchanged_tracked_files": {
           "description": "How many tracked files have no changes, added up over all Checkouts. The history covers them, so they aren't copied one by one",
@@ -1141,7 +1152,9 @@
         "code",
         "message",
         "rule",
-        "size"
+        "size",
+        "config_lines",
+        "size_with_config_lines"
       ],
       "properties": {
         "code": {
@@ -1164,6 +1177,21 @@
         },
         "size": {
           "description": "Bytes that this is about, for `very-large-history` an estimate. null for a Rule",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "config_lines": {
+          "description": "For `very-large-history`, lines for the user's config file that make the history smaller by saving only the commits that are on no remote. null if there is no such remote",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size_with_config_lines": {
+          "description": "The estimated bytes of the history with these lines",
           "type": [
             "integer",
             "null"
@@ -1905,8 +1933,16 @@
       "description": "Stable codes for notes",
       "anyOf": [
         {
+          "const": "config-unusable",
+          "description": "The user's config file can't be used, so its settings for this Project have no effect"
+        },
+        {
           "const": "moved-worktree",
           "description": "A linked worktree was moved without telling git"
+        },
+        {
+          "const": "only-unpushed-commits",
+          "description": "The history has only the commits that are on no remote, because the user's config says so. A restore needs the remote"
         },
         {
           "const": "outside-checkouts",
@@ -1915,6 +1951,10 @@
         {
           "const": "outside-projects",
           "description": "With `--multi-project`, a file or directory that is in no git repository, so it isn't in any preview or backup"
+        },
+        {
+          "const": "setting-without-effect",
+          "description": "The user's config asks for something that isn't possible for this Project. The message says why"
         },
         {
           "const": "special-file",

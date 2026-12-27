@@ -1,4 +1,5 @@
-"""Read the user's config file, which names the Targets and the public key."""
+"""Read the user's config file, which has the Targets, the public key, and settings for
+single Projects."""
 
 from __future__ import annotations
 
@@ -16,8 +17,9 @@ from private_sync.encryption import (
 from private_sync.paths import display_path
 from private_sync.user_directories import config_file
 
-_SETTINGS = {"public_key": str, "targets": dict}
+_SETTINGS = {"public_key": str, "targets": dict, "projects": dict}
 _TARGET_SETTINGS = {"path": str, "public_key": str, "encrypt": bool, "keep": int}
+_PROJECT_SETTINGS = {"only_unpushed_commits": bool}
 _TYPE_NAMES = {
     str: "text in quotes",
     bool: "true or false",
@@ -41,6 +43,46 @@ class Target:
     path: Path
     public_key: str | None = field(repr=False)
     keep: int | None = None
+
+
+@dataclass(frozen=True)
+class ProjectSettings:
+    """What the user has set for one Project.
+
+    With `only_unpushed`, an Archive has only the commits that are on no remote.
+    """
+
+    only_unpushed: bool = False
+
+
+def load_project_settings(root: Path) -> ProjectSettings:
+    """The settings for the Project at `root`, a resolved path.
+
+    They come only from the user's config, because the files of a Project may be made by
+    others. Raises ConfigError if there is a config that can't be used.
+    """
+    if not config_file().exists():
+        return ProjectSettings()
+    settings = [
+        settings
+        for name, settings in _read().get("projects", {}).items()
+        if Path(os.path.realpath(os.path.expanduser(name))) == root
+    ]
+    only_unpushed = any(item.get("only_unpushed_commits") for item in settings)
+    return ProjectSettings(only_unpushed)
+
+
+def project_settings_lines(root: Path) -> str | None:
+    """The lines for the config that turn on `only_unpushed_commits` for a Project, or
+    None if its path can't be written there."""
+    path = str(root)
+    home = os.path.expanduser("~")
+    if path.startswith(f"{home}/"):
+        path = "~" + path[len(home) :]
+    if not path.isprintable():
+        return None
+    quoted = path.replace("\\", "\\\\").replace('"', '\\"')
+    return f'[projects."{quoted}"]\nonly_unpushed_commits = true'
 
 
 def load_target(name: str) -> Target:
@@ -101,6 +143,15 @@ def _read() -> dict:
 
 def _errors(config: dict) -> list[str]:
     errors = _setting_errors(config, _SETTINGS, "")
+    projects = config.get("projects", {})
+    for name, settings in projects.items() if isinstance(projects, dict) else ():
+        where = f"projects.{display_path(name)}"
+        if not isinstance(settings, dict):
+            errors.append(f"{where} must be a table")
+            continue
+        errors += _setting_errors(settings, _PROJECT_SETTINGS, f"{where}.")
+        if not os.path.isabs(os.path.expanduser(name)):
+            errors.append(f"{where}: the path of a Project must start with / or ~")
     targets = config.get("targets", {})
     if not isinstance(targets, dict):
         return errors

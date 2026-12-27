@@ -406,7 +406,7 @@ def _report_backup(backup: Backup, end: str = "") -> bool:
 def _verify(args: argparse.Namespace) -> int:
     try:
         with stop_signals():
-            verification = verify_archive(args.archive, args.key)
+            verification = verify_archive(args.archive, args.key, args.history_from)
     except (ArchiveError, EncryptionError, Stopped) as exc:
         message = without_keys(printable(str(exc)))
         print(f"private-sync: error: not verified: {message}", file=sys.stderr)
@@ -425,7 +425,9 @@ def _restore(args: argparse.Namespace) -> int:
                 )
                 text = render_restored_files(restored)
             else:
-                restored = restore_archive(*where, before_finishing=signals.postpone)
+                restored = restore_archive(
+                    *where, base=args.history_from, before_finishing=signals.postpone
+                )
                 text = render_restoration(restored)
     except (ArchiveError, EncryptionError, Stopped) as exc:
         message = without_keys(printable(str(exc)))
@@ -464,6 +466,16 @@ def _add_archive_arguments(command: argparse.ArgumentParser) -> None:
         type=Path,
         metavar="FILE",
         help="the file with the private key. An unencrypted Archive needs none",
+    )
+
+
+def _add_history_from(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--history-from",
+        type=Path,
+        metavar="REPO",
+        help="a clone of the remote on this machine, for an Archive with only the "
+        "commits that were on no remote. Nothing in it is changed",
     )
 
 
@@ -625,6 +637,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         "when it was saved leaves it incomplete; 2, it is damaged or can't be checked.",
     )
     _add_archive_arguments(verify)
+    _add_history_from(verify)
     verify.set_defaults(run=_verify)
 
     restore = commands.add_parser(
@@ -651,6 +664,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         "PATH is the one in the Archive, such as main/notes.txt, as `compare` prints "
         "it. Can be repeated",
     )
+    _add_history_from(restore)
     restore.set_defaults(run=_restore)
 
     compare = commands.add_parser(
@@ -678,6 +692,8 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command == "preview" and args.multi_project and args.rules is not None:
         preview.error("--rules is for one Project, so it can't go with --multi-project")
+    if args.command == "restore" and args.only and args.history_from is not None:
+        restore.error("--only restores no history, so it can't go with --history-from")
     return args
 
 

@@ -13,7 +13,7 @@ from private_sync.git_history import check_objects
 from private_sync.git_settings import read_settings
 from private_sync.git_status import GitError
 from private_sync.manifest_reader import Manifest
-from private_sync.rebuild import rebuild_repository
+from private_sync.rebuild import BaseMissing, rebuild_repository
 from private_sync.saved_state import (
     GIT_COPY,
     STATE,
@@ -31,22 +31,27 @@ class Verification:
 
     `odd_objects` is what `git fsck` says about objects that are complete, but break a
     rule of git's format, or None. `in_progress` is by the directory of a Checkout in
-    the Archive.
+    the Archive. `base_missing` is why the history wasn't checked, if it needs commits
+    from a remote.
     """
 
     manifest: Manifest
     problems: list[str] = field(default_factory=list)
     odd_objects: str | None = None
     in_progress: dict[str, list[Operation]] = field(default_factory=dict)
+    base_missing: BaseMissing | None = None
 
     @property
     def has_problems(self) -> bool:
         return bool(self.manifest.problems or self.problems)
 
 
-def verify_archive(archive: Path, private_key_file: Path | None) -> Verification:
+def verify_archive(
+    archive: Path, private_key_file: Path | None, base: Path | None = None
+) -> Verification:
     """Unpack an Archive, check every file, and rebuild and check its history
-    and staged content.
+    and staged content. An Archive with only unpushed commits needs `base` for the
+    latter, which is that of `rebuild_repository`.
 
     Raises ArchiveError or EncryptionError if anything is wrong with it, or if it can't
     be checked here.
@@ -59,7 +64,21 @@ def verify_archive(archive: Path, private_key_file: Path | None) -> Verification
             result = Verification(checked.manifest)
             if checked.manifest.includes_history:
                 repository = temporary / "repository.git"
-                result.problems = rebuild_repository(checked, repository).problems
+                try:
+                    rebuilt = rebuild_repository(
+                        checked, repository, base, temporary=True
+                    )
+                except BaseMissing as exc:
+                    if base is not None:
+                        message = f"the history can't be checked: {exc}"
+                        raise ArchiveError(message) from exc
+                    result.base_missing = exc
+                    return result
+                result.problems = rebuilt.problems
+                result.problems += [
+                    f"{name} can't be restored, because {commit} isn't there"
+                    for name, commit in rebuilt.lacking.items()
+                ]
                 record = checked.manifest.git
                 assert record is not None
                 result.odd_objects = check_objects(repository, record)

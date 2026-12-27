@@ -50,6 +50,7 @@ from private_sync.preview import VERY_LARGE_HISTORY, Preview
 from private_sync.project import Project
 from private_sync.rules import RULES_FILE_NAME, exact_pattern
 from private_sync.several_projects import FoundProjects
+from private_sync.user_directories import config_file
 
 _Entry = TypeVar("_Entry")
 
@@ -293,6 +294,7 @@ def _preview(preview: Preview) -> dict:
         "checkouts": _checkouts(preview),
         "remotes": _remotes(project),
         "commits_on_no_remote": plan.unpushed_commits,
+        "history_form": plan.history_form,
         "unchanged_tracked_files": sum(
             file.assignment.layer == HISTORY.name
             for scan in plan.checkouts
@@ -394,12 +396,20 @@ def _warnings(preview: Preview) -> list[dict]:
     warnings = []
     if preview.has_very_large_history:
         message = "the history is very large. Only the Cut-off unsaved leaves it out"
+        saving = preview.history_saving
+        if saving is not None:
+            message += (
+                f". `config_lines`, in {config_file()}, would save only the commits on "
+                "no remote. A restore then needs the remote"
+            )
         warnings.append(
             {
                 "code": VERY_LARGE_HISTORY,
                 "message": message,
                 "rule": None,
                 "size": preview.plan.history_size,
+                "config_lines": saving and saving.lines,
+                "size_with_config_lines": saving and saving.size,
             }
         )
     for warning in preview.rule_warnings:
@@ -409,6 +419,8 @@ def _warnings(preview: Preview) -> list[dict]:
                 "message": _message(f"line {warning.rule.line} {warning.message}"),
                 "rule": _project_rule(warning.rule),
                 "size": None,
+                "config_lines": None,
+                "size_with_config_lines": None,
             }
         )
     return warnings

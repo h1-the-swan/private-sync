@@ -17,6 +17,7 @@ from private_sync.compare_files import Difference, Status
 from private_sync.grouped_paths import group_paths
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
 from private_sync.paths import display_path, printable, shell_word
+from private_sync.rebuild import BaseMissing
 from private_sync.report import format_size
 from private_sync.restore import Restoration
 from private_sync.restore_files import RestoredFiles
@@ -33,12 +34,16 @@ _MAX_SUBJECT = 100
 
 def render_verification(verification: Verification) -> str:
     manifest = verification.manifest
-    history = ", and git accepts the history" if manifest.includes_history else ""
+    is_checked = manifest.includes_history and verification.base_missing is None
+    history = ", and git accepts the history" if is_checked else ""
     lines = [
         f"Intact: every file matches its checksum{history}",
         *_facts(manifest),
         "This shows that the Archive is whole. It can't show who made it.",
     ]
+    if verification.base_missing is not None:
+        title = "Not checked: the history, which needs commits from a remote"
+        lines += _missing_base(title, manifest, verification.base_missing)
     if verification.odd_objects is not None:
         title = "Objects that are whole, but break a rule of git's format"
         lines += _section(title, verification.odd_objects.splitlines())
@@ -56,7 +61,10 @@ def render_restoration(restoration: Restoration) -> str:
         "Checkouts that aren't in the Archive",
         [_absent(item) for item in manifest.checkouts if not item.is_included],
     )
-    if manifest.includes_history or manifest.git_copy is not None:
+    if restoration.base_missing is not None:
+        title = "Not restored: the history, and files without changes"
+        lines += _missing_base(title, manifest, restoration.base_missing)
+    elif manifest.includes_history or manifest.git_copy is not None:
         lines += _in_progress(
             "In progress, and ready to be continued",
             {
@@ -108,6 +116,28 @@ def render_restored_files(restored: RestoredFiles) -> str:
         *_section("Problems while restoring", restored.problems),
     ]
     return "\n".join(lines) + "\n"
+
+
+def _missing_base(title: str, manifest: Manifest, missing: BaseMissing) -> list[str]:
+    """How to get the commits that an Archive with only unpushed ones builds on."""
+    remotes = manifest.git.remotes if manifest.git is not None else {}
+    lines = ["The Archive has only the commits that were on no remote."]
+    if missing.reason is not None:
+        lines.append(display_path(missing.reason))
+    lines.append(f"It builds on {_count(len(missing.commits), 'commit')} from a remote")
+    lines += [f"  {commit}" for commit in missing.commits[:_MAX_ITEMS]]
+    if len(missing.commits) > _MAX_ITEMS:
+        lines.append(f"  and {len(missing.commits) - _MAX_ITEMS:,} more")
+    lines.append("Clone the remote, and run this again with --history-from base.git")
+    lines += [
+        f"  git clone --mirror {shell_word(url)} base.git"
+        for _, url in sorted(remotes.items())
+    ]
+    lines.append(
+        "Any other clone with these commits will do. If the remote has removed a "
+        "branch, it may still give a commit to `git fetch origin COMMIT`"
+    )
+    return _section(title, lines, whole=True)
 
 
 def _origin(manifest: Manifest) -> list[str]:
@@ -296,7 +326,8 @@ def render_comparison(comparison: Comparison) -> str:
         ]
         title = f"{title} that are missing or different here"
         found += _section(title, items, whole=True)
-    if not found:
+    found += _on_remote(comparison)
+    if not found and not comparison.history.base_missing:
         found = ["", "Nothing that is compared is missing or different here."]
     lines += found
     lines += _others(comparison)
@@ -322,6 +353,17 @@ def render_comparison(comparison: Comparison) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _on_remote(comparison: Comparison) -> list[str]:
+    """Refs that an Archive with only unpushed commits just names."""
+    return _section(
+        "Commits that are missing here, but were on a remote. `git fetch` may get them",
+        [
+            f"{display_path(name)}: {commit}"
+            for name, commit in comparison.history.on_remote.items()
+        ],
+    )
+
+
 def _warnings(comparison: Comparison) -> list[str]:
     manifest, project = comparison.manifest, comparison.project
     history = comparison.history
@@ -339,6 +381,13 @@ def _warnings(comparison: Comparison) -> list[str]:
         lines.append(
             "No commit in the Archive is here. This seems to be a different Project, "
             "or one with a new history."
+        )
+    if history.base_missing:
+        lines += _section(
+            "The Archive has only the commits that were on no remote, and what they "
+            "build on isn't here. Until `git fetch` brings it, its commits can't be "
+            "listed",
+            history.base_missing,
         )
     if manifest.is_repository and not manifest.includes_history:
         lines.append(
