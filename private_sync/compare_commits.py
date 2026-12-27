@@ -269,7 +269,9 @@ class _HistoryComparer:
             changes = files / INDEX_CHANGES
             if checkout.head is None or not changes.exists():
                 continue
-            load_index(self._repository, checkout.head, files)  # Checks it.
+            # Checks it.
+            is_partial = self._record.is_partial
+            load_index(self._repository, checkout.head, files, is_partial=is_partial)
             intended = files / INTENT_TO_ADD
             names = intended.read_bytes() if intended.exists() else b""
             left_out = set(os.fsdecode(names).split("\0"))
@@ -308,6 +310,8 @@ class _HistoryComparer:
         if left:
             known = self._objects_here()
             objects = ("rev-list", "--objects", "--no-object-names")
+            # A partial clone lacks some, which can't be the staged content here.
+            objects += ("--missing=allow-any",)
             if tips:
                 known.update(
                     self._git(*objects, "--stdin", stdin=_lines(tips)).splitlines()

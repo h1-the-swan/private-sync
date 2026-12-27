@@ -261,3 +261,42 @@ def test_everything_at_once(
         git(main_copy, "fsck", "--no-dangling")
     assert "UU" in git(repo, "status", "--porcelain")
     assert not remote.was_contacted
+
+
+@pytest.mark.parametrize("options", KINDS.values(), ids=KINDS)
+def test_compare_an_incomplete_clone(
+    options: list[str],
+    clone: Callable[..., Path],
+    remote: Remote,
+    home: Path,
+    backups: Backups,
+) -> None:
+    repo = clone(*options)
+    key = ("--key", str(backups.key_file))
+    complete = remote.clone(home / "complete")
+    incomplete = remote.clone(home / "incomplete", *options)
+    before = tree_state(home / "complete"), tree_state(home / "incomplete")
+    archive = backups.run(repo).archive
+
+    for here in (complete, incomplete):
+        outcome = backups.outcome("compare", str(archive), str(here), *key)
+        assert outcome.code == 0
+        assert "Nothing that is compared is missing or different" in outcome.out
+
+    git(repo, "reset", "-q", "--soft", "HEAD~1")
+    git(repo, "commit", "-q", "-m", "own")
+    write(repo / "a.txt", "staged")
+    git(repo, "add", "a.txt")
+    (repo / "a.txt").unlink()
+    archive = backups.run(repo).archive
+    remote.trace.unlink(missing_ok=True)
+
+    for here in (complete, incomplete):
+        outcome = backups.outcome("compare", str(archive), str(here), *key)
+        assert outcome.code == 0
+        missing = outcome.section("Commits that are missing")
+        assert missing[0] == "main: 1 commit"
+        assert missing[1].endswith(" own")
+        assert outcome.section("Staged content") == ["main/a.txt"]
+    assert not remote.was_contacted
+    assert (tree_state(complete), tree_state(incomplete)) == before

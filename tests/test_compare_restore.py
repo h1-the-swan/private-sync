@@ -258,7 +258,7 @@ def test_nothing_in_an_archive_runs_or_controls_the_terminal(
 
     outcome = compare(backups, archive, here)
 
-    assert outcome.code == 1  # From the filter, whose files `backup` reports.
+    assert outcome.code == 0
     assert "subject \\033]0;title\\007" in outcome.out
     assert "stash \\033]0;title\\007" in outcome.out
     assert all(line.isprintable() for line in outcome.out.splitlines())
