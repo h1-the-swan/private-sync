@@ -817,3 +817,47 @@ def test_early_cut_off_saves_none_of_it(
     outcome = backups.restore(run.archive, tmp_path / "new")
     assert "Not in effect" not in outcome.out
     assert (tmp_path / "new" / "api" / "a.txt").read_text() == "staged"
+
+
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_object_formats(
+    object_format: str, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    repo = home / "new"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main", f"--object-format={object_format}")
+    write(repo / "a.txt", "a")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "first")
+    write(repo / "a.txt", "staged")
+    git(repo, "add", "a.txt")
+    write(repo / "later.txt", "")
+    git(repo, "add", "-N", "later.txt")
+
+    run = backups.run(repo)
+
+    assert run.code == 0
+    assert backups.restore(run.archive, tmp_path / "new").code == 0
+    unpacked = run.unpack(tmp_path / "unpacked")
+    for copy in (tmp_path / "new" / "new", unpacked.follow_instructions()):
+        assert status(copy) == status(repo)
+        assert git(copy, "show", ":a.txt") == "staged"
+
+
+def test_damaged_index_is_a_problem(
+    repo: Path, linked: Path, tmp_path: Path, backups: Backups
+) -> None:
+    write(repo / "a.txt", "staged")
+    git(repo, "add", "a.txt")
+    write(repo / ".git" / "worktrees" / "linked" / "index", "damaged")
+
+    run = backups.run(repo)
+
+    assert run.code == 1
+    assert "staged content of worktree linked isn't saved: " in run.out
+    assert backups.verify(run.archive).code == 1
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert outcome.code == 1
+    assert "staged content of worktree linked isn't saved: " in outcome.out
+    assert git(tmp_path / "new" / "api", "show", ":a.txt") == "staged"
+    assert (tmp_path / "new" / "linked" / "a.txt").read_text() == "a\n"

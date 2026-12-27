@@ -1,7 +1,7 @@
 # private-sync
 
 > **This version is being rebuilt.** It will save a whole Project as dated, encrypted
-> Archives, but it isn't finished. Stashes and some other git state aren't saved yet. Apart from [Built-in Ignores](#built-in-ignores),
+> Archives, but it isn't finished. Apart from [Built-in Ignores](#built-in-ignores),
 > [Rules](#rules), [Installation](#installation-editable), [Usage](#usage) and
 > [Development](#development), this page still describes version 0.1.0.
 
@@ -295,7 +295,7 @@ preview the whole repository, name the top directory of a checkout.
 | Layer | Contents |
 |---|---|
 | `unsaved` | modified files, and untracked files that aren't gitignored |
-| `history` | commits, refs, stashes and staged content. The size is an estimate |
+| `history` | commits, refs, stashes, staged content, operations in progress such as a rebase, git's config and hooks. The size is an estimate |
 | `small-private` | gitignored files that are text under 1 MB, or of any kind under 16 KB |
 | `everything-else` | any other file in the main checkout |
 | `extras` | any other file in a linked worktree, and anything [Rules](#rules) move here |
@@ -547,6 +547,7 @@ and also:
 - a file that changed while it was copied. The copy may mix old and new content
 - tracked files that go through a git filter, such as Git LFS. Only what git stores in their
   place is saved so far
+- git state other than the history that can't be read, such as a damaged index
 
 A file deleted before it could be copied is a note, and so is a database that the Cut-off
 leaves out. They don't change the exit code. So far, `backup` refuses shallow and
@@ -638,6 +639,10 @@ on the Target and temporary files in the cache directory. The next backup of the
 removes them, once that Target is available. If the cache directory was emptied in the
 meantime, delete the `.partial` file yourself. It can't be used.
 
+[`verify`](#verify) and [`restore`](#restore) stop in the same way. If `verify` is killed,
+what it had decrypted stays in the cache directory until the next `backup` or `verify`, which
+removes it.
+
 ### Verify
 
 ```bash
@@ -645,9 +650,10 @@ private-sync verify ARCHIVE --key private-sync-key.txt
 ```
 
 This unpacks an Archive to a temporary directory, compares every file with the checksums in
-its manifest, rebuilds the git history, runs `git fsck` on it and compares the refs. It
-leaves nothing behind. An Archive made with `encrypt = false` needs no `--key`. The key file
-can also be a pipe, such as `--key <(your-password-manager ...)`.
+its manifest, rebuilds the git history, runs `git fsck` on it and compares the refs. It also
+rebuilds the index of each checkout, and names operations such as a rebase that were in
+progress. It leaves nothing behind. An Archive made with `encrypt = false` needs no `--key`.
+The key file can also be a pipe, such as `--key <(your-password-manager ...)`.
 
 | Exit code | Meaning |
 |---|---|
@@ -681,6 +687,14 @@ exists. The Project goes into a directory of its own there, with the name it had
 - An absolute symlink that led into the Project now leads to the restored copy. All others are
   kept as they were, and those that lead outside the Project are listed. So are committed
   symlinks with an absolute path into the Project, because changing one would be an edit.
+- Stashes, staged files, deleted files and an unfinished merge, rebase, cherry-pick, revert,
+  bisect or `git am` are as they were, in every checkout. `git status` says the same as in the
+  original. If continuing a rebase runs programs that its todo list names in `exec` lines, the
+  output lists them.
+- Harmless git settings are applied. Hooks and other settings are put beside the Project,
+  [turned off](#git-settings-and-hooks).
+- Staged content of a worktree that wasn't restored, and detached commits of one, are kept
+  under refs that the output names.
 - An Archive without `history` gives directories with only the saved files, and names the
   commits they belong to.
 
@@ -696,9 +710,11 @@ and nothing beside it can be relied on.
 
 These differ from the original:
 
-- Remotes have no passwords or tokens. The upstream of each branch, stashes, staged content,
-  git's config and hooks aren't in Archives yet.
-- Files that were deleted without a commit are back.
+- Passwords and tokens in git's config aren't in an Archive. This covers those in URLs, and
+  settings such as `http.extraHeader`. The output names the settings.
+- Commits that only a reflog has aren't saved, and neither are the reflogs, apart from the
+  stash list.
+- Hooks and many git settings have no effect until you turn them on.
 - Directories can always be written to by you, also if they were read-only.
 - Files that ran with the rights of their owner or group (setuid and setgid) lose that.
 - Committed files without changes have the modification time of the restore. Files that go
@@ -707,6 +723,22 @@ These differ from the original:
 Restoring and verifying run nothing that is in the Archive, and use none of your git settings,
 hooks or filters. An Archive can still hold programs, as any repository can. If you don't know
 where one comes from, look at it before you use what is in it.
+
+#### Git Settings and Hooks
+
+An Archive can't show who made it, and hooks and many git settings run programs. `restore`
+applies only settings from a list of harmless ones, such as your name, the upstream of each
+branch, and remotes whose URLs git handles by itself. Everything else goes into a directory
+beside the Project, for example `~/restored/api-not-in-effect`:
+
+- `config`: the other settings, such as aliases, filters and `core.hooksPath`
+- `worktrees/<name>/config.worktree` and `main/config.worktree`: settings for one checkout
+- `hooks/`: the hooks
+- `info/attributes`: attributes for this repository alone, if they choose programs
+
+The output lists what is there and prints the commands that turn it on. They are also in
+`HOW-TO-TURN-ON.txt` in that directory. Read the files first, and delete the directory when
+you no longer need it. It doesn't change the exit code.
 
 ### Open an Archive by Hand
 
@@ -722,8 +754,14 @@ An Archive holds:
 
 - `main/` and `worktrees/<name>/`: the saved files of each checkout
 - `git/history.bundle`: a [git bundle](https://git-scm.com/docs/git-bundle) with every
-  branch, tag and other ref, and the commit of each detached HEAD
-- `RESTORE.md`: the commands that rebuild this Project with `git` and `tar`
+  branch, tag and other ref, the commit of each detached HEAD, all stashes and staged content
+- `git/config`, `git/hooks/` and `git/info/`: git's config without passwords, hooks, and the
+  files `exclude` and `attributes`
+- `git/main/` and `git/worktrees/<name>/`: what git knows of each checkout, such as which files
+  are staged or deleted, the output of `git status`, and the state of an unfinished merge or
+  rebase
+- `RESTORE.md`: the commands that rebuild this Project with `git` and `tar`. It says which
+  parts, such as git's config and hooks, they don't bring back
 - `NOT-INCLUDED.md`: what was left out, and why
 - `manifest.json`: the Layer, reason and SHA-256 checksum of each file, and the refs. Its
   schema is `schemas/private-sync-manifest.schema.json`

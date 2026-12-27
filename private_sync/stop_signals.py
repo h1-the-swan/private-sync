@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import signal
 import threading
 from collections.abc import Iterator
@@ -48,6 +49,9 @@ def stop_signals() -> Iterator[StopSignals]:
     A signal that is ignored, as `nohup` does, stays ignored.
     """
     signals = StopSignals()
+    # Python ignores an exception that a handler raises while it finalizes an object. It
+    # often does that when a signal arrives, so begin without garbage from earlier work.
+    gc.collect()
     previous = {}
     if threading.current_thread() is threading.main_thread():
         for number, default in _SIGNALS.items():

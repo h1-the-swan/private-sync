@@ -177,6 +177,9 @@ def _fill_checkout(
         commands.append(f"{git} read-tree HEAD")
     if path := saved(INDEX_CHANGES):
         commands.append(f"{git} update-index -z --index-info <{path}")
+    if saved(INTENT_TO_ADD):
+        # For now these are empty files in the index, whose content has to exist.
+        commands.append(f"{git} hash-object -w /dev/null >/dev/null")
     if commands:
         commands.append(f"{git} checkout-index --all --force --index --quiet")
     if path := saved(INTENT_TO_ADD):

@@ -68,6 +68,8 @@ binary in `tmp_path` and skip if it's missing.
   gets its name. From then on a signal, Ctrl-C included, is only recorded in
   `StopSignals.received`, which code that goes on to more work has to check, as deleting old
   Archives does through `should_stop`.
+- Python drops an exception that a signal handler raises while it finalizes an object, so
+  `stop_signals` collects garbage from earlier work first.
 - With `--multi-project`, `work_on_each` in `several_projects.py` uses a new `stop_signals` for
   each Project and checks `received` before the next. It catches every exception, so that one
   Project can't stop the others. `prepare_target` and `find_projects` come first and check
@@ -186,13 +188,16 @@ binary in `tmp_path` and skip if it's missing.
 - `create_backup` checks everything it can and makes the bundle before the first write to the
   Target. `writing_archive` renames the `.partial` file only after its context has ended
   without an error, and removes the Archive again if syncing its directory fails.
-- `--max-size` counts files and the finished bundle. The estimated history size isn't used,
-  because loose objects can take many times the space they need in a bundle.
+- `--max-size` counts files and everything saved of git, with the finished bundle. The
+  estimated history size isn't used, because loose objects can take many times the space
+  they need in a bundle.
 - `exclusive_run` in `exclusive_run.py` locks the Project with `flock` on a file in the cache
   directory. The file also lists the `.partial` files the run has created. Only those are
   removed after a killed run, so files of other users, Machines or Projects are never
   candidates. The file stays while a listed one can't be reached. Don't lock the `.partial`
   file itself: on SMB mounts Linux makes `flock` mandatory, and `age` couldn't write to it.
+- `private_directory` in the same module locks a file for each directory with decrypted
+  content. `backup` and `verify` remove those whose lock is free.
 - Closing a pipe waits until its buffer is written. After an error, `_Sink` in `archive.py`
   drops what gzip still writes and `_stop` in `encryption.py` kills `age` before closing its
   input. Otherwise a stop signal hangs on a Target that no longer responds.
@@ -222,10 +227,41 @@ binary in `tmp_path` and skip if it's missing.
   warning as a failure.
 - A detached HEAD is saved under a ref in `refs/private-sync/`, or a longer name if the source
   has refs there. `Head.saved_as` has the name.
-- `tests/test_backup_git.py` runs the commands in `RESTORE.md`. Keep each block runnable with
-  `sh` from the unpacked directory.
+- `tests/test_backup_git.py` and `tests/test_git_state.py` run the commands in `RESTORE.md`.
+  Keep each block runnable with `sh` from the unpacked directory.
 - Not saved yet: shallow and partial clones and damaged repositories are refused if the
   history is included, and nested repositories and files with a git filter are problems.
+
+### Git state beside the history (`saved_state.py`, `state_saver.py`, `state_restorer.py`, `git_settings.py`)
+
+- `saved_state.py` describes the files in `git/` and holds all their names. The manifest
+  reader accepts no others, and `state_saver.py` writes no others.
+- The index is saved as the changes from HEAD, in the format of `git update-index
+  --index-info`. That also covers conflicts, for which `git write-tree` fails. Objects that
+  the index or a state file needs get refs in `refs/private-sync/`, so the bundle has them.
+- `create_borrowing_repository` makes a second repository for new objects, which borrows
+  nothing. git sets the modification time of an existing object when it is about to write the
+  same one, also if it is borrowed.
+- Most git commands that read the index of a sparse checkout write tree objects into the
+  repository to expand it. `index_entries` uses `ls-files --sparse`, `_intended` uses
+  `git diff`, and `estimate_history_size` avoids `--indexed-objects` for such an index.
+- `git rev-list -g` doesn't fill in the fields of a reflog. Use `git log -g`. A `refs/stash`
+  without a reflog is saved as one stash.
+- git reads an intent-to-add entry as an empty file. `git reset -N` makes one, but not in a
+  bare repository, so `verify` only runs `load_index`.
+- `git update-index --index-info` skips a path in `.git` without an error. `load_index`
+  compares the result with what was asked for.
+- State files hold no paths of their own, but todo lists can hold commands. `operations` in
+  `saved_state.py` finds those for the output. git runs them only when the user continues.
+- `restore` applies only settings that `git_settings.py` lists, with values that match. Before
+  adding one, check that no value makes git run a program, read another file, or lose a
+  branch. Aliases can't be there, because `-c` in one sets anything. What isn't listed is put
+  beside the repository, turned off.
+- `without_secrets` cleans every setting before it is saved, also in an encrypted Archive.
+- What can't be saved of one Checkout is a problem. Stashes that can't be read stop the backup,
+  as a damaged history does.
+- `git status --porcelain=v2` of the original and the restored Checkout must be the same. The
+  tests compare them for each kind of state.
 
 ### Reading an Archive (`archive_reader.py`, `checked_archive.py`, `rebuild.py`, `restore.py`, `verify.py`)
 
@@ -242,8 +278,8 @@ binary in `tmp_path` and skip if it's missing.
   new field that is used as either needs such a check. Bring anything from an Archive through
   `printable` or `display_path` before printing it.
 - Everything git does with content from an Archive goes through `run_git(..., isolated=True)`,
-  which ignores the user's config, hooks, templates and filters. No setting from an Archive
-  goes into a rebuilt repository, apart from the names and URLs of remotes.
+  which ignores the user's config, hooks, templates and filters. A setting from an Archive
+  goes into a rebuilt repository only through `sort_settings` in `git_settings.py`.
 - `is_git_name` keeps files out of `.git`, and `_nested_place` in `restore.py` keeps worktrees
   out of git directories, where a file could become a hook.
 - `restore` works in the destination, because moving within a file system needs no extra room

@@ -1,5 +1,6 @@
 """`verify` and `restore` that are killed or told to stop."""
 
+import gc
 import os
 import shutil
 import signal
@@ -148,3 +149,26 @@ def test_files_of_a_running_check_are_left_alone(
     assert (process.returncode, err) == (0, "")
     assert out == outcome.out
     assert backups.leftovers() == []
+
+
+def test_garbage_from_before_cannot_swallow_a_signal(
+    archive: Path, backups: Backups
+) -> None:
+    # What a signal handler raises while Python finalizes an object is lost.
+    handlers = []
+
+    class Garbage:
+        def __init__(self) -> None:
+            self.itself = self
+
+        def __del__(self) -> None:
+            handlers.append(signal.getsignal(signal.SIGTERM))
+
+    gc.collect()
+    gc.disable()
+    try:
+        Garbage()
+        assert backups.verify(archive).code == 0
+    finally:
+        gc.enable()
+    assert handlers == [signal.SIG_DFL]
