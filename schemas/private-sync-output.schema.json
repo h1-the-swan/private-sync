@@ -231,7 +231,7 @@
           "$ref": "#/$defs/history_form"
         },
         "git_lfs": {
-          "description": "The Git LFS objects that the history has with the Cut-off `history`, because commits on no remote, stashes or staged content need them. null without Git LFS. `layers` counts them in `history`. With a later Cut-off, the history leaves out those that the backup has as a file, so the `size` in `cut_offs` can be less than the sum of the Layers",
+          "description": "The Git LFS objects that the history has with the Cut-off `history`, because commits on no remote, stashes or staged content need them, also in nested repositories. null without Git LFS. `layers` counts them in `history`. With a later Cut-off, the history leaves out those that the backup has as a file, so the `size` in `cut_offs` can be less than the sum of the Layers",
           "type": [
             "object",
             "null"
