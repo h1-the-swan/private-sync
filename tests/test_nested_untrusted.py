@@ -221,3 +221,32 @@ def test_text_cannot_control_the_terminal(
     environment = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
     # A path that became a command of its own would fail.
     subprocess.run(["sh", "-eu", str(script)], env=environment, check=True)
+
+
+@pytest.mark.parametrize("is_a_remote", [False, True])
+def test_remote_name_that_git_takes_for_an_option(
+    is_a_remote: bool,
+    repo: Path,
+    forgery: Forgery,
+    tmp_path: Path,
+    backups: Backups,
+) -> None:
+    ran = tmp_path / "ran"
+    program = write(tmp_path / "program", f"#!/bin/sh\ntouch {ran}\n")
+    program.chmod(0o755)
+    name = f"--upload-pack={program}"
+
+    def change(nested: dict) -> None:
+        nested["git"]["promisors"] = [name]
+        if is_a_remote:
+            url = nested["git"]["remotes"][0]["url"]
+            nested["git"]["remotes"].append({"name": name, "url": url})
+
+    change_nested(forgery, change)
+
+    outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
+
+    assert outcome.code == 1
+    script = next((tmp_path / "new").glob("*.sh"))
+    subprocess.run(["sh", str(script)], capture_output=True)
+    assert not ran.exists()

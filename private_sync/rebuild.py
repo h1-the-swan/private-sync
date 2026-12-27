@@ -132,10 +132,14 @@ def rebuild_repository(
     )
     if record.leaves_out_pushed:
         known = run_git(directory, "remote", isolated=True).split("\n")
+        # These names end up in commands for the user, so take only those of remotes
+        # that git has accepted here.
+        record = replace(
+            record, promisors=[name for name in record.promisors if name in known]
+        )
         for name in record.promisors:
-            if name in known:
-                key = f"remote.{name}.promisor"
-                run_git(directory, "config", key, "true", isolated=True)
+            key = f"remote.{name}.promisor"
+            run_git(directory, "config", key, "true", isolated=True)
     return RebuiltRepository(directory, record, set_aside, problems, lacking)
 
 

@@ -56,10 +56,14 @@ class Incomplete:
     def commands(self) -> list[list[str]]:
         # git keeps a filter in the config once it has fetched a single file by itself.
         fetch = ["git", "-C", str(self.git_directory), "fetch", "--no-filter"]
+        # The names come from an Archive, and git allows one that looks like an option.
         return [
             # A single command would leave out files of the commits in between.
-            *([*fetch, "--refetch", name] for name in self.remotes),
-            *([*fetch, f"--depth={WHOLE_HISTORY}", name] for name in self.remotes),
+            *([*fetch, "--refetch", "--", name] for name in self.remotes),
+            *(
+                [*fetch, f"--depth={WHOLE_HISTORY}", "--", name]
+                for name in self.remotes
+            ),
             *(missing.command for missing in self.missing),
         ]
 

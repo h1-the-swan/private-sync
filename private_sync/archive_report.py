@@ -14,6 +14,7 @@ from pathlib import Path
 from private_sync.compare import Comparison, RepositoryComparison
 from private_sync.compare_commits import MissingRef
 from private_sync.compare_files import Difference, Status
+from private_sync.git_settings import is_harmless_url
 from private_sync.grouped_paths import group_paths
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
 from private_sync.missing_content import for_people
@@ -214,8 +215,9 @@ def _missing_base(title: str, manifest: Manifest, missing: BaseMissing) -> list[
         lines.append(f"  and {len(missing.commits) - _MAX_ITEMS:,} more")
     lines.append("Clone the remote, and run this again with --history-from base.git")
     lines += [
-        f"  git clone --mirror {shell_word(url)} base.git"
+        f"  git clone --mirror -- {shell_word(url)} base.git"
         for _, url in sorted(remotes.items())
+        if is_harmless_url(url)
     ]
     lines.append(
         "Any other clone with these commits will do. If the remote has removed a "

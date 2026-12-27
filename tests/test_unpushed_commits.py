@@ -149,7 +149,7 @@ def test_restore_without_the_remote(
     assert (restored / "own.txt").read_text() == "edited\n"
     assert (tmp_path / "new" / "elsewhere" / "new.txt").exists()
     url = remote.path.as_uri()
-    assert f"git clone --mirror {url}" in outcome.out
+    assert f"git clone --mirror -- {url}" in outcome.out
     assert "--history-from" in outcome.out
     # What the saved commits build on.
     assert git(repo, "rev-parse", "origin/main").strip() in outcome.out
@@ -405,3 +405,21 @@ def test_compare(repo: Path, remote: Remote, home: Path, backups: Backups) -> No
     assert outcome.code == 1
     assert "`git fetch`" in outcome.out
     assert "Unsaved edits" in outcome.out
+
+
+@pytest.mark.parametrize("url", ["--upload-pack=touch evil", "ext::sh -c evil"])
+def test_url_that_names_a_program_is_not_in_a_command(
+    url: str, repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    config = f'path = "{backups.target}"\nencrypt = false'
+    backups.configure(config, public_key="")
+    backups.save_only_unpushed("~/repo")
+    forgery = Forgery(backups.run(repo).archive)
+    forgery.change_manifest(lambda it: it["git"]["remotes"][0].update(url=url))
+
+    outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
+
+    assert outcome.code == 1
+    assert "--history-from" in outcome.out
+    commands = [line for line in outcome.out.split("\n") if "git clone" in line]
+    assert not any("evil" in line for line in commands)
