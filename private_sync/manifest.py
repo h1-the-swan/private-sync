@@ -119,6 +119,8 @@ def _git(backup: Backup, git: GitRecord) -> dict:
         ],
         "stashes": [_stash(stash) for stash in git.stashes],
         "settings_without_secrets": git.without_secrets,
+        "is_shallow": git.is_shallow,
+        "is_partial": git.is_partial,
         "bundle": bundle
         and {"path": BUNDLE, "size": bundle.size, "sha256": bundle.sha256},
         "files": [

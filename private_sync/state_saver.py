@@ -280,6 +280,8 @@ class _CheckoutSaver:
         if all(problem.code != GIT_FAILED for problem in self._scan.problems):
             status = run_git(
                 self._scan.root, "status", "--porcelain=v2", "--branch",
+                # Finding renames can need objects that only the remote has.
+                *(["--no-renames"] if self._saver.record.is_partial else []),
                 # A damaged submodule makes `git status` fail.
                 "--ignore-submodules=all",
                 settings=without_filters(self._scan.filters),
@@ -336,7 +338,9 @@ class _CheckoutSaver:
             for entry in changes
             if entry.mode not in (_REMOVED, _SUBMODULE) and entry.path not in intended
         }
-        if len(self._existing({name.encode() for name in added})) != len(added):
+        is_partial = self._saver.record.is_partial  # The remote has the rest.
+        found = self._existing({name.encode() for name in added})
+        if len(found) != len(added) and not is_partial:
             raise GitError("the repository lacks some of it")
         run = self._saver.write_object
         if any(entry.stage for entry in entries):

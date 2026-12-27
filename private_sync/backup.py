@@ -28,6 +28,7 @@ from private_sync.git_history import (
     create_borrowing_repository,
     create_bundle,
     read_git_record,
+    save_object_files,
 )
 from private_sync.git_status import GitError
 from private_sync.history import directory_size
@@ -216,7 +217,11 @@ def _save_history(
         create_borrowing_repository(plan.project, record, repository, written)
         git_files.mkdir()
         save_git_state(plan, record, repository, written, git_files)
-        create_bundle(repository, record, temporary / BUNDLE)
+        if record.is_incomplete:
+            project = plan.project
+            save_object_files(project, record, repository, written, git_files)
+        else:
+            create_bundle(repository, record, temporary / BUNDLE)
         return record, git_files
     except GitError as exc:
         if not includes_history:

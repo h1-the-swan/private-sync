@@ -1330,6 +1330,10 @@
           "description": "Tracked and without changes, but git stores what a filter makes of it, such as that of Git LFS"
         },
         {
+          "const": "remote-only",
+          "description": "Tracked and without changes, but this is a partial clone that doesn't have its content in the history"
+        },
+        {
           "const": "gitignored",
           "description": "Ignored by git, so git has no copy"
         },

@@ -283,7 +283,7 @@ def test_what_is_not_saved_of_git_is_listed(
 
 
 @pytest.mark.parametrize("option", ["--depth=1", "--filter=blob:none"])
-def test_incomplete_clone_is_refused(
+def test_incomplete_clone_without_its_history(
     option: str, home: Path, tmp_path: Path, backups: Backups
 ) -> None:
     source = make_repo(tmp_path / "source", {"a.txt": "a"})
@@ -292,8 +292,6 @@ def test_incomplete_clone_is_refused(
     repo = home / "repo"
     git(tmp_path, "clone", "-q", option, source.as_uri(), str(repo))
     write(repo / "new.txt", "new")
-
-    assert "shallow or partial clone" in backups.fail(repo)
 
     run = backups.run(repo, "--through", "unsaved")
     assert run.code == 0

@@ -402,16 +402,18 @@ def test_history_is_an_estimate_of_all_refs_and_stashes(
     assert "estimate" in after.out
 
 
-def test_shallow_clone_counts_its_git_directory(tmp_path: Path, preview) -> None:
-    source = make_repo(tmp_path / "source", {"a.txt": 1})
+def test_shallow_clone_counts_the_files_with_its_objects(
+    tmp_path: Path, preview
+) -> None:
+    source = make_repo(tmp_path / "source", {"a.txt": os.urandom(300 * KB)})
     clone = tmp_path / "clone"
     git(tmp_path, "clone", "-q", "--depth=1", source.as_uri(), str(clone))
-    write(clone / ".git" / "unrelated", 300 * KB)
+    write(clone / ".git" / "unrelated", 300 * KB)  # A backup doesn't copy it.
 
     result = preview(clone)
 
     assert result.code == 0
-    assert float(result.layer("history")[1].strip("~ KB")) >= 300
+    assert 300 <= float(result.layer("history")[1].strip("~ KB")) < 310
 
 
 def test_partial_clone_is_previewed_without_fetching(tmp_path: Path, preview) -> None:

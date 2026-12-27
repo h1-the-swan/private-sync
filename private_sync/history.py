@@ -4,9 +4,34 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection
+from enum import StrEnum
 from pathlib import Path
 
 from private_sync.git_status import index_entries, run_git
+from private_sync.object_files import (
+    MAY_LACK_OBJECTS,
+    find_object_files,
+    is_partial_clone,
+    is_shallow_clone,
+    object_directories,
+)
+
+
+class HistoryForm(StrEnum):
+    """How an Archive holds the history. The values are used in the JSON output."""
+
+    BUNDLE = "bundle"
+    # Of a shallow or partial clone, which a bundle can't represent.
+    OBJECT_FILES = "object-files"
+
+
+def history_form(git_directory: Path) -> HistoryForm:
+    """Raises GitError."""
+    if is_shallow_clone(git_directory) or is_partial_clone(
+        object_directories(git_directory)
+    ):
+        return HistoryForm.OBJECT_FILES
+    return HistoryForm.BUNDLE
 
 
 def count_unpushed_commits(git_directory: Path) -> int:
@@ -30,15 +55,19 @@ def count_unpushed_commits(git_directory: Path) -> int:
     return int(count)
 
 
-def estimate_history_size(git_directory: Path, leave_out: Collection[Path] = ()) -> int:
+def estimate_history_size(git_directory: Path, form: HistoryForm) -> int:
     """Estimated bytes for all refs and stashes, and the HEAD and staged content of
-    every Checkout. Raises GitError.
-
-    The git directory of a shallow or partial clone is measured instead, because a
-    bundle can't represent it. `leave_out` is as for `directory_size`.
+    every Checkout. Raises GitError, also if git can't find all of it.
     """
-    if is_incomplete_clone(git_directory):
-        return directory_size(git_directory, leave_out)
+    size = _size_of_objects(git_directory, form)
+    if form is HistoryForm.OBJECT_FILES:
+        directories = object_directories(git_directory)
+        return sum(file.size for file in find_object_files(directories))
+    return size
+
+
+def _size_of_objects(git_directory: Path, form: HistoryForm) -> int:
+    """The size that git needs for each object that is saved, once for each."""
     stashes = run_git(git_directory, "rev-list", "-g", "--ignore-missing", "refs/stash")
     indexed, staged = ["--indexed-objects"], ""
     directories = [git_directory, *(git_directory / "worktrees").glob("*")]
@@ -52,17 +81,21 @@ def estimate_history_size(git_directory: Path, leave_out: Collection[Path] = ())
             if not entry.is_submodule
         }
         indexed, staged = [], "".join(f"{name}\n" for name in sorted(names))
+    options, settings = ["--use-bitmap-index"], {}
+    if form is HistoryForm.OBJECT_FILES:
+        options, settings = ["--missing=allow-promisor"], MAY_LACK_OBJECTS
     # --all and --indexed-objects cover the HEAD and index of every Checkout.
     size = run_git(
         git_directory,
         "rev-list",
         "--disk-usage",
         "--objects",
-        "--use-bitmap-index",
+        *options,
         "--all",
         *indexed,
         "--stdin",
         stdin=(stashes + staged).encode(),
+        settings=settings,
     )
     return int(size)
 
@@ -74,13 +107,6 @@ def _has_sparse_index(git_directory: Path) -> bool:
         return b"sdir" in (git_directory / "index").read_bytes()
     except OSError:
         return False
-
-
-def is_incomplete_clone(git_directory: Path) -> bool:
-    """Whether this is a shallow or partial clone, which lacks some objects."""
-    if (git_directory / "shallow").exists():
-        return True
-    return any((git_directory / "objects" / "pack").glob("*.promisor"))
 
 
 def directory_size(directory: Path, leave_out: Collection[Path] = ()) -> int:

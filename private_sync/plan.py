@@ -15,9 +15,11 @@ from private_sync.checkout import (
 )
 from private_sync.git_status import GitError
 from private_sync.history import (
+    HistoryForm,
     count_unpushed_commits,
     directory_size,
     estimate_history_size,
+    history_form,
 )
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.old_ignore_file import unused_file_message
@@ -47,7 +49,8 @@ class LayerTotal:
 class Plan:
     """The content of a Project by Layer, over all its Checkouts.
 
-    `history_size` is an estimate in bytes, and None for a plain directory.
+    `history_form` is how a backup saves the history, and `history_size` is an estimate
+    in bytes. Both are None for a plain directory.
     `unpushed_commits` is None if git couldn't count them. `problems` are about the
     Project as a whole, and each Checkout has its own as well.
     """
@@ -55,6 +58,7 @@ class Plan:
     project: Project
     rules: Rules
     checkouts: list[CheckoutScan]
+    history_form: HistoryForm | None = None
     history_size: int | None = None
     unpushed_commits: int | None = None
     problems: list[Notice] = field(default_factory=list)
@@ -158,8 +162,10 @@ def _add_history(plan: Plan, git_directory: Path, checkouts: list[Path]) -> None
     )
     if not main_failed:
         try:
+            form = history_form(git_directory)
             plan.unpushed_commits = count_unpushed_commits(git_directory)
-            plan.history_size = estimate_history_size(git_directory, checkouts)
+            plan.history_size = estimate_history_size(git_directory, form)
+            plan.history_form = form
             return
         except GitError as exc:
             plan.problems.append(git_failure(exc))

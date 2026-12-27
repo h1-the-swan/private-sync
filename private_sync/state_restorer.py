@@ -29,6 +29,7 @@ from private_sync.git_settings import (
 from private_sync.git_status import (
     GitError,
     IndexEntry,
+    all_objects,
     filter_attributes,
     index_entries,
     run_git,
@@ -169,10 +170,14 @@ def restore_stashes(directory: Path, stashes: list[Stash]) -> None:
 # doesn't exist if nothing could be saved.
 
 
-def load_index(directory: Path, head: Head, files: Path) -> list[IndexEntry]:
+def load_index(
+    directory: Path, head: Head, files: Path, *, is_partial: bool = False
+) -> tuple[list[IndexEntry], set[str]]:
     """Fill the index of a Checkout, or of a bare repository to try it out.
 
-    Raises GitError if git refuses it, or if content is missing.
+    Returns its entries, and the paths whose content is missing, which is possible only
+    with `is_partial`. Raises GitError if git refuses the index, or if content is
+    missing from the history of a complete repository.
     """
     run_git(directory, "read-tree", head.commit or "--empty", isolated=True)
     changes = _read(files / INDEX_CHANGES)
@@ -194,23 +199,30 @@ def load_index(directory: Path, head: Head, files: Path) -> list[IndexEntry]:
     if not listed <= {entry.path for entry in entries}:
         raise GitError("the lists of staged files in the Archive don't agree")
     intended = set(_paths(files / INTENT_TO_ADD))
-    blobs = sorted(
-        {
-            entry.object_id
-            for entry in entries
-            if not entry.is_submodule and entry.path not in intended
-        }
-    )
+    blobs = {
+        entry.object_id
+        for entry in entries
+        if not entry.is_submodule and entry.path not in intended
+    }
+    if is_partial:
+        missing = blobs - all_objects(directory, isolated=True)
+    else:
+        missing = _without_blob(directory, sorted(blobs))
+    if missing and not is_partial:
+        raise GitError("the history lacks some of the staged content")
+    return entries, {entry.path for entry in entries if entry.object_id in missing}
+
+
+def _without_blob(directory: Path, ids: list[str]) -> set[str]:
     answers = run_git(
         directory,
         "cat-file",
         "--batch-check=%(objecttype)",
-        stdin="".join(f"{blob}\n" for blob in blobs).encode(),
+        stdin="".join(f"{name}\n" for name in ids).encode(),
         isolated=True,
     )
-    if any(answer != "blob" for answer in answers.splitlines()):
-        raise GitError("the history lacks some of the staged content")
-    return entries
+    found = zip(ids, answers.splitlines(), strict=True)
+    return {name for name, answer in found if answer != "blob"}
 
 
 def _staged(changes: bytes) -> Iterator[tuple[str, str, int, str]]:
@@ -223,14 +235,24 @@ def _staged(changes: bytes) -> Iterator[tuple[str, str, int, str]]:
             yield mode, object_id, int(stage), path
 
 
-def check_out(place: Path, head: Head, files: Path, saved: Collection[str]) -> None:
+def check_out(
+    place: Path,
+    head: Head,
+    files: Path,
+    saved: Collection[str],
+    *,
+    is_partial: bool = False,
+) -> list[str]:
     """Fill the index and the empty directory of a Checkout.
 
     `saved` are the paths of files that the Archive has a copy of. Those are left out
-    here, as are files that weren't there when the Archive was made.
+    here, as are files that weren't there when the Archive was made. Returns the paths
+    of files that should be there, but whose content a partial clone doesn't have.
     """
-    entries = load_index(place, head, files)
+    entries, missing = load_index(place, head, files, is_partial=is_partial)
     left_out = {*saved, *_paths(files / NOT_ON_DISK), *_paths(files / INTENT_TO_ADD)}
+    lacking = sorted(missing - left_out)
+    left_out |= missing
     _change_index(
         place,
         [
@@ -250,6 +272,7 @@ def check_out(place: Path, head: Head, files: Path, saved: Collection[str]) -> N
         _change_index(
             place, _paths(files / name), "update-index", "-z", f"--{name}", "--stdin"
         )
+    return lacking
 
 
 def accept_filtered(place: Path, files: Path, saved: Collection[str]) -> None:

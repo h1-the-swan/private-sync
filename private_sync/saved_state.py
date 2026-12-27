@@ -3,6 +3,10 @@
 There, `config`, `info/` and `hooks/` are those of the repository. Each Checkout has a
 directory of its own with the same name as the one for its files. The lists of paths in
 it end each path with a NUL.
+
+The history is in `history.bundle`. For a shallow or partial clone, `objects/`,
+`shallow` and `packed-refs` take its place, with the same names and content as in a git
+directory.
 """
 
 from __future__ import annotations

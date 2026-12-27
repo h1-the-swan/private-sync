@@ -58,6 +58,8 @@ class GitState(StrEnum):
     CLEAN = "tracked and unchanged"
     # git stores what a filter makes of the file, which can be a mere reference to it.
     FILTERED = "tracked and unchanged, but git stores it through a filter"
+    # As in a partial clone, which gets such content when it needs it.
+    REMOTE_ONLY = "tracked and unchanged, but only a remote has it"
     GITIGNORED = "gitignored"
     NO_GIT = "no git state"
     # The outer repository reports a nested repository or submodule as one entry.
@@ -70,6 +72,10 @@ _UNSAVED_STATES = (
     GitState.UNTRACKED,
     GitState.POSSIBLY_MODIFIED,
 )
+
+# Files that git tracks, though the history here doesn't have their content. Someone
+# chose to track them, so a name that is usually not worth saving doesn't count.
+_ONLY_ON_DISK = (GitState.FILTERED, GitState.REMOTE_ONLY)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,8 +124,7 @@ def assign(facts: FileFacts) -> Assignment:
         return assign_by_rule(facts.rule)
     if state in _UNSAVED_STATES:
         return Assignment(UNSAVED.name, state.value)
-    # Someone chose to track a filtered file, which its name alone doesn't outweigh.
-    if facts.built_in_ignore is not None and state is not GitState.FILTERED:
+    if facts.built_in_ignore is not None and state not in _ONLY_ON_DISK:
         return built_in_assignment(facts.built_in_ignore)
     if state is GitState.NESTED:
         return Assignment(UNSAVED.name, state.value)

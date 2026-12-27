@@ -233,6 +233,8 @@
         "remotes",
         "stashes",
         "settings_without_secrets",
+        "is_shallow",
+        "is_partial",
         "bundle",
         "files"
       ],
@@ -281,6 +283,14 @@
         },
         "bundle": {
           "$ref": "#/$defs/bundle"
+        },
+        "is_shallow": {
+          "title": "Whether the repository was a shallow clone. Its object files are then in place of a bundle",
+          "type": "boolean"
+        },
+        "is_partial": {
+          "title": "The same for a partial clone, which lacks objects that its remote has",
+          "type": "boolean"
         },
         "files": {
           "title": "The other files of git in the Archive. Empty if the Cut-off leaves the history out",

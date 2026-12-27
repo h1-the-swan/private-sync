@@ -8,10 +8,11 @@ from pathlib import Path
 from private_sync.archive_reader import ArchiveError, NoSpaceError
 from private_sync.checked_archive import open_archive
 from private_sync.exclusive_run import private_directory
+from private_sync.git_history import check_objects
 from private_sync.git_settings import read_settings
 from private_sync.git_status import GitError
 from private_sync.manifest_reader import Manifest
-from private_sync.rebuild import check_objects, rebuild_repository
+from private_sync.rebuild import rebuild_repository
 from private_sync.saved_state import (
     STATE,
     WORKTREE_CONFIG,
@@ -57,11 +58,18 @@ def verify_archive(archive: Path, private_key_file: Path | None) -> Verification
             if checked.manifest.includes_history:
                 repository = temporary / "repository.git"
                 result.problems = rebuild_repository(checked, repository).problems
-                result.odd_objects = check_objects(repository)
+                record = checked.manifest.git
+                assert record is not None
+                result.odd_objects = check_objects(repository, record)
                 for checkout in checked.manifest.checkouts:
                     files = root / git_files_directory(checkout.directory)
                     if checkout.head is not None:
-                        load_index(repository, checkout.head, files)
+                        load_index(
+                            repository,
+                            checkout.head,
+                            files,
+                            is_partial=record.is_partial,
+                        )
                     if (files / WORKTREE_CONFIG).exists():
                         read_settings(files / WORKTREE_CONFIG, isolated=True)
                     found = operations(files / STATE)

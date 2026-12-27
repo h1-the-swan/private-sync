@@ -419,6 +419,19 @@ def lfs_files_without_changes(
     }
 
 
+def all_objects(repo_path: Path, *, isolated: bool = False) -> set[str]:
+    """The ids of all objects in a repository.
+
+    In a partial clone, asking for a single object that is missing makes git try to
+    fetch it, and fail because it may not.
+    """
+    output = run_git(
+        repo_path, "cat-file", "--batch-all-objects", "--unordered",
+        "--batch-check=%(objectname)", isolated=isolated,
+    )  # fmt: skip
+    return set(output.split())
+
+
 def _blob(repo_path: Path, object_id: str) -> bytes:
     return os.fsencode(run_git(repo_path, "cat-file", "blob", object_id))
 
@@ -496,6 +509,16 @@ def remote_urls(repo_path: Path) -> dict[str, str]:
         key.removeprefix("remote.").removesuffix(".url"): without_credentials(values[0])
         for key, values in _config_values(repo_path, r"^remote\..*\.url$").items()
     }
+
+
+def promisor_remotes(repo_path: Path) -> list[str]:
+    """The remotes that a partial clone can get missing objects from, by name."""
+    values = _config_values(repo_path, r"^remote\..*\.promisor$")
+    return sorted(
+        key.removeprefix("remote.").removesuffix(".promisor")
+        for key, found in values.items()
+        if found[-1].lower() not in ("false", "no", "off", "0")
+    )
 
 
 def without_credentials(url: str) -> str:

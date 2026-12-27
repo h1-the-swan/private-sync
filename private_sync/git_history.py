@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from private_sync.git_status import GitError, remote_urls, run_git
-from private_sync.history import is_incomplete_clone
-from private_sync.paths import quote_path
+from private_sync.git_status import GitError, promisor_remotes, remote_urls, run_git
+from private_sync.object_files import (
+    MAY_LACK_OBJECTS,
+    OBJECTS,
+    PACKED_REFS,
+    SHALLOW,
+    borrow_objects,
+    copy_object_files,
+    is_partial_clone,
+    is_shallow_clone,
+    object_directories,
+)
 from private_sync.project import Project
 
 # Where a bundle keeps commits that no ref of the source leads to.
@@ -18,6 +28,13 @@ _STASH = "refs/stash"
 # What an ExtraRef stands for if it holds staged content.
 INDEX = "index"
 _BROKEN_REF = "ignoring broken ref"
+
+# What `git fsck` prints about an object that is all there, but breaks a rule of git's
+# format. Old programs made such objects, and they are in the history of some projects.
+_ODD_OBJECT = re.compile(r"(error|warning) in \w+ [0-9a-f]+: |notice: ")
+# The parts of its exit code for bad objects, alone and in a pack. Another part stands
+# for objects that are missing.
+_BAD_OBJECTS = 1 | 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +88,10 @@ class GitRecord:
     maps names to other names. `worktree_heads` is by git's name for the worktree, and
     includes missing ones. `remotes` maps names to URLs without credentials.
 
+    `is_shallow` and `is_partial` say that the repository is a clone that lacks some of
+    the history, so that an Archive has copies of git's own files in place of a bundle.
+    `promisors` are the remotes that have the rest of a partial clone.
+
     `stashes` starts with the newest. `checkout_refs` is by git's name for the worktree,
     with None for the main checkout. `without_secrets` names the settings that lost a
     password or token. `extra` is where the names of refs start that only the bundle
@@ -87,6 +108,19 @@ class GitRecord:
     checkout_refs: dict[str | None, list[ExtraRef]] = field(default_factory=dict)
     without_secrets: list[str] = field(default_factory=list)
     extra: str = _EXTRA_REFS
+    is_shallow: bool = False
+    is_partial: bool = False
+    promisors: list[str] = field(default_factory=list)
+
+    @property
+    def is_incomplete(self) -> bool:
+        return self.is_shallow or self.is_partial
+
+    @property
+    def clone_kind(self) -> str:
+        """What an incomplete clone is, for people."""
+        kinds = {"shallow": self.is_shallow, "partial": self.is_partial}
+        return " and ".join(name for name, applies in kinds.items() if applies)
 
     @property
     def extra_refs(self) -> dict[str, str]:
@@ -144,6 +178,9 @@ def read_git_record(project: Project) -> GitRecord:
         worktree_heads=_read_worktree_heads(project, directory, extra),
         remotes=remote_urls(directory),
         extra=extra,
+        is_shallow=is_shallow_clone(directory),
+        is_partial=is_partial_clone(object_directories(directory)),
+        promisors=promisor_remotes(directory),
     )
 
 
@@ -230,12 +267,7 @@ def create_bundle(repository: Path, record: GitRecord, bundle: Path) -> bool:
     refs = record.refs | record.extra_refs
     if not refs:
         return False
-    # In this one file, names that differ only in case can't clash on any file system.
-    packed = "".join(f"{object_id} {name}\n" for name, object_id in refs.items())
-    (repository / "packed-refs").write_bytes(os.fsencode(packed))
-    head = record.head
-    content = f"ref: {head.branch}\n" if head.branch else f"{head.commit}\n"
-    (repository / "HEAD").write_bytes(os.fsencode(content))
+    _write_refs(repository, record)
     # Replacement objects are saved as refs, and mustn't stand in for the real ones.
     run_git(
         repository,
@@ -257,6 +289,65 @@ def create_bundle(repository: Path, record: GitRecord, bundle: Path) -> bool:
     return True
 
 
+def packed_refs(record: GitRecord) -> bytes:
+    """All refs of a record as git's own file `packed-refs`.
+
+    In this one file, names that differ only in case can't clash on any file system.
+    """
+    refs = record.refs | record.extra_refs
+    lines = [f"{object_id} {name}\n" for name, object_id in sorted(refs.items())]
+    return os.fsencode("".join(lines))
+
+
+def _write_refs(repository: Path, record: GitRecord) -> None:
+    (repository / PACKED_REFS).write_bytes(packed_refs(record))
+    head = record.head
+    content = f"ref: {head.branch}\n" if head.branch else f"{head.commit}\n"
+    (repository / "HEAD").write_bytes(os.fsencode(content))
+
+
+def save_object_files(
+    project: Project, record: GitRecord, repository: Path, written: Path, into: Path
+) -> None:
+    """Copy the files that hold the objects of an incomplete clone, and list its refs.
+
+    `repository` and `written` are from `create_borrowing_repository`, and `into` is an
+    existing directory. What was copied is then checked, because the source may have
+    changed meanwhile. Raises GitError if anything is damaged or missing.
+    """
+    source = project.git_directory
+    assert source is not None
+    if record.is_shallow:
+        # First, so that a fetch meanwhile leaves more objects than this asks for.
+        shutil.copyfile(source / SHALLOW, into / SHALLOW)
+        shutil.copyfile(into / SHALLOW, repository / SHALLOW)
+    directories = [*object_directories(source), written / OBJECTS]
+    copy_object_files(directories, into / OBJECTS)
+    (into / PACKED_REFS).write_bytes(packed_refs(record))
+    borrow_objects(repository, [into / OBJECTS])
+    _write_refs(repository, record)
+    check_objects(repository, record)
+
+
+def check_objects(directory: Path, record: GitRecord) -> str | None:
+    """Run `git fsck` on a repository made from a record or an Archive.
+
+    Returns what git says about objects that are whole but break a rule of its format.
+    Raises GitError if something is damaged or missing.
+    """
+    try:
+        run_git(
+            directory, "fsck", "--full", "--no-dangling", "--no-progress",
+            isolated=True, settings=MAY_LACK_OBJECTS if record.is_partial else {},
+        )  # fmt: skip
+    except GitError as exc:
+        is_whole = exc.exit_code is not None and not exc.exit_code & ~_BAD_OBJECTS
+        if is_whole and all(map(_ODD_OBJECT.match, exc.output.splitlines())):
+            return exc.output
+        raise
+    return None
+
+
 def create_borrowing_repository(
     project: Project, record: GitRecord, repository: Path, written: Path
 ) -> None:
@@ -268,13 +359,6 @@ def create_borrowing_repository(
     """
     source = project.git_directory
     assert source is not None
-    if is_incomplete_clone(source):
-        raise GitError(
-            "this is a shallow or partial clone, which lacks some of the history. "
-            "private-sync can't save the history of one yet. `git fetch --unshallow`, "
-            "or a full clone, gives a copy that it can save. `--through unsaved` "
-            "leaves the history out"
-        )
     for directory in (repository, written):
         directory.mkdir()
         run_git(
@@ -288,15 +372,4 @@ def create_borrowing_repository(
             "--template=",
             f"--object-format={record.object_format}",
         )
-    # git ignores relative paths in the alternates of alternates, and stops after a few
-    # levels, so list everything that the source uses. git prints and reads the paths
-    # in the same quoted form.
-    objects = run_git(source, "rev-parse", "--git-path", "objects").removesuffix("\n")
-    used = (os.path.realpath(source / objects), str(written / "objects"))
-    lines = [quote_path(path) for path in used]
-    for line in run_git(source, "count-objects", "-v").split("\n"):
-        if line.startswith("alternate: "):
-            lines.append(line.removeprefix("alternate: "))
-    info = repository / "objects" / "info"
-    info.mkdir(exist_ok=True)
-    (info / "alternates").write_text("\n".join(lines) + "\n")
+    borrow_objects(repository, [*object_directories(source), written / OBJECTS])

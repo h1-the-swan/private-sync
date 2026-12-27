@@ -123,9 +123,10 @@ def test_very_large_history(tmp_path: Path, preview) -> None:
     source = make_repo(tmp_path / "source", {"a": 1})
     clone = tmp_path / "clone"
     git(tmp_path, "clone", "-q", "--depth=1", source.as_uri(), str(clone))
-    write_sparse(clone / ".git" / "large", 499)
+    pack = clone / ".git" / "objects" / "pack" / f"pack-{'0' * 40}.pack"
+    write_sparse(pack, 499)
     before = preview(clone)
-    write_sparse(clone / ".git" / "large", 501)
+    write_sparse(pack, 501)
 
     result = preview(clone)
 

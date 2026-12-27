@@ -7,24 +7,17 @@ gets only settings that can't make git run a program.
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.archive_reader import check_space
 from private_sync.checked_archive import CheckedArchive
-from private_sync.git_history import GitRecord, Head, read_refs
+from private_sync.git_history import GitRecord, Head, packed_refs, read_refs
 from private_sync.git_status import GitError, run_git
+from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW
 from private_sync.paths import display_path
 from private_sync.saved_state import GIT_DIRECTORY
 from private_sync.state_restorer import SetAside, restore_settings, restore_stashes
-
-# What `git fsck` prints about an object that is all there, but breaks a rule of git's
-# format. Old programs made such objects, and they are in the history of some projects.
-_ODD_OBJECT = re.compile(r"(error|warning) in \w+ [0-9a-f]+: |notice: ")
-# The parts of its exit code for bad objects, alone and in a pack. Another part stands
-# for objects that are missing.
-_BAD_OBJECTS = 1 | 4
 
 
 @dataclass
@@ -53,6 +46,8 @@ def rebuild_repository(archive: CheckedArchive, directory: Path) -> RebuiltRepos
         options = ("--quiet", "--bare", "--template=")
         object_format = f"--object-format={record.object_format}"
         run_git(directory, "init", *options, object_format, isolated=True)
+        if record.is_incomplete:
+            _place_objects(archive.root / GIT_DIRECTORY, record, directory)
     else:
         assert manifest.saved_bundle is not None
         check_space(directory.parent, manifest.saved_bundle.size)
@@ -74,6 +69,24 @@ def rebuild_repository(archive: CheckedArchive, directory: Path) -> RebuiltRepos
         archive.root / GIT_DIRECTORY, record, directory
     )
     return RebuiltRepository(directory, record, set_aside, problems)
+
+
+def _place_objects(files: Path, record: GitRecord, directory: Path) -> None:
+    """Move the files of a shallow or partial clone into a new repository.
+
+    `parse_manifest` has made sure of their names, and git reads them as data only.
+    """
+    for dirpath, _, filenames in os.walk(files / OBJECTS):
+        into = directory / OBJECTS / os.path.relpath(dirpath, files / OBJECTS)
+        into.mkdir(exist_ok=True)
+        for name in filenames:
+            os.replace(os.path.join(dirpath, name), into / name)
+    if record.is_shallow:
+        os.replace(files / SHALLOW, directory / SHALLOW)
+    # RESTORE.md uses this file, so it has to be right.
+    if (files / PACKED_REFS).read_bytes() != packed_refs(record):
+        raise GitError("the list of refs isn't that in the manifest")
+    os.replace(files / PACKED_REFS, directory / PACKED_REFS)
 
 
 def set_head(directory: Path, head: Head) -> None:
@@ -117,23 +130,6 @@ def _check_refs(directory: Path, record: GitRecord) -> None:
             raise GitError(
                 f"the history lacks {commit}, which was checked out or stashed"
             )
-
-
-def check_objects(directory: Path) -> str | None:
-    """Run `git fsck` on a rebuilt repository. Raises GitError if something is damaged.
-
-    Returns what git says about objects that are whole but break a rule of its format.
-    """
-    try:
-        run_git(
-            directory, "fsck", "--full", "--no-dangling", "--no-progress", isolated=True
-        )
-    except GitError as exc:
-        is_whole = exc.exit_code is not None and not exc.exit_code & ~_BAD_OBJECTS
-        if is_whole and all(map(_ODD_OBJECT.match, exc.output.splitlines())):
-            return exc.output
-        raise
-    return None
 
 
 def link_worktree(repository: Path, name: str, place: Path, head: Head) -> None:

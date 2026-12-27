@@ -14,6 +14,7 @@ from private_sync.discovery import is_repo
 from private_sync.git_status import (
     GitError,
     IndexEntry,
+    all_objects,
     check_checkout,
     filter_names,
     filtered_files,
@@ -21,6 +22,7 @@ from private_sync.git_status import (
     hidden_edits,
     index_entries,
     lfs_files_without_changes,
+    promisor_remotes,
 )
 from private_sync.layers import (
     HISTORY,
@@ -170,6 +172,12 @@ class _GitView:
             self._states[path] = GitState.HIDDEN_EDIT
             differing.add(path)
         self._look_at_filtered(root, entries, differing)
+        if promisor_remotes(root):
+            here = all_objects(root)
+            for entry in entries:
+                is_clean = self._states.get(entry.path) is GitState.CLEAN
+                if is_clean and entry.object_id not in here:
+                    self._states[entry.path] = GitState.REMOTE_ONLY
         kept.update(
             path
             for path, state in self._states.items()

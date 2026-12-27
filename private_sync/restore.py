@@ -229,7 +229,20 @@ class _Restorer:
         assert self._git_directory is not None and checkout.head is not None
         name = git_files_directory(checkout.directory)
         files = self._archive.root / name
-        check_out(place, checkout.head, files, self._saved_files(checkout))
+        assert self._manifest.git is not None
+        lacking = check_out(
+            place,
+            checkout.head,
+            files,
+            self._saved_files(checkout),
+            is_partial=self._manifest.git.is_partial,
+        )
+        if lacking:
+            self._result.problems.append(
+                "files that aren't here, because this is a partial clone and only its "
+                f"remote has their content: {_names(lacking)}. `git restore .` in "
+                f"{display_path(str(place))} gets them"
+            )
         found = operations(files / STATE)
         if found:
             self._result.in_progress[checkout.directory] = found
@@ -326,12 +339,9 @@ class _Restorer:
         names = self._archive.unpacked.lost_modes
         lost = [str(self._new_path(name) or name) for name in names]
         if lost:
-            names = ", ".join(map(display_path, lost[:_MAX_NAMES]))
-            if len(lost) > _MAX_NAMES:
-                names += f" and {len(lost) - _MAX_NAMES:,} more"
             self._result.problems.append(
                 "files without their mode, because the file system refused it or "
-                f"others could have acted as you: {names}"
+                f"others could have acted as you: {_names(lost)}"
             )
 
     def _remove_extra_refs(self) -> None:
@@ -394,6 +404,12 @@ class _Restorer:
             if name == directory or name.startswith(f"{directory}/"):
                 return place / name[len(directory) + 1 :]
         return None
+
+
+def _names(paths: list[str]) -> str:
+    names = ", ".join(map(display_path, paths[:_MAX_NAMES]))
+    more = len(paths) - _MAX_NAMES
+    return f"{names} and {more:,} more" if more > 0 else names
 
 
 def _is_directory(path: Path) -> bool:

@@ -16,6 +16,12 @@ from private_sync.backup_record import checkout_directory
 from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.manifest import SCHEMA_VERSION
+from private_sync.object_files import (
+    OBJECTS,
+    PACKED_REFS,
+    SHALLOW,
+    is_object_file,
+)
 from private_sync.saved_state import (
     ATTRIBUTES,
     CONFIG,
@@ -207,6 +213,9 @@ def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
         stashes=[_stash(item, length) for item in _list(data["stashes"])],
         checkout_refs={item.worktree: item.extra_refs for item in checkouts},
         without_secrets=list(map(_text, _list(data["settings_without_secrets"]))),
+        # The first Archives have neither.
+        is_shallow=_flag(data.get("is_shallow", False)),
+        is_partial=_flag(data.get("is_partial", False)),
     )
 
 
@@ -276,7 +285,8 @@ def _check_consistency(manifest: Manifest) -> None:
         if manifest.git is None:
             raise _Invalid("it has no git state")
         has_refs = bool(manifest.git.refs or manifest.git.extra_refs)
-        if has_refs is not (manifest.bundle is not None):
+        needs_bundle = has_refs and not manifest.git.is_incomplete
+        if needs_bundle is not (manifest.bundle is not None):
             raise _Invalid("its refs and its history don't agree")
     elif manifest.bundle is not None:
         raise _Invalid("it has a history that the Cut-off leaves out")
@@ -285,7 +295,8 @@ def _check_consistency(manifest: Manifest) -> None:
         if manifest.git_files and HISTORY.name not in manifest.layers:
             raise _Invalid("it has files of git that the Cut-off leaves out")
         for path, saved in manifest.git_files.items():
-            if not _is_git_file(path, saved, manifest.checkouts):
+            is_object = manifest.git.is_incomplete and _is_file_of_clone(path, saved)
+            if not is_object and not _is_git_file(path, saved, manifest.checkouts):
                 raise _Invalid("a file of git has the wrong name")
     directories = tuple(f"{item.directory}/" for item in included)
     if any(_checkout_of(path) not in directories for path in manifest.files):
@@ -301,6 +312,18 @@ def _check_extra_refs(git: GitRecord) -> None:
     others = git.refs.keys() | git.symbolic_refs.keys()
     if len(set(names)) != len(names) or not others.isdisjoint(names):
         raise _Invalid("two refs have the same name")
+
+
+def _is_file_of_clone(path: str, saved: SavedFile) -> bool:
+    """Whether a file is one of those that a shallow or partial clone has in place of a
+    bundle."""
+    if saved.target is not None:
+        return False
+    name = path.removeprefix(f"{GIT_DIRECTORY}/")
+    directory, _, rest = name.partition("/")
+    return name in (SHALLOW, PACKED_REFS) or (
+        directory == OBJECTS and is_object_file(rest)
+    )
 
 
 def _is_git_file(path: str, saved: SavedFile, checkouts: list[SavedCheckout]) -> bool:
@@ -365,6 +388,12 @@ def _text(value: object) -> str:
         value.encode(errors="surrogateescape")
     except UnicodeEncodeError as exc:
         raise _Invalid("a text has invalid characters") from exc
+    return value
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise _Invalid("a value isn't true or false")
     return value
 
 

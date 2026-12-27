@@ -9,6 +9,7 @@ from private_sync.backup_record import Backup, checkout_directory
 from private_sync.checkout import CheckoutScan, Notice
 from private_sync.git_history import INDEX, GitRecord, Head
 from private_sync.layers import HISTORY, Assignment, Layer
+from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW
 from private_sync.paths import display_path
 from private_sync.report import format_size
 from private_sync.saved_state import (
@@ -103,11 +104,17 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
             "git config --remove-section remote.origin",
         ]
     else:
-        commands += [
+        commands.append(
             f"git init --quiet --bare --object-format={git.object_format} "
-            f"{_RESTORED}/.git",
-            f"cd {_RESTORED}",
-        ]
+            f"{_RESTORED}/.git"
+        )
+        if git.is_incomplete:
+            commands += [
+                f"cp -R {GIT_DIRECTORY}/{name} {_RESTORED}/.git/"
+                for name in (OBJECTS, PACKED_REFS, SHALLOW)
+                if name != SHALLOW or git.is_shallow
+            ]
+        commands.append(f"cd {_RESTORED}")
     if git.head.branch is not None:
         commands.append(_command("git", "symbolic-ref", "HEAD", git.head.branch))
     else:
@@ -116,6 +123,10 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
         commands.append(_command("git", "symbolic-ref", name, target))
     for name, url in sorted(git.remotes.items()):
         commands.append(_command("git", "remote", "add", "--", name, url))
+        if name in git.promisors:
+            commands.append(
+                _command("git", "config", f"remote.{name}.promisor", "true")
+            )
     for stash in reversed(git.stashes):
         message = ["-m", stash.message] if stash.message else []
         update = ["update-ref", "--create-reflog", *message, "refs/stash", stash.commit]
@@ -144,11 +155,7 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
     lines = [
         f"## The history and the {what}",
         "",
-        (
-            "`git/history.bundle` has all branches, tags and stashes."
-            if backup.bundle is not None
-            else "The repository has no commits."
-        ),
+        _describe_history(backup, git),
         f"This makes the {what} in `{_RESTORED}/`"
         + ("" if is_bare else " and puts the saved files over it")
         + ":",
@@ -163,6 +170,18 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
             "",
         ]
     return [*lines, *_left_to_do(backup)]
+
+
+def _describe_history(backup: Backup, git: GitRecord) -> str:
+    if git.is_incomplete:
+        return (
+            f"The repository was a {git.clone_kind} clone, which lacks some of the "
+            f"history. `{GIT_DIRECTORY}/{OBJECTS}/` has all that was there, and "
+            f"`{GIT_DIRECTORY}/{PACKED_REFS}` lists the branches, tags and stashes."
+        )
+    if backup.bundle is not None:
+        return "`git/history.bundle` has all branches, tags and stashes."
+    return "The repository has no commits."
 
 
 def _fill_checkout(
@@ -192,6 +211,8 @@ def _fill_checkout(
             without_filters = f"{_WITHOUT_FILTERS} "
         commands.append(
             f"{without_filters}{git} checkout-index --all --force --index --quiet"
+            # It goes on after a file whose content only the remote has.
+            + (" || true" if backup.git and backup.git.is_partial else "")
         )
     if path := saved(INTENT_TO_ADD):
         commands.append(
@@ -425,10 +446,27 @@ def _git_state_left_out(backup: Backup) -> list[str]:
         "- other files in the git directory, such as recorded conflict resolutions "
         "(`rr-cache`) and what Git LFS or another tool keeps there",
     ]
+    if backup.git is not None and backup.git.is_incomplete:
+        lines.insert(
+            0,
+            f"- the part of the history that wasn't here, because this is a "
+            f"{backup.git.clone_kind} clone. {_where_it_is(backup.git)}",
+        )
     if backup.git is not None and backup.git.without_secrets:
         names = ", ".join(map(display_path, backup.git.without_secrets))
         lines.append(f"- the passwords and tokens in these git settings: {names}")
     return lines
+
+
+def _where_it_is(git: GitRecord) -> str:
+    """The remotes, which have what a clone or an Archive lacks."""
+    if not git.remotes:
+        return "The repository names no remote that has it"
+    remotes = ", ".join(
+        f"{display_path(name)} ({display_path(url)})"
+        for name, url in sorted(git.remotes.items())
+    )
+    return f"Its remotes: {remotes}"
 
 
 def _left_out(backup: Backup, layer: Layer) -> list[str]:

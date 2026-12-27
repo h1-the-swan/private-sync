@@ -37,6 +37,8 @@ _SET_BY_GIT = {
     "core.repositoryformatversion",
     "core.symlinks",
     "extensions.objectformat",
+    # `remote.<name>.promisor` does the same.
+    "extensions.partialclone",
     "extensions.refstorage",
     "extensions.worktreeconfig",
 }
@@ -93,6 +95,9 @@ _HARMLESS_OF_BRANCH = {
 _HARMLESS_OF_REMOTE = {
     # A fetch must not overwrite local branches.
     "fetch": r"\+?refs/[^\s:]+(:refs/(remotes|tags|notes)/[^\s:]+)?",
+    # The remote of a partial clone, which git asks for objects that it lacks.
+    "partialclonefilter": r"[\w:=+%./-]+",
+    "promisor": _BOOL,
     "prune": _BOOL,
     "prunetags": _BOOL,
     "skipdefaultupdate": _BOOL,
