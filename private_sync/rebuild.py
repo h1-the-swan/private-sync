@@ -55,7 +55,8 @@ def rebuild_repository(archive: CheckedArchive, directory: Path) -> RebuiltRepos
         options = ("--quiet", "--mirror", "--origin=origin", "--template=")
         parent = directory.parent
         run_git(
-            parent, "clone", *options, str(bundle), str(directory), isolated=True
+            parent, "clone", *options, str(bundle), str(directory),
+            isolated=True, allow_files=True,
         )  # fmt: skip
         run_git(directory, "config", "--remove-section", "remote.origin", isolated=True)
         bundle.unlink()

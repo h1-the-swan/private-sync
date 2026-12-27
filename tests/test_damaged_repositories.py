@@ -309,6 +309,31 @@ def test_shared_clone_with_damage(home: Path, tmp_path: Path, backups: Backups) 
     assert not (restored / ".git" / "objects" / "info" / "alternates").exists()
 
 
+def test_git_directory_that_changes_while_it_is_copied(
+    repo: Path, tmp_path: Path, backups: Backups, while_copying
+) -> None:
+    broken_ref(repo)
+    large = repo / ".git" / "a-large-file"
+    large.write_bytes(os.urandom(3_000_000))
+    loose = _object_file(repo, "HEAD")
+    packed = repo / ".git" / "objects" / "pack" / f"pack-{'a' * 40}.pack"
+    # As if by `git gc`, whose new pack comes before the loose objects are deleted.
+    while_copying(
+        f"os.utime({str(large)!r}); os.makedirs({str(packed.parent)!r}, exist_ok=True);"
+        f" open({str(packed)!r}, 'w').write('x'); os.unlink({str(loose)!r})"
+    )
+
+    run = backups.run(repo)
+
+    assert run.code == 1
+    unpacked = run.unpack(tmp_path / "unpacked")
+    codes = [code for code, _, _ in unpacked.problems]
+    assert codes == ["git-failed", "git-directory-changed"]
+    assert "a-large-file changed while it was read" in unpacked.not_included
+    copy = unpacked.root / "git" / "directory"
+    assert (copy / packed.relative_to(repo / ".git")).exists()
+
+
 def _with_git_path(index: Path) -> None:
     """Change the path of a file in an index so that it would be a hook."""
     content = index.read_bytes()[:-20].replace(b"xgit/hooks/", b".git/hooks/")

@@ -63,8 +63,7 @@ _ISOLATED_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_NO_LAZY_FETCH": "1",
     "GIT_DEFAULT_REF_FORMAT": "files",
-    # git counts a bundle as a use of this protocol.
-    "GIT_ALLOW_PROTOCOL": "file",
+    "GIT_ALLOW_PROTOCOL": "none",
     "LC_ALL": "C",
 }
 
@@ -93,13 +92,15 @@ def run_git(
     fatal_warning: str | None = None,
     isolated: bool = False,
     settings: Mapping[str, str] = _NO_SETTINGS,
+    allow_files: bool = False,
 ) -> str:
     """Run git in a repository without changing it, and return what it printed.
 
     `fatal_warning` is part of an English message that counts as a failure even if git
     exits with 0. With `isolated`, git uses no settings, hooks, filters or templates of
     the user, so that content from an Archive can't make it run one of their programs.
-    `settings` take the place of those in any config file.
+    `settings` take the place of those in any config file. git fetches from nowhere, or
+    only from files with `allow_files`, as reading a bundle counts as that.
     """
     # --no-optional-locks keeps `git status` from refreshing the index.
     command = ["git", "--no-optional-locks"]
@@ -118,6 +119,8 @@ def run_git(
             if not key.startswith("GIT_") or key == "GIT_EXEC_PATH"
         }
         env |= _ISOLATED_ENV
+    if allow_files:
+        env["GIT_ALLOW_PROTOCOL"] = "file"
     if fatal_warning is not None:
         env["LC_ALL"] = "C"
     _add_settings(env, settings)
