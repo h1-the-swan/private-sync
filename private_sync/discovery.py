@@ -25,7 +25,8 @@ class Discovery:
 
 
 def is_repo(path: Path) -> bool:
-    return path.is_dir() and (path / ".git").exists()
+    # A `.git` that is a symlink to nowhere is a repository that can't be used.
+    return path.is_dir() and os.path.lexists(path / ".git")
 
 
 def is_git_directory(path: Path) -> bool:

@@ -89,7 +89,8 @@ class CheckoutScan:
     """What a Checkout holds. A backup of it is incomplete if there are `problems`.
 
     `worktree` is git's name for a linked worktree, and None for the main checkout.
-    `filters` are the git filters in the config that change what git stores.
+    `filters` are the git filters in the config that change what git stores. With
+    `git_failed`, nothing is known about unsaved content.
     """
 
     root: Path
@@ -100,6 +101,7 @@ class CheckoutScan:
     problems: list[Notice] = field(default_factory=list)
     notes: list[Notice] = field(default_factory=list)
     filters: list[str] = field(default_factory=list)
+    git_failed: bool = False
 
 
 def scan_checkout(
@@ -109,6 +111,7 @@ def scan_checkout(
     worktree: str | None = None,
     leave_out: Collection[Path] = (),
     within: str = "",
+    asks_git: bool = True,
 ) -> CheckoutScan:
     """Assign every file below `root`, a resolved path. The result is sorted by path.
 
@@ -119,17 +122,20 @@ def scan_checkout(
     It is listed in the result even if a directory above it is Ignored.
 
     If git fails, that is a problem in the result, and the files are assigned like those
-    of a plain directory.
+    of a plain directory. Without `asks_git` they are too, because git can't use the
+    repository as a whole.
     """
     # A linked worktree that has lost its `.git` file is one where git fails.
     scan = CheckoutScan(root, worktree, worktree is not None or is_repo(root))
     inside = {str(path.relative_to(root)) for path in leave_out if root in path.parents}
     git_view: _GitView | None = None
-    if scan.is_repository:
+    scan.git_failed = scan.is_repository and not asks_git
+    if scan.is_repository and asks_git:
         try:
             git_view = _GitView(root)
             scan.filters = git_view.filters
         except GitError as exc:
+            scan.git_failed = True
             scan.problems.append(git_failure(exc))
     _Walk(scan, git_view, rules, inside, within).run()
     for found in (scan.files, scan.ignored, scan.problems, scan.notes):

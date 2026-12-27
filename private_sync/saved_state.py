@@ -15,8 +15,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# The code of a problem with anything in it.
+GIT_STATE = "git-state-not-saved"
+
 GIT_DIRECTORY = "git"
 BUNDLE = f"{GIT_DIRECTORY}/history.bundle"
+# In place of all others, a copy of a git directory that git can't use.
+GIT_COPY = f"{GIT_DIRECTORY}/directory"
+# Stands in that copy for a `.git` that is a file or symlink and leads nowhere.
+DOT_GIT = "dot-git"
 CONFIG = "config"
 HOOKS = "hooks"
 EXCLUDE = "info/exclude"

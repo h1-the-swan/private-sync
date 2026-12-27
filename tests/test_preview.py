@@ -479,7 +479,9 @@ def test_damaged_history_is_a_problem(tmp_path: Path, preview) -> None:
 
     assert result.code == 1
     assert "git failed" in result.section("Problems")
-    assert result.layer("unsaved") == ("1", "10 B")
+    # git can't tell which files are unsaved, so they are split by size.
+    assert result.layer("unsaved") == ("0", "0 B")
+    assert result.layer("small-private") == ("2", "20 B")
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")

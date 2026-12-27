@@ -68,6 +68,8 @@ def _differences(manifest: Manifest, found: dict[str, SavedFile]) -> Iterator[st
     expected = manifest.files | manifest.git_files
     if manifest.bundle is not None and manifest.saved_bundle is not None:
         expected[manifest.bundle] = manifest.saved_bundle
+    if manifest.git_copy is not None:
+        expected |= manifest.git_copy.files
     for path, saved in sorted(expected.items()):
         if path not in found:
             yield f"missing: {display_path(path)}"

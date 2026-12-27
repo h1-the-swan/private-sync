@@ -1876,6 +1876,10 @@
           "description": "git failed for the Project or a Checkout. The files of that Checkout are treated like those of a plain directory, so unsaved work in it may be in a later Layer than `unsaved`"
         },
         {
+          "const": "git-state-not-saved",
+          "description": "Staged content, an operation in progress, git's config or a hook couldn't be saved. The message says which"
+        },
+        {
           "const": "missing-main-checkout",
           "description": "The main checkout can't be found. Its files, and Rules in it, are missing here"
         },
@@ -1926,12 +1930,12 @@
       "description": "Stable codes that only the `manifest.json` of an Archive uses, beside those for problems and notes",
       "anyOf": [
         {
-          "const": "changed",
-          "description": "A file changed while it was copied"
+          "const": "git-directory-changed",
+          "description": "The git directory changed while it was copied, which happens only for a repository that git can't use"
         },
         {
-          "const": "git-state-not-saved",
-          "description": "Staged content, an operation in progress, git's config or a hook couldn't be saved. The message says which"
+          "const": "changed",
+          "description": "A file changed while it was copied"
         },
         {
           "const": "missing-checkout",

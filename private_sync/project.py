@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 from collections.abc import Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.checkout import GIT_FAILED, Notice
 from private_sync.discovery import is_git_directory, is_repo
-from private_sync.errors import CodedError, path_error_code
+from private_sync.errors import GIT_NOT_FOUND, CodedError, path_error_code
 from private_sync.git_status import GitError, run_git
 from private_sync.paths import display_path
 from private_sync.rules import RULES_FILE_NAME
@@ -55,6 +58,9 @@ class Project:
     for a plain directory, which is its own main checkout. `main` is None in a bare
     repository, and when the main checkout is in `missing`. `worktrees` and `missing`
     are sorted by git's name.
+
+    `git_error` is set if git can't use the repository. The other values are then from
+    looking at its files.
     """
 
     root: Path
@@ -64,6 +70,7 @@ class Project:
     missing: list[MissingCheckout] = field(default_factory=list)
     problems: list[Notice] = field(default_factory=list)
     notes: list[Notice] = field(default_factory=list)
+    git_error: GitError | None = None
 
     @property
     def is_repository(self) -> bool:
@@ -101,8 +108,8 @@ def resolve_project(path: Path) -> Project:
     """Find the Project of a Checkout, a git directory or a plain directory.
 
     A directory without a `.git` of its own is a plain directory, even inside a
-    Checkout. If git rejects the `.git` of `path`, the Project is that directory alone,
-    and scanning it reports the failure. Raises ProjectError if `path` can't be read.
+    Checkout. If git rejects the `.git` of `path`, the result says why. Raises
+    ProjectError if `path` can't be read, or if it needs git and git can't be run.
     """
     try:
         start = path.resolve(strict=True)
@@ -114,12 +121,14 @@ def resolve_project(path: Path) -> Project:
     has_git = is_repo(start)
     if not has_git and not is_git_directory(start):
         return Project(start, None, Checkout(start))
+    if shutil.which("git") is None:
+        raise ProjectError("git isn't installed, or not in the PATH", GIT_NOT_FOUND)
     try:
         return _resolve_repository(start)
-    except GitError:
-        if has_git:
-            return Project(start, start / ".git", Checkout(start))
-        return Project(start, start, None)
+    except GitError as exc:
+        project = _resolve_without_git(start, has_git=has_git)
+        project.git_error = exc
+        return project
 
 
 def combine_projects(projects: Sequence[Project]) -> Project:
@@ -193,6 +202,49 @@ def _resolve_repository(start: Path) -> Project:
     elif dot_git.exists() and all(start != item.path for item in project.checkouts):
         project.problems.append(_unlisted(start))
     return project
+
+
+def _resolve_without_git(start: Path, *, has_git: bool) -> Project:
+    """The same as `_resolve_repository` as far as files show it, so that a damaged
+    repository is still the same Project from each of its Checkouts."""
+    own = _dot_git_target(start / ".git") if has_git else start
+    if own is None:
+        # Nothing is left of the repository but what leads there.
+        return Project(start, start / ".git", Checkout(start))
+    git_directory = own
+    with suppress(OSError):
+        line = os.fsdecode((own / "commondir").read_bytes()).rstrip("\n")
+        git_directory = _real(own / line)
+    if not git_directory.is_dir():
+        return Project(start, start / ".git", Checkout(start))
+    config = b""
+    with suppress(OSError):
+        config = (git_directory / "config").read_bytes()
+    is_bare = re.search(rb"^\s*bare\s*=\s*true\s*$", config, re.I | re.M) is not None
+    if has_git and own == git_directory:
+        project = Project(start, git_directory, Checkout(start))
+    elif git_directory.name == ".git" and not is_bare:
+        root = git_directory.parent
+        project = Project(root, git_directory, Checkout(root))
+    else:
+        project = Project(_bare_root(git_directory), git_directory, None)
+    _add_worktrees(project, start, own)
+    if has_git and all(start != item.path for item in project.checkouts):
+        project.problems.append(_unlisted(start))
+    return project
+
+
+def _dot_git_target(dot_git: Path) -> Path | None:
+    """The git directory that a `.git` stands for, or None if there is none."""
+    if not dot_git.is_dir():
+        try:
+            content = os.fsdecode(dot_git.read_bytes())
+        except OSError:
+            return None
+        if not content.startswith("gitdir: "):
+            return None
+        dot_git = dot_git.parent / content.removeprefix("gitdir: ").rstrip("\n")
+    return _real(dot_git) if dot_git.is_dir() else None
 
 
 def _bare_root(git_directory: Path) -> Path:
@@ -323,17 +375,8 @@ def _unusable(path: Path) -> str | None:
 
 def _linked_git_directory(checkout: Path) -> Path | None:
     """The existing git directory that the `.git` of a Checkout stands for."""
-    dot_git = checkout / ".git"
-    if not dot_git.is_dir():
-        try:
-            content = os.fsdecode(dot_git.read_bytes())
-        except OSError:
-            return None
-        if not content.startswith("gitdir: "):
-            return None
-        target = content.removeprefix("gitdir: ").rstrip("\n")
-        dot_git = checkout / target
-    return _real(dot_git) if (dot_git / "HEAD").exists() else None
+    target = _dot_git_target(checkout / ".git")
+    return target if target is not None and (target / "HEAD").exists() else None
 
 
 def _note_files_outside_checkouts(project: Project) -> None:

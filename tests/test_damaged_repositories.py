@@ -1,0 +1,410 @@
+"""Repositories that git can't use, whose git directory is copied as it is."""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tarfile
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from archive_forgery import Forgery
+from backup_helpers import Backups
+from project_helpers import git, make_repo, random_bytes, tree_state, write
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("git") is None or shutil.which("age") is None,
+    reason="git or age not installed",
+)
+
+SMALL, LARGE = "small-private", "everything-else"
+
+
+@pytest.fixture
+def repo(home: Path) -> Path:
+    repo = make_repo(
+        home / "repo", {"a.txt": "a\n", "d/large.bin": random_bytes(40_000)}
+    )
+    git(repo, "branch", "other")
+    write(repo / "a.txt", "second\n")
+    git(repo, "commit", "-q", "-a", "-m", "second")
+    write(repo / "new.txt", "new")
+    write(repo / "node_modules" / "x.js", "made again")
+    return repo
+
+
+def _object_file(repo: Path, name: str) -> Path:
+    object_id = git(repo, "rev-parse", name).strip()
+    return repo / ".git" / "objects" / object_id[:2] / object_id[2:]
+
+
+def _damage(path: Path, at: int) -> None:
+    path.chmod(0o644)
+    content = bytearray(path.read_bytes())
+    content[at : at + 4] = b"XXXX"
+    path.write_bytes(content)
+
+
+def broken_ref(repo: Path) -> None:
+    write(repo / ".git" / "refs" / "heads" / "broken", "garbage\n")
+
+
+def ref_to_nothing(repo: Path) -> None:
+    write(repo / ".git" / "refs" / "heads" / "broken", "1" * 40 + "\n")
+
+
+def missing_object(repo: Path) -> None:
+    _object_file(repo, "HEAD~1:a.txt").unlink()
+
+
+def missing_commit(repo: Path) -> None:
+    _object_file(repo, "HEAD").unlink()
+
+
+def unreadable_config(repo: Path) -> None:
+    write(repo / ".git" / "config", "[broken\n")
+
+
+def missing_head(repo: Path) -> None:
+    (repo / ".git" / "HEAD").unlink()
+
+
+def another_owner(repo: Path) -> None:
+    os.environ["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
+
+
+DAMAGES = {
+    "broken ref": (broken_ref, "broken"),
+    "ref to nothing": (ref_to_nothing, "broken"),
+    "missing object": (missing_object, "missing"),
+    "missing commit": (missing_commit, "bad object"),
+    "unreadable config": (unreadable_config, "bad config line 1"),
+    "missing HEAD": (missing_head, "not a git repository"),
+    "another owner": (another_owner, "dubious ownership"),
+}
+
+
+def layers(rows: dict) -> dict[str, tuple[str, str]]:
+    names = "unsaved", SMALL, LARGE, "extras"
+    return {name: tuple(rows[name][:2]) for name in names}
+
+
+@pytest.mark.parametrize("damage, reason", DAMAGES.values(), ids=DAMAGES)
+def test_damaged_repository_round_trip(
+    damage: Callable[[Path], None],
+    reason: str,
+    repo: Path,
+    tmp_path: Path,
+    backups: Backups,
+    preview,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")
+    damage(repo)
+    before = tree_state(repo)
+
+    counted = preview(repo)
+    run = backups.run(repo)
+
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")
+    assert tree_state(repo) == before
+    assert (counted.code, run.code, run.err) == (1, 1, "")
+    for output in (counted.section("Problems"), run.out):
+        assert output.count("git failed") == 1
+        assert reason in output
+    assert layers(counted.rows) == {
+        "unsaved": ("0", "0 B"), SMALL: ("2", "10 B"), LARGE: ("1", "39.1 KB"),
+        "extras": ("0", "0 B"),
+    }  # fmt: skip
+    unpacked = run.unpack(tmp_path / "unpacked")
+    assert {path: file["layer"] for path, file in unpacked.files.items()} == {
+        "main/a.txt": SMALL, "main/new.txt": SMALL, "main/d/large.bin": LARGE
+    }  # fmt: skip
+    copy = unpacked.root / "git" / "directory"
+    for name in ("index", "refs/heads/other", "logs/HEAD", "config"):
+        assert (copy / name).read_bytes() == (repo / ".git" / name).read_bytes()
+
+    verified = backups.verify(run.archive)
+    assert verified.code == 1
+    assert "git couldn't use the repository when it was saved" in verified.out
+    assert reason in verified.out
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert outcome.code == 1
+    assert "git couldn't use the repository when it was saved" in outcome.out
+    restored = tmp_path / "new" / "repo"
+    for name in ("a.txt", "new.txt", "d/large.bin"):
+        assert (restored / name).read_bytes() == (repo / name).read_bytes()
+    other = (repo / ".git" / "refs" / "heads" / "other").read_text()
+    assert git(restored, "rev-parse", "other") == other
+    by_hand = unpacked.follow_instructions()
+    assert git(by_hand, "rev-parse", "other") == other
+    assert (by_hand / "new.txt").read_text() == "new"
+    if damage in (another_owner, broken_ref, unreadable_config):
+        assert git(restored, "log", "--format=%s", "HEAD") == "second\ninitial\n"
+        changes = git(restored, "status", "--porcelain")
+        assert changes == "?? new.txt\n"
+
+
+def test_pack_with_a_wrong_byte(repo: Path, tmp_path: Path, backups: Backups) -> None:
+    """git makes a bundle of it without an error, and can't read that bundle."""
+    write(repo / "noise.bin", random_bytes(50_000))
+    git(repo, "add", "noise.bin")
+    git(repo, "commit", "-q", "-m", "noise")
+    git(repo, "repack", "-a", "-d", "-q")
+    (pack,) = (repo / ".git" / "objects" / "pack").glob("*.pack")
+    _damage(pack, pack.stat().st_size // 2)
+
+    run = backups.run(repo)
+
+    assert run.code == 1
+    assert run.out.count("git failed") == 1
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert outcome.code == 1
+    restored = tmp_path / "new" / "repo"
+    assert (restored / "noise.bin").read_bytes() == (repo / "noise.bin").read_bytes()
+    log = git(restored, "log", "--format=%s")
+    assert log == "noise\nsecond\ninitial\n"
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_dot_git_that_leads_nowhere(
+    kind: str, home: Path, tmp_path: Path, backups: Backups, preview
+) -> None:
+    repo = home / "repo"
+    write(repo / "a.txt", "a")
+    if kind == "file":
+        write(repo / ".git", "gitdir: ../gone\n")
+    else:
+        (repo / ".git").symlink_to("../gone")
+
+    counted = preview(repo)
+    run = backups.run(repo)
+
+    assert (counted.code, run.code) == (1, 1)
+    assert counted.layer(SMALL) == ("1", "1 B")
+    unpacked = run.unpack(tmp_path / "unpacked")
+    saved = unpacked.root / "git" / "directory" / "dot-git"
+    if kind == "file":
+        assert saved.read_text() == "gitdir: ../gone\n"
+    else:
+        assert os.readlink(saved) == "../gone"
+    assert backups.verify(run.archive).code == 1
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert outcome.code == 1
+    assert "git couldn't use the repository when it was saved" in outcome.out
+    restored = tmp_path / "new" / "repo"
+    assert [path.name for path in restored.iterdir()] == ["a.txt"]
+    aside = tmp_path / "new" / "repo-not-in-effect" / "git-directory" / "dot-git"
+    assert os.path.lexists(aside)
+    assert (unpacked.follow_instructions() / "a.txt").read_text() == "a"
+
+
+def test_without_git_only_plain_directories_work(
+    repo: Path, home: Path, tmp_path: Path, backups: Backups, monkeypatch
+) -> None:
+    plain = home / "plain"
+    write(plain / "a.txt", "a")
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    for name in ("age", "age-keygen"):
+        (programs / name).symlink_to(shutil.which(name))
+    monkeypatch.setenv("PATH", str(programs))
+
+    assert backups.run(plain).code == 0
+    assert "git isn't installed" in backups.fail(repo)
+
+
+def test_untouched_parts_of_a_damaged_git_directory(
+    repo: Path, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """What makes the rest of the state: worktrees, stashes, staged content, a merge."""
+    shutil.rmtree(repo / "node_modules")
+    write(repo / "a.txt", "stashed\n")
+    git(repo, "stash", "push", "-q", "-m", "stashed")
+    worktree = home / "elsewhere"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(worktree))
+    write(worktree / "a.txt", "side\n")
+    git(worktree, "commit", "-q", "-a", "-m", "side")
+    write(worktree / "staged.txt", "staged")
+    git(worktree, "add", "staged.txt")
+    write(repo / "a.txt", "main\n")
+    git(repo, "commit", "-q", "-a", "-m", "main")
+    assert "CONFLICT" in _merge(repo, "side")
+    write(repo / ".git" / "refs" / "heads" / "broken", "garbage\n")
+    state = [git(path, "status", "--porcelain") for path in (repo, worktree)]
+
+    from_repo, from_worktree = backups.run(repo), backups.run(worktree)
+
+    assert (from_repo.code, from_worktree.code) == (1, 1)
+    assert from_repo.archive.parent == from_worktree.archive.parent
+    outcome = backups.restore(from_worktree.archive, tmp_path / "new")
+    assert outcome.code == 1
+    assert "merge" in "".join(outcome.section("In progress"))
+    assert "refs/heads/broken" in "".join(outcome.section("Problems while"))
+    restored = [tmp_path / "new" / name for name in ("repo", "elsewhere")]
+    assert [git(path, "status", "--porcelain") for path in restored] == state
+    assert git(restored[0], "stash", "list") == git(repo, "stash", "list")
+    assert git(restored[0], "log", "-g", "--format=%gs", "main") == git(
+        repo, "log", "-g", "--format=%gs", "main"
+    )
+    git(restored[0], "fsck", "--full")
+
+
+def _merge(repo: Path, branch: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "merge", branch], capture_output=True, text=True
+    )
+    return result.stdout
+
+
+def test_credentials_and_caches_are_left_out(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    secret = "hunter2"
+    git(repo, "remote", "add", "origin", f"https://me:{secret}@example.com/r.git")
+    git(repo, "config", "http.extraHeader", f"Authorization: Basic {secret}")
+    dot_git = repo / ".git"
+    line = f"{'0' * 40} {'0' * 40} A <a@b> 1 +0000\tclone: from "
+    write(dot_git / "logs" / "HEAD", f"{line}https://me:{secret}@example.com/r.git\n")
+    write(dot_git / "git-crypt" / "keys" / "default", secret)
+    module = f'[remote "origin"]\n\turl = https://me:{secret}@example.com/m.git\n'
+    write(dot_git / "modules" / "lib" / "config", module)
+    write(dot_git / "modules" / "lib" / "HEAD", "ref: refs/heads/main\n")
+    write(dot_git / "worktrees" / "gone" / "config.worktree", f"[bro{module}")
+    for name in ("index.lock", "gc.pid", "FETCH_HEAD", "objects/pack/tmp_pack_abc"):
+        write(dot_git / name, "x")
+    missing_head(repo)
+
+    run = backups.run(repo)
+
+    unpacked = run.unpack(tmp_path / "unpacked")
+    names = set()
+    for path in unpacked.root.rglob("*"):
+        if path.is_file():
+            assert secret.encode() not in path.read_bytes(), path
+            names.add(path.name)
+    assert names.isdisjoint({"index.lock", "gc.pid", "FETCH_HEAD", "tmp_pack_abc"})
+    copy = unpacked.root / "git" / "directory"
+    assert "https://example.com/r.git" in (copy / "config").read_text()
+    assert "https://example.com/m.git" in (copy / "modules/lib/config").read_text()
+    assert "https://example.com/r.git" in (copy / "logs/HEAD").read_text()
+    for name in ("config", "logs/HEAD", "git-crypt", "modules/lib/config"):
+        assert name in unpacked.not_included
+
+
+def test_shared_clone_with_damage(home: Path, tmp_path: Path, backups: Backups) -> None:
+    source = make_repo(tmp_path / "source", {"a.txt": "a"})
+    repo = home / "repo"
+    git(tmp_path, "clone", "-q", "--shared", str(source), str(repo))
+    broken_ref(repo)
+
+    run = backups.run(repo)
+    shutil.rmtree(source)
+
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert outcome.code == 1
+    restored = tmp_path / "new" / "repo"
+    assert git(restored, "log", "--format=%s") == "initial\n"
+    assert not (restored / ".git" / "objects" / "info" / "alternates").exists()
+
+
+def _with_git_path(index: Path) -> None:
+    """Change the path of a file in an index so that it would be a hook."""
+    content = index.read_bytes()[:-20].replace(b"xgit/hooks/", b".git/hooks/")
+    index.write_bytes(content + hashlib.sha1(content).digest())
+
+
+def test_nothing_in_a_damaged_copy_runs_or_leads_elsewhere(
+    repo: Path, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    evil, outside = tmp_path / "evil", tmp_path / "outside"
+    write(outside / "keep", "keep")
+    program = write(tmp_path / "evil.sh", f"#!/bin/sh\ntouch '{evil}'\ncat\n")
+    program.chmod(0o755)
+    dot_git = repo / ".git"
+    write(repo / "xgit" / "hooks" / "post-checkout", "#!/bin/sh\n")
+    git(repo, "add", "xgit")
+    _with_git_path(dot_git / "index")
+    module = dot_git / "modules" / "lib"
+    git(tmp_path, "init", "-q", "--bare", str(module))
+    settings = "".join(
+        f"[{section}]\n\t{name} = {program}\n"
+        for section, name in (
+            ("core", "fsmonitor"),
+            ("core", "sshCommand"),
+            ('filter "evil"', "smudge"),
+            ('filter "evil"', "clean"),
+            ("include", "path"),
+        )
+    )
+    for config in (dot_git / "config", module / "config"):
+        config.write_text(config.read_text() + settings)
+    write(dot_git / "info" / "attributes", "* filter=evil\n")
+    write(dot_git / "hooks" / "post-checkout", f"#!/bin/sh\ntouch '{evil}'\n")
+    write(dot_git / "refs" / "heads" / "bad..name", "0" * 40 + "\n")
+    write(dot_git / "refs" / "heads" / "elsewhere", "ref: ../../outside\n")
+    broken_ref(repo)
+    backups.configure(f'path = "{backups.target}"\nencrypt = false')
+    forgery = Forgery(backups.run(repo).archive)
+    copy = "git/directory"
+    for name, content in (
+        ("commondir", str(outside)),
+        ("gitdir", str(outside)),
+        ("objects/info/alternates", str(outside)),
+        ("objects/info/http-alternates", "http://example.com"),
+        ("worktrees/x/commondir", str(outside)),
+        ("worktrees/x/gitdir", str(outside / ".git")),
+        ("config.worktree", settings),
+    ):
+        _add_to_copy(forgery, f"{copy}/{name}", content.encode())
+    for name in ("refs/notes", "rebase-merge", "MERGE_MSG", "logs/refs/stash"):
+        _add_to_copy(forgery, f"{copy}/{name}", b"", target=str(outside))
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+    evil.unlink(missing_ok=True)
+    before = tree_state(outside)
+
+    assert backups.verify(archive).code == 1
+    outcome = backups.restore(archive, tmp_path / "new")
+
+    assert outcome.code == 1
+    assert not evil.exists()
+    assert tree_state(outside) == before
+    restored = tmp_path / "new" / "repo"
+    files = {str(p.relative_to(restored / ".git")) for p in restored.rglob(".git/**/*")}
+    assert "refs/heads" in files
+    assert files.isdisjoint(
+        {"commondir", "gitdir", "objects/info/alternates", "worktrees/x", "modules"}
+        | {"hooks/post-checkout", "info/attributes", "rebase-merge", "MERGE_MSG"}
+    )
+    assert not any(path.is_symlink() for path in (restored / ".git").rglob("*"))
+    git(restored, "status")
+    git(restored, "log", "--all")
+    git(restored, "checkout", "-q", "--", "a.txt")
+    assert not evil.exists()
+    assert "core.fsmonitor" not in git(restored, "config", "--local", "--list")
+    for text in ("git setting core.fsmonitor", "hook post-checkout"):
+        assert text in outcome.out
+    aside = tmp_path / "new" / "repo-not-in-effect"
+    assert (aside / "hooks" / "post-checkout").exists()
+    module = aside / "git-directory" / "modules" / "lib"
+    assert (module / "config").exists()
+    found = subprocess.run(["git", "status"], cwd=module, capture_output=True)
+    assert b"not a git repository" in found.stderr
+    assert not evil.exists()
+
+
+def _add_to_copy(
+    forgery: Forgery, path: str, content: bytes, target: str | None = None
+) -> None:
+    forgery.remove(path)
+    entry = {"path": path, "size": len(target or content), "link_target": target}
+    if target is None:
+        forgery.add(path, content)
+        entry["sha256"] = hashlib.sha256(content).hexdigest()
+    else:
+        forgery.add(path, type=tarfile.SYMTYPE, linkname=target)
+        entry["sha256"] = None
+    copy = forgery.manifest["git_directory_copy"]
+    copy["files"] = [item for item in copy["files"] if item["path"] != path] + [entry]
+    forgery.change_manifest(lambda manifest: manifest.update(git_directory_copy=copy))

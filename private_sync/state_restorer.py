@@ -54,6 +54,8 @@ from private_sync.saved_state import (
 STORED_CONTENT = "git cat-file blob :%f"
 
 HOW_TO_TURN_ON = "HOW-TO-TURN-ON.txt"
+# Has what git couldn't use of a damaged repository.
+LEFTOVERS = "git-directory"
 
 
 @dataclass
@@ -62,6 +64,7 @@ class SetAside:
 
     `settings` are those for the whole repository. `worktree_settings` maps the git
     directory of a Checkout to its own, with the name of the file that has them.
+    `leftovers` is a directory with what git couldn't use of a damaged repository.
     """
 
     settings: list[Setting] = field(default_factory=list)
@@ -70,12 +73,17 @@ class SetAside:
     )
     hooks: list[str] = field(default_factory=list)
     has_attributes: bool = False
+    leftovers: Path | None = None
     directory: Path | None = None
     commands: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(
-            self.settings or self.worktree_settings or self.hooks or self.has_attributes
+            self.settings
+            or self.worktree_settings
+            or self.hooks
+            or self.has_attributes
+            or self.leftovers
         )
 
 
@@ -391,7 +399,12 @@ def write_set_aside(
         commands.append(
             f"cp {_quoted(directory / ATTRIBUTES)} {_quoted(repository / ATTRIBUTES)}"
         )
-    text = _INSTRUCTIONS + "".join(f"    {command}\n" for command in commands)
+    text = _INSTRUCTIONS
+    if commands:
+        text += _HOW_TO_USE + "".join(f"    {command}\n" for command in commands)
+    if set_aside.leftovers is not None:
+        os.replace(set_aside.leftovers, directory / LEFTOVERS)
+        text += _LEFTOVERS if not commands else f"\n{_LEFTOVERS}"
     (directory / HOW_TO_TURN_ON).write_bytes(os.fsencode(text))
 
 
@@ -400,9 +413,17 @@ private-sync restored a repository, and left out what is in this directory. It c
 git run programs, or change what a git command does. An Archive can't show who made it,
 so read these files before you turn them on.
 
+"""
+_HOW_TO_USE = """\
 To use only some of the settings or hooks, copy just those. These commands turn on
 everything of one kind:
 
+"""
+_LEFTOVERS = """\
+git-directory/ has the rest of a git directory that git couldn't use when the Archive
+was made. It is there to look things up in. Don't turn it back into a repository unless
+you trust the Archive. Files called HEAD-not-in-effect were called HEAD, by which git
+knows a repository.
 """
 
 

@@ -289,6 +289,26 @@ def create_bundle(repository: Path, record: GitRecord, bundle: Path) -> bool:
     return True
 
 
+def check_bundle(bundle: Path, record: GitRecord, scratch: Path) -> None:
+    """Raise GitError unless a new bundle can be used.
+
+    git copies damaged objects from a pack into a bundle without noticing. `scratch` is
+    the path of a repository that exists only during the check.
+    """
+    scratch.mkdir()
+    object_format = f"--object-format={record.object_format}"
+    options = ("--quiet", "--bare", "--template=", object_format)
+    run_git(scratch, "init", *options, isolated=True)
+    run_git(scratch, "bundle", "unbundle", str(bundle), isolated=True)
+    refs = record.refs | record.extra_refs
+    run_git(
+        scratch, "rev-list", "--objects", "--quiet", "--stdin",
+        stdin="".join(f"{object_id}\n" for object_id in refs.values()).encode(),
+        isolated=True,
+    )  # fmt: skip
+    shutil.rmtree(scratch)
+
+
 def packed_refs(record: GitRecord) -> bytes:
     """All refs of a record as git's own file `packed-refs`.
 

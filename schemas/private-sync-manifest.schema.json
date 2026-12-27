@@ -17,6 +17,7 @@
     "rules",
     "checkouts",
     "git",
+    "git_directory_copy",
     "files",
     "problems",
     "notes"
@@ -100,6 +101,9 @@
     },
     "git": {
       "$ref": "#/$defs/git"
+    },
+    "git_directory_copy": {
+      "$ref": "#/$defs/git_directory_copy"
     },
     "files": {
       "title": "Every file and symlink copied from a Checkout",
@@ -410,6 +414,39 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "git_directory_copy": {
+      "title": "A copy of a git directory that git couldn't use, in place of the history and `git`. Null in any other case, and if the Cut-off leaves the history out",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "without_secrets",
+        "files"
+      ],
+      "properties": {
+        "reason": {
+          "title": "What git said",
+          "type": "string"
+        },
+        "without_secrets": {
+          "title": "Paths in the git directory of files that were saved without a password or token, or left out because they are one",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "files": {
+          "title": "The files, in `git/directory/`",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/git_file"
+          }
         }
       }
     },

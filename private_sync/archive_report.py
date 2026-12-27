@@ -21,7 +21,7 @@ from private_sync.report import format_size
 from private_sync.restore import Restoration
 from private_sync.restore_files import RestoredFiles
 from private_sync.saved_state import Operation
-from private_sync.state_restorer import HOW_TO_TURN_ON
+from private_sync.state_restorer import HOW_TO_TURN_ON, LEFTOVERS
 from private_sync.verify import Verification
 
 _MAX_ITEMS = 20
@@ -56,7 +56,7 @@ def render_restoration(restoration: Restoration) -> str:
         "Checkouts that aren't in the Archive",
         [_absent(item) for item in manifest.checkouts if not item.is_included],
     )
-    if manifest.includes_history:
+    if manifest.includes_history or manifest.git_copy is not None:
         lines += _in_progress(
             "In progress, and ready to be continued",
             {
@@ -69,6 +69,10 @@ def render_restoration(restoration: Restoration) -> str:
         if manifest.git is not None:
             title = "Settings that were saved without a password or token"
             lines += _section(title, map(display_path, manifest.git.without_secrets))
+        if manifest.git_copy is not None:
+            title = "Saved without a password or token, or not at all"
+            names = manifest.git_copy.without_secrets
+            lines += _section(title, map(display_path, names))
     elif manifest.is_repository:
         title = (
             "The Archive has no git history, so these hold only the saved files. Put "
@@ -124,6 +128,11 @@ def _facts(manifest: Manifest) -> list[str]:
         lines.append(f"Branches, tags and other refs: {len(manifest.git.refs):,}")
         if manifest.git.stashes:
             lines.append(f"Stashes: {len(manifest.git.stashes):,}")
+    if manifest.git_copy is not None:
+        lines.append(
+            "git couldn't use the repository when it was saved, so the Archive has a "
+            f"copy of its git directory: {manifest.git_copy.reason}"
+        )
     return [printable(line) for line in lines]
 
 
@@ -158,7 +167,14 @@ def _set_aside(restoration: Restoration) -> list[str]:
     items += [f"hook {display_path(name)}" for name in set_aside.hooks]
     if set_aside.has_attributes:
         items.append("info/attributes, which chooses programs for some files")
+    leftovers = []
+    if set_aside.leftovers is not None:
+        place = _path(set_aside.directory / LEFTOVERS)
+        leftovers = ["", f"The rest of the damaged git directory is in {place}."]
+    if not items:
+        return leftovers
     return [
+        *leftovers,
         *_section(
             "Not in effect, because these can make git run programs", items, whole=True
         ),

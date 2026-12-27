@@ -10,6 +10,7 @@ from pathlib import Path
 from private_sync.archive import CopyResult, SavedFile
 from private_sync.checkout import CheckoutScan, Notice, ScannedFile
 from private_sync.databases import Databases
+from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import GitRecord
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.old_archives import OldArchives
@@ -39,10 +40,11 @@ class BackedUpFile:
 class Backup:
     """One Archive. Its lists fill up while it is written.
 
-    `git` is None for a plain directory, and if git failed where no history was asked
-    for. `git_files` is what the Archive holds of git, by path in the Archive, and is
-    empty if the Cut-off leaves the history out. `problems` and `notes` are about single
-    Checkouts and their files, and come in addition to those of the Project in `plan`.
+    `git` is None for a plain directory, and if git failed. `git_copy` is the copy of
+    the git directory that takes the place of the history then. `git_files` is what else
+    the Archive holds of git, by path in the Archive, and is empty if the Cut-off leaves
+    the history out. `problems` and `notes` are about single Checkouts and their files,
+    and come in addition to those of the Project in `plan`.
     `databases` are those that the Archive doesn't have, and `size` is that of the
     Archive. `old_archives` is None unless the Target has a number to keep and this
     Archive has no problems.
@@ -56,6 +58,7 @@ class Backup:
     created: datetime
     databases: Databases
     git: GitRecord | None = None
+    git_copy: GitDirectoryCopy | None = None
     git_files: dict[str, SavedFile] = field(default_factory=dict)
     size: int = 0
     old_archives: OldArchives | None = None
@@ -75,7 +78,10 @@ class Backup:
     def content_size(self) -> int:
         """The bytes of the content before compression, as `--max-size` counts them."""
         files = files_size(self.plan, self.cut_off)
-        return files + sum(file.size for file in self.git_files.values())
+        of_git = dict(self.git_files)
+        if self.git_copy is not None:
+            of_git |= self.git_copy.files
+        return files + sum(file.size for file in of_git.values())
 
     @property
     def bundle(self) -> SavedFile | None:

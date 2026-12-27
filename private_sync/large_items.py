@@ -9,7 +9,6 @@ from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 
 from private_sync.checkout import (
-    GIT_FAILED,
     NESTED_REPOSITORY,
     UNREADABLE,
     CheckoutScan,
@@ -294,10 +293,10 @@ def _reason_to_keep(item: LargeItem) -> Withheld | None:
     ):
         return Withheld(LEAVE_OUT, HOLDS_UNSAVED, "it holds unsaved content")
     for checkout, _ in item.contents:
+        if checkout.scan.git_failed:
+            reason = "it may hold unsaved content, because git failed"
+            return Withheld(LEAVE_OUT, GIT_STATE_UNKNOWN, reason)
         for problem in checkout.scan.problems:
-            if problem.code == GIT_FAILED:
-                reason = "it may hold unsaved content, because git failed"
-                return Withheld(LEAVE_OUT, GIT_STATE_UNKNOWN, reason)
             path = display_path(problem.path)
             if problem.code == NESTED_REPOSITORY:
                 nested = f"{problem.path}/"

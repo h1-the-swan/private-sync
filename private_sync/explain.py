@@ -12,6 +12,7 @@ from private_sync.checkout import (
     IgnoredPath,
     Notice,
     ScannedFile,
+    git_failure,
     scan_checkout,
 )
 from private_sync.discovery import is_repo
@@ -26,7 +27,7 @@ from private_sync.errors import (
 )
 from private_sync.layers import HISTORY, Assignment
 from private_sync.paths import display_path
-from private_sync.plan import unused_ignore_file
+from private_sync.plan import find_git_error, unused_ignore_file
 from private_sync.project import Checkout, Project, resolve_project
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
 
@@ -100,13 +101,17 @@ def explain_path(path: Path, project_path: Path | None = None) -> Explanation:
 def _scan(explanation: Explanation) -> None:
     """Fill in an explanation with what a scan of its path finds."""
     path = explanation.path
+    git_error = find_git_error(explanation.project)
     scan = scan_checkout(
         explanation.checkout.path,
         explanation.rules,
         worktree=explanation.checkout.worktree,
         leave_out=explanation.project.separate_directories,
         within=path,
+        asks_git=git_error is None,
     )
+    if git_error is not None:
+        scan.problems.append(git_failure(git_error))
     explanation.problems = scan.problems
     if explanation.is_directory:
         inside = f"{path}/" if path else ""

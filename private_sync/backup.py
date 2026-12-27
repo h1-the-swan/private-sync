@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,13 +20,15 @@ from private_sync.backup_record import (
     files_size,
     layers_through,
 )
-from private_sync.checkout import UNREADABLE, CheckoutScan, Notice
+from private_sync.checkout import UNREADABLE, CheckoutScan, Notice, git_failure
 from private_sync.config import Target, load_target
 from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
 from private_sync.exclusive_run import AlreadyRunning, exclusive_run
+from private_sync.git_directory_copy import GitDirectoryCopy, save_git_directory
 from private_sync.git_history import (
     GitRecord,
+    check_bundle,
     create_borrowing_repository,
     create_bundle,
     read_git_record,
@@ -47,6 +51,13 @@ from private_sync.repo_folder import (
 from private_sync.report import format_size
 from private_sync.saved_state import BUNDLE, GIT_DIRECTORY
 from private_sync.state_saver import save_git_state
+
+# What git says if the cache is full, or one of its processes was killed for using too
+# much memory (9) or for making too large a file (25).
+_CANNOT_WRITE = re.compile(
+    "No space left on device|File too large|Disk quota exceeded|Read-only file system"
+    r"|died of signal (?:9|25)\b"
+)
 
 MISSING_CHECKOUT = "missing-checkout"
 
@@ -126,7 +137,9 @@ def create_backup(
         with exclusive_run(root, outside_of=sources) as run:
             plan = plan_project(project, include_worktrees=include_worktrees)
             _check_size(plan, cut_off, max_size)
-            git, git_files = _save_history(plan, cut_off, run.directory)
+            plan, git, git_files = _save_usable_history(
+                plan, cut_off, run.directory, include_worktrees=include_worktrees
+            )
             _check_size(plan, cut_off, max_size, git_files)
             databases = databases_left_out(plan, cut_off)
             _check_directory(target)  # All this can take long enough to unmount it.
@@ -147,7 +160,7 @@ def create_backup(
                     databases,
                     git,
                 )
-                _write_content(backup, writer, git_files)
+                _write_content(backup, writer, git_files, run.directory)
             backup.size = writer.size
             if target.keep is not None and not backup.has_problems:
                 backup.old_archives = delete_old_archives(
@@ -186,11 +199,16 @@ def _check_size(
         return
     size = files_size(plan, cut_off)
     includes = ""
+    includes_history = HISTORY in layers_through(cut_off)
+    history = None
     if git_files is not None:
         history = directory_size(git_files)
+    elif plan.git_error is not None and includes_history:
+        history = plan.history_size
+    if history is not None:
         size += history
         includes = f", of which the history takes {format_size(history)}"
-    elif plan.project.is_repository and HISTORY in layers_through(cut_off):
+    elif plan.project.is_repository and includes_history:
         includes = ", not counting the history"
     if size > max_size:
         raise BackupError(
@@ -201,10 +219,47 @@ def _check_size(
         )
 
 
+def _save_usable_history(
+    plan: Plan, cut_off: Layer, temporary: Path, *, include_worktrees: bool
+) -> tuple[Plan, GitRecord | None, Path | None]:
+    """The same as `_save_history`, with the plan to go on with.
+
+    If git fails, the Project may have changed since it was planned, so this tries once
+    more with a new plan. After that, git can't use the repository.
+    """
+    error = plan.git_error
+    for attempt in ("first", "second"):
+        if error is not None:
+            break
+        directory = temporary / attempt
+        directory.mkdir()
+        try:
+            return plan, *_save_history(plan, cut_off, directory)
+        except GitError as exc:
+            shutil.rmtree(directory)
+            if not _is_about_repository(exc):
+                raise BackupError(f"can't save the git history: {exc}") from exc
+            error = exc if attempt == "second" else None
+        plan = plan_project(
+            plan.project,
+            rules=plan.rules,
+            include_worktrees=include_worktrees,
+            git_error=error,
+        )
+        error = plan.git_error
+    return plan, None, None
+
+
+def _is_about_repository(error: GitError) -> bool:
+    """False if git couldn't be run, was killed, or couldn't write to the cache."""
+    was_ended = error.exit_code is None or error.exit_code < 0
+    return not was_ended and not _CANNOT_WRITE.search(str(error))
+
+
 def _save_history(
     plan: Plan, cut_off: Layer, temporary: Path
 ) -> tuple[GitRecord | None, Path | None]:
-    """What git knows, and a directory with the files that hold it."""
+    """What git knows, and a directory with the files that hold it. Raises GitError."""
     if not plan.project.is_repository:
         return None, None
     includes_history = HISTORY in layers_through(cut_off)
@@ -220,18 +275,28 @@ def _save_history(
         if record.is_incomplete:
             project = plan.project
             save_object_files(project, record, repository, written, git_files)
-        else:
-            create_bundle(repository, record, temporary / BUNDLE)
+        elif create_bundle(repository, record, temporary / BUNDLE):
+            check_bundle(temporary / BUNDLE, record, temporary / "check.git")
         return record, git_files
-    except GitError as exc:
+    except GitError:
         if not includes_history:
             return None, None  # The record would only add details to the documents.
-        raise BackupError(f"can't save the git history: {exc}") from exc
+        raise
 
 
 def _write_content(
-    backup: Backup, writer: ArchiveWriter, git_files: Path | None
+    backup: Backup, writer: ArchiveWriter, git_files: Path | None, temporary: Path
 ) -> None:
+    plan = backup.plan
+    if plan.git_error is not None and backup.includes_history:
+        git_directory = plan.project.git_directory
+        assert git_directory is not None
+        copy = GitDirectoryCopy(git_failure(plan.git_error).message)
+        backup.git_copy = copy
+        others = plan.project.separate_directories
+        plan.problems += save_git_directory(
+            git_directory, others, copy, writer, temporary
+        )
     if git_files is not None:
         for name in _files_below(git_files):
             result = writer.copy(git_files, name, GIT_DIRECTORY)

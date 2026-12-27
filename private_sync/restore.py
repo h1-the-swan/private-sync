@@ -17,7 +17,14 @@ from private_sync.archive_reader import (
     is_git_name,
     plain_name,
 )
+from private_sync.backup_record import checkout_directory
 from private_sync.checked_archive import CheckedArchive, open_archive
+from private_sync.damaged_repository import (
+    DamagedRepository,
+    rebuild_damaged,
+    restore_index,
+    set_leftovers_aside,
+)
 from private_sync.git_history import INDEX
 from private_sync.git_status import GitError, run_git
 from private_sync.manifest_reader import Manifest, SavedCheckout
@@ -26,6 +33,7 @@ from private_sync.rebuild import link_worktree, rebuild_repository
 from private_sync.restored_links import RestoredLinks, restore_links
 from private_sync.rules import RULES_FILE_NAME
 from private_sync.saved_state import (
+    GIT_COPY,
     GIT_DIRECTORY,
     STATE,
     WORKTREE_CONFIG,
@@ -185,12 +193,18 @@ class _Restorer:
         # Where directories of the Project were, and are now.
         self._moves = {self._manifest.path: root}
         self._git_directory: Path | None = None
+        # In place of `git` in the manifest, if git couldn't use the repository.
+        self._damaged: DamagedRepository | None = None
 
     def run(self) -> Restoration:
         manifest, result = self._manifest, self._result
         included = [item for item in manifest.checkouts if item.is_included]
         if manifest.includes_history:
             self._restore_repository()
+        elif manifest.git_copy is not None:
+            self._restore_damaged(
+                [item.worktree for item in included if item.worktree is not None]
+            )
         for checkout in included:
             if checkout.worktree is None:
                 result.root.mkdir(exist_ok=True)
@@ -203,16 +217,23 @@ class _Restorer:
         self._remove_extra_refs()
         self._restore_rules()
         result.links = restore_links(
-            manifest, result.places, self._moves, has_index=manifest.includes_history
+            manifest,
+            result.places,
+            self._moves,
+            has_index=self._git_directory is not None,
         )
         result.problems += finish_files(self._archive.unpacked, self._new_path)
+        if self._damaged is not None:
+            leftovers = Path(self._archive.root / "leftovers")
+            if set_leftovers_aside(self._damaged, leftovers):
+                result.set_aside.leftovers = leftovers
         if result.set_aside:
-            assert self._git_directory is not None
             directory = self._new_sibling([f"{result.root.name}-not-in-effect"])
+            damaged = self._damaged
             write_set_aside(
                 result.set_aside,
-                self._archive.root / GIT_DIRECTORY,
-                self._git_directory,
+                damaged.files if damaged else self._archive.root / GIT_DIRECTORY,
+                self._git_directory or result.root / ".git",
                 directory,
             )
         return result
@@ -231,7 +252,8 @@ class _Restorer:
         self._created.append(path)
         return path
 
-    def _restore_repository(self) -> None:
+    def _make_git_directory(self) -> Path:
+        """The new place of the git directory, which is like the old one."""
         manifest, root = self._manifest, self._result.root
         directory = root / ".git"
         if manifest.is_bare and manifest.git_directory == manifest.path:
@@ -241,7 +263,41 @@ class _Restorer:
             if manifest.is_bare and manifest.git_directory == f"{manifest.path}/.bare":
                 directory = root / ".bare"
                 (root / ".git").write_text("gitdir: ./.bare\n")
-        self._git_directory = directory
+        return directory
+
+    def _restore_damaged(self, worktrees: list[str]) -> None:
+        """Restore what git can use of a repository that it couldn't use as it was."""
+        result = self._result
+        copy = self._archive.root / GIT_COPY
+        damaged = self._damaged = rebuild_damaged(
+            copy,
+            self._archive.root / "from-copy",
+            self._make_git_directory(),
+            worktrees,
+        )
+        self._git_directory = damaged.directory
+        result.problems += damaged.problems
+        result.set_aside = damaged.set_aside
+        if damaged.directory is not None and not self._manifest.is_bare:
+            run_git(damaged.directory, "config", "core.bare", "false", isolated=True)
+            if any(it.worktree is None for it in self._manifest.checkouts):
+                self._restore_damaged_checkout(None, damaged.directory)
+        elif damaged.directory is None and result.root.is_dir():
+            # There is nothing for it to lead to.
+            (result.root / ".git").unlink(missing_ok=True)
+
+    def _restore_damaged_checkout(self, worktree: str | None, place: Path) -> None:
+        damaged = self._damaged
+        assert damaged is not None and damaged.directory is not None
+        name = checkout_directory(worktree)
+        problem = restore_index(damaged, worktree, place)
+        if problem is not None:
+            self._result.problems.append(f"{display_path(name)}: {problem}")
+        self._restore_state(name, damaged.files / name, place, damaged.directory)
+
+    def _restore_repository(self) -> None:
+        manifest, root = self._manifest, self._result.root
+        directory = self._git_directory = self._make_git_directory()
         repository = rebuild_repository(self._archive, directory)
         self._result.problems += repository.problems
         self._result.set_aside = repository.set_aside
@@ -272,20 +328,27 @@ class _Restorer:
                 f"remote has their content: {_names(lacking)}. `git restore .` in "
                 f"{display_path(str(place))} gets them"
             )
-        found = operations(files / STATE)
-        if found:
-            self._result.in_progress[checkout.directory] = found
-        restore_state_files(git_directory, files)
         for ref in checkout.extra_refs:
             if ref.stands_for not in (None, INDEX):
                 run_git(
                     place, "update-ref", ref.stands_for, ref.object_id, isolated=True
                 )
+        directory = checkout.directory
+        self._restore_state(directory, files, git_directory, self._git_directory)
+
+    def _restore_state(
+        self, name: str, files: Path, git_directory: Path, repository: Path
+    ) -> None:
+        """Restore the state files and settings of the Checkout called `name`."""
+        found = operations(files / STATE)
+        if found:
+            self._result.in_progress[name] = found
+        restore_state_files(git_directory, files)
         restore_worktree_settings(
             git_directory,
-            self._git_directory,
+            repository,
             files / WORKTREE_CONFIG,
-            f"{checkout.directory}/{WORKTREE_CONFIG}",
+            f"{name}/{WORKTREE_CONFIG}",
             self._result.set_aside,
         )
 
@@ -312,10 +375,15 @@ class _Restorer:
         place.mkdir(parents=True, exist_ok=True)
         self._moves[checkout.path] = place
         if self._git_directory is not None:
-            assert checkout.head is not None
-            link_worktree(self._git_directory, checkout.worktree, place, checkout.head)
+            damaged = self._damaged
+            head = damaged.heads[checkout.worktree] if damaged else checkout.head
+            assert head is not None
+            link_worktree(self._git_directory, checkout.worktree, place, head)
             git_directory = self._git_directory / "worktrees" / checkout.worktree
-            self._restore_checkout(checkout, place, git_directory)
+            if damaged:
+                self._restore_damaged_checkout(checkout.worktree, git_directory)
+            else:
+                self._restore_checkout(checkout, place, git_directory)
         self._put_files(checkout, place)
         self._accept_filtered(checkout, place)
 
@@ -367,10 +435,9 @@ class _Restorer:
     def _remove_extra_refs(self) -> None:
         """Remove the refs that only the bundle had, but keep those for worktrees that
         aren't restored."""
-        if self._git_directory is None:
-            return
         git = self._manifest.git
-        assert git is not None
+        if self._git_directory is None or git is None:
+            return
         checkouts = self._manifest.checkouts
         restored = {item.worktree for item in checkouts if item.is_included}
         kept_refs, kept_work = self._result.kept_refs, self._result.kept_work

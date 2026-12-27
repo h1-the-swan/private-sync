@@ -7,7 +7,7 @@ from collections.abc import Collection
 from enum import StrEnum
 from pathlib import Path
 
-from private_sync.git_status import index_entries, run_git
+from private_sync.git_status import GitError, index_entries, run_git
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     find_object_files,
@@ -23,10 +23,11 @@ class HistoryForm(StrEnum):
     BUNDLE = "bundle"
     # Of a shallow or partial clone, which a bundle can't represent.
     OBJECT_FILES = "object-files"
+    # Of a repository that git can't use, with everything else in it.
+    GIT_DIRECTORY = "git-directory"
 
 
 def history_form(git_directory: Path) -> HistoryForm:
-    """Raises GitError."""
     if is_shallow_clone(git_directory) or is_partial_clone(
         object_directories(git_directory)
     ):
@@ -55,23 +56,37 @@ def count_unpushed_commits(git_directory: Path) -> int:
     return int(count)
 
 
-def estimate_history_size(git_directory: Path, form: HistoryForm) -> int:
+def estimate_history_size(
+    git_directory: Path, form: HistoryForm
+) -> tuple[int, GitError | None]:
     """Estimated bytes for all refs and stashes, and the HEAD and staged content of
-    every Checkout. Raises GitError, also if git can't find all of it.
+    every Checkout.
+
+    Raises GitError if git can't find all commits and what they hold. If it is only an
+    index that it can't read, or staged content, that error is part of the result.
     """
-    size = _size_of_objects(git_directory, form)
+    error = None
+    try:
+        size = _size_of_objects(git_directory, form, with_index=True)
+    except GitError as exc:
+        error = exc
+        size = _size_of_objects(git_directory, form, with_index=False)
     if form is HistoryForm.OBJECT_FILES:
         directories = object_directories(git_directory)
-        return sum(file.size for file in find_object_files(directories))
-    return size
+        size = sum(file.size for file in find_object_files(directories))
+    return size, error
 
 
-def _size_of_objects(git_directory: Path, form: HistoryForm) -> int:
+def _size_of_objects(
+    git_directory: Path, form: HistoryForm, *, with_index: bool
+) -> int:
     """The size that git needs for each object that is saved, once for each."""
     stashes = run_git(git_directory, "rev-list", "-g", "--ignore-missing", "refs/stash")
     indexed, staged = ["--indexed-objects"], ""
     directories = [git_directory, *(git_directory / "worktrees").glob("*")]
-    if any(map(_has_sparse_index, directories)):
+    if not with_index:
+        indexed = []
+    elif any(map(_has_sparse_index, directories)):
         # git would write objects into the repository to expand such an index.
         names = {
             entry.object_id

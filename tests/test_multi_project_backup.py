@@ -84,18 +84,18 @@ def test_failures_do_not_stop_the_others(
     run = backups.run(code, "--multi-project")
 
     assert run.code == 2
-    assert folders(backups) == ["code/b", "code/e"]
+    assert folders(backups) == ["code/b", "code/d", "code/e"]
     assert summary(run) == {
         "a": "failed",
         "b": "incomplete",
         "c": "failed",
-        "d": "failed",
+        "d": "incomplete",
         "e": "saved",
     }
     assert "  b: 1 problem\n" in run.out
     assert "c: unexpected ZeroDivisionError: no luck" in run.out
-    assert "2 Archives with" in run.out and "1 of them incomplete" in run.out
-    assert "Failed: 3" in run.out
+    assert "3 Archives with" in run.out and "2 of them incomplete" in run.out
+    assert "Failed: 2" in run.out
     assert "  a: .private-sync-ignore is from an older version" in run.out
     # The whole message is there too, not only its first line.
     assert f"nothing was saved of {code / 'a'}: " in run.err

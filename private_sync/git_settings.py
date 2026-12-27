@@ -214,6 +214,25 @@ def _clean(text: str) -> str:
     return _URL_IN_TEXT.sub(lambda match: without_credentials(match.group()), text)
 
 
+def without_url_credentials(content: bytes) -> bytes:
+    """Any text without the passwords and tokens in its URLs."""
+    text = os.fsdecode(content)
+    return os.fsencode(
+        _URL_IN_TEXT.sub(lambda match: without_credentials(match.group()), text)
+    )
+
+
+def without_secret_lines(config: bytes) -> bytes:
+    """A config that git can't read, without the lines that may hold a secret."""
+    lines = []
+    for line in config.splitlines(keepends=True):
+        name, _, value = os.fsdecode(line).partition("=")
+        is_command = value.lstrip(' \t"').startswith("!")
+        if not _SECRET_NAME.search(name.lower()) and not is_command:
+            lines.append(without_url_credentials(line))
+    return b"".join(lines)
+
+
 def is_harmless_url(url: str) -> bool:
     """Whether git itself handles a URL, without a program or option in it."""
     if not re.fullmatch(_TEXT, url) or not url or url.startswith("-"):

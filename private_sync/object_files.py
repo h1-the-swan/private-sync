@@ -13,7 +13,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from private_sync.git_status import GitError, run_git
+from private_sync.git_status import GitError
 from private_sync.paths import quote_path, unquote_path
 
 OBJECTS = "objects"
@@ -27,6 +27,8 @@ _OBJECT_FILE = re.compile(
     r"|pack/pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx|promisor)"
 )
 _ATTEMPTS = 3
+# git follows no more of them from one repository to the next.
+_MAX_BORROWING = 5
 
 # With this, git accepts that a partial clone lacks what its remote has promised to
 # keep. The remote doesn't exist, and `run_git` keeps git from fetching anything.
@@ -55,14 +57,36 @@ def is_object_file(name: str) -> bool:
 def object_directories(git_directory: Path) -> list[Path]:
     """Where a repository has its objects: its own directory, and those it borrows from.
 
-    The latter come from `git clone --shared` or `--reference`. Raises GitError.
+    This doesn't need git, which may refuse to use the repository.
     """
-    own = run_git(git_directory, "rev-parse", "--git-path", OBJECTS).removesuffix("\n")
-    found = [Path(os.path.realpath(git_directory / own))]
-    # This includes what the others borrow in turn.
-    for line in run_git(git_directory, "count-objects", "-v").split("\n"):
-        if line.startswith("alternate: "):
-            found.append(Path(unquote_path(line.removeprefix("alternate: "))))
+    own = Path(os.path.realpath(git_directory / OBJECTS))
+    return [own, *borrowed_directories(own)]
+
+
+def borrowed_directories(objects: Path) -> list[Path]:
+    """The directories that `git clone --shared` or `--reference` made another one use.
+
+    See `objects/info/alternates` in gitrepository-layout(5).
+    """
+    own = Path(os.path.realpath(objects))
+    found: list[Path] = []
+    to_read = [(own, 0)]
+    while to_read:
+        directory, depth = to_read.pop(0)
+        try:
+            content = (directory / "info" / "alternates").read_bytes()
+        except OSError:
+            continue
+        for line in os.fsdecode(content).split("\n"):
+            path = unquote_path(line)
+            # git accepts relative paths only in the first of these files.
+            if not path or line.startswith("#") or (depth and not os.path.isabs(path)):
+                continue
+            place = Path(os.path.realpath(own / path))
+            if place != own and place not in found and place.is_dir():
+                found.append(place)
+                if depth < _MAX_BORROWING:
+                    to_read.append((place, depth + 1))
     return found
 
 

@@ -15,6 +15,7 @@ from private_sync.backup_record import (
     checkout_directory,
 )
 from private_sync.checkout import Notice
+from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import ASSIGNMENT_RULES_VERSION
 from private_sync.saved_state import BUNDLE
@@ -48,6 +49,7 @@ def _manifest(backup: Backup) -> dict:
         "rules": backup.plan.rules.text,
         "checkouts": _checkouts(backup),
         "git": _git(backup, backup.git) if backup.git is not None else None,
+        "git_directory_copy": _git_copy(backup.git_copy),
         "files": [_file(file) for file in backup.files if file.result.saved],
         "problems": [
             *(_notice(None, problem) for problem in backup.plan.problems),
@@ -123,12 +125,24 @@ def _git(backup: Backup, git: GitRecord) -> dict:
         "is_partial": git.is_partial,
         "bundle": bundle
         and {"path": BUNDLE, "size": bundle.size, "sha256": bundle.sha256},
-        "files": [
-            {"path": path, **_saved(saved)}
-            for path, saved in sorted(backup.git_files.items())
-            if path != BUNDLE
-        ],
+        "files": _git_files(
+            {path: saved for path, saved in backup.git_files.items() if path != BUNDLE}
+        ),
     }
+
+
+def _git_copy(copy: GitDirectoryCopy | None) -> dict | None:
+    if copy is None:
+        return None
+    return {
+        "reason": copy.reason,
+        "without_secrets": copy.without_secrets,
+        "files": _git_files(copy.files),
+    }
+
+
+def _git_files(files: dict[str, SavedFile]) -> list[dict]:
+    return [{"path": path, **_saved(saved)} for path, saved in sorted(files.items())]
 
 
 def _stash(stash: Stash) -> dict:

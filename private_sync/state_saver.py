@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from private_sync.archive_reader import is_git_name
-from private_sync.checkout import GIT_FAILED, CheckoutScan, Notice
+from private_sync.checkout import CheckoutScan, Notice
 from private_sync.git_history import (
     INDEX,
     ExtraRef,
@@ -42,6 +42,7 @@ from private_sync.saved_state import (
     CONFIG,
     EXCLUDE,
     FILTERED,
+    GIT_STATE,
     HOOKS,
     INDEX_CHANGES,
     INTENT_TO_ADD,
@@ -56,8 +57,6 @@ from private_sync.saved_state import (
     TODO_LISTS,
     WORKTREE_CONFIG,
 )
-
-GIT_STATE = "git-state-not-saved"
 
 _SUBMODULE = "160000"
 # Not a real mode. git takes it to mean that the path isn't in the index.
@@ -277,7 +276,7 @@ class _CheckoutSaver:
                 if path not in saved and not is_on_disk(path, mode == _SUBMODULE)
             ),
         )
-        if all(problem.code != GIT_FAILED for problem in self._scan.problems):
+        if not self._scan.git_failed:
             status = run_git(
                 self._scan.root, "status", "--porcelain=v2", "--branch",
                 # Finding renames can need objects that only the remote has.

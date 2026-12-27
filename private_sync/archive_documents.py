@@ -7,6 +7,8 @@ from collections.abc import Iterable, Iterator
 
 from private_sync.backup_record import Backup, checkout_directory
 from private_sync.checkout import CheckoutScan, Notice
+from private_sync.damaged_repository import object_format
+from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, GitRecord, Head
 from private_sync.layers import HISTORY, Assignment, Layer
 from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW
@@ -18,6 +20,7 @@ from private_sync.saved_state import (
     CONFIG,
     EXCLUDE,
     FILTERED,
+    GIT_COPY,
     GIT_DIRECTORY,
     HOOKS,
     INDEX_CHANGES,
@@ -34,6 +37,10 @@ from private_sync.state_restorer import STORED_CONTENT
 # Where the commands in RESTORE.md put the repository and its linked worktrees.
 _RESTORED = "restored"
 _RESTORED_WORKTREES = "restored-worktrees"
+# In a git directory. git doesn't run anything because of these.
+_PLAIN_DATA = (
+    "HEAD", "index", "logs", OBJECTS, PACKED_REFS, "refs", SHALLOW
+)  # fmt: skip
 # Keeps git from running filters that the user has set up for all repositories.
 _WITHOUT_FILTERS = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1"
 
@@ -68,12 +75,68 @@ def restore_document(backup: Backup) -> str:
             "",
             *_commands([f"mkdir {_RESTORED}", *_copy_files("main", _RESTORED)]),
         ]
+    elif backup.git_copy is not None:
+        lines += _damaged_repository(backup, backup.git_copy)
     elif not backup.includes_history or backup.git is None:
         lines += _files_without_history(backup)
     else:
         lines += _repository(backup, backup.git)
         lines += _worktrees(backup, backup.git)
     return _document(lines)
+
+
+def _damaged_repository(backup: Backup, copy: GitDirectoryCopy) -> list[str]:
+    git_directory = backup.plan.project.git_directory
+    assert git_directory is not None
+    names = {path.removeprefix(f"{GIT_COPY}/").split("/")[0] for path in copy.files}
+    commands = []
+    if OBJECTS in names:
+        commands = [
+            f"git init --quiet --bare --object-format={object_format(git_directory)} "
+            f"{_RESTORED}/.git",
+            "# What git reads as mere data. It is as damaged as it was.",
+            *(
+                f"cp -R {GIT_COPY}/{name} {_RESTORED}/.git/"
+                for name in _PLAIN_DATA
+                if name in names
+            ),
+            f"git --git-dir={_RESTORED}/.git config core.bare false",
+        ]
+    else:
+        commands = [f"mkdir {_RESTORED}"]
+    lines = [
+        "## The files and the damaged repository",
+        "",
+        "git couldn't use the repository when this Archive was made, so there is no "
+        "bundle of its history. This is what git said:",
+        "",
+        *(f"    {line}" for line in copy.reason.splitlines()),
+        "",
+        f"`{GIT_COPY}/` is a copy of the git directory. Look at its config and hooks "
+        "before you copy those, because they can make git run programs. "
+        "`private-sync restore` leaves out what git can't use and what isn't safe, "
+        "which these commands don't:",
+        "",
+    ]
+    for scan in backup.plan.checkouts:
+        directory = checkout_directory(scan.worktree)
+        place = _RESTORED
+        if scan.worktree is not None:
+            place = f"{_RESTORED_WORKTREES}/{scan.worktree}"
+            commands.append(_command("mkdir", "-p", place))
+        commands += _copy_files(directory, place)
+    lines += [*_commands(commands), ""]
+    if any(scan.worktree is not None for scan in backup.plan.checkouts):
+        lines += [
+            f"The linked worktrees are then plain directories. `{GIT_COPY}/worktrees/` "
+            "has what git knew about each of them.",
+            "",
+        ]
+    return [
+        *lines,
+        "To find out how much is left, run `git fsck` in the copy. If another clone "
+        "has the missing objects, `git fetch` from it can bring them back.",
+    ]
 
 
 def _files_without_history(backup: Backup) -> list[str]:
@@ -438,6 +501,19 @@ def _git_state_left_out(backup: Backup) -> list[str]:
             "- a merge, rebase or similar in progress",
             "- git's config, hooks, `info/exclude` and `info/attributes`",
         ]
+    if backup.git_copy is not None:
+        lines = [
+            "git couldn't use the repository, so the Archive has a copy of the git "
+            "directory. Whatever was damaged or missing is so in the copy too. These "
+            "are left out:",
+            "",
+            "- locks, unfinished files and caches, which git makes again",
+            "- hooks whose name ends in `.sample`",
+        ]
+        if backup.git_copy.without_secrets:
+            names = ", ".join(map(display_path, backup.git_copy.without_secrets))
+            lines.append(f"- the passwords, tokens and keys in these files: {names}")
+        return lines
     lines = [
         "- commits that no branch, tag, stash or HEAD leads to, such as those that "
         "only a reflog has. The reflogs aren't saved either",

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from private_sync.archive_reader import ArchiveError, NoSpaceError
 from private_sync.checked_archive import open_archive
+from private_sync.damaged_repository import rebuild_damaged
 from private_sync.exclusive_run import private_directory
 from private_sync.git_history import check_objects
 from private_sync.git_settings import read_settings
@@ -14,6 +15,7 @@ from private_sync.git_status import GitError
 from private_sync.manifest_reader import Manifest
 from private_sync.rebuild import rebuild_repository
 from private_sync.saved_state import (
+    GIT_COPY,
     STATE,
     WORKTREE_CONFIG,
     Operation,
@@ -75,6 +77,15 @@ def verify_archive(archive: Path, private_key_file: Path | None) -> Verification
                     found = operations(files / STATE)
                     if found:
                         result.in_progress[checkout.directory] = found
+            if checked.manifest.git_copy is not None:
+                included = [it.worktree for it in checked.manifest.checkouts]
+                damaged = rebuild_damaged(
+                    root / GIT_COPY,
+                    temporary / "from-copy",
+                    temporary / "repository.git",
+                    [name for name in included if name is not None],
+                )
+                result.problems = damaged.problems
             return result
     except NoSpaceError as exc:
         message = f"{exc}. XDG_CACHE_HOME can name a directory on another drive"

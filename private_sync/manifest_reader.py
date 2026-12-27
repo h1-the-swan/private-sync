@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from private_sync.archive import SavedFile
 from private_sync.archive_reader import ArchiveError, is_git_name
 from private_sync.backup_record import checkout_directory
+from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.manifest import SCHEMA_VERSION
@@ -27,6 +28,7 @@ from private_sync.saved_state import (
     CONFIG,
     EXCLUDE,
     FILES_OF_CHECKOUT,
+    GIT_COPY,
     GIT_DIRECTORY,
     HOOKS,
     REFS_OF_CHECKOUT,
@@ -77,7 +79,9 @@ class SavedNotice:
 class Manifest:
     """What an Archive says about itself.
 
-    `git` is None for a plain directory, and if git's state isn't known. `bundle` is the
+    `git` is None for a plain directory, and if git's state isn't known. `git_copy` is
+    the copy of a git directory that git couldn't use, which an Archive has in place of
+    everything else of git. `bundle` is the
     path of the git bundle in the Archive, and is None without a history or commits.
     `files` holds what was copied from Checkouts, by path in the Archive, and
     `file_layers` the name of the Layer of each. `git_files` holds the other files of
@@ -99,6 +103,7 @@ class Manifest:
     files: dict[str, SavedFile]
     file_layers: dict[str, str]
     git_files: dict[str, SavedFile] = field(default_factory=dict)
+    git_copy: GitDirectoryCopy | None = None
     problems: list[SavedNotice] = field(default_factory=list)
     notes: list[SavedNotice] = field(default_factory=list)
 
@@ -176,9 +181,22 @@ def _manifest(data: dict) -> Manifest:
             for item in _list(data["files"])
         },
         git_files={} if git is None else _files(git["files"]),
+        # The first Archives don't have it.
+        git_copy=_optional(_git_copy, data.get("git_directory_copy")),
         problems=[_notice(item) for item in _list(data["problems"])],
         notes=[_notice(item) for item in _list(data["notes"])],
     )
+
+
+def _git_copy(data: dict) -> GitDirectoryCopy:
+    copy = GitDirectoryCopy(
+        _text(data["reason"]),
+        _files(data["files"]),
+        list(map(_text, _list(data["without_secrets"]))),
+    )
+    if not all(path.startswith(f"{GIT_COPY}/") for path in copy.files):
+        raise _Invalid("a file of the git directory has the wrong name")
+    return copy
 
 
 def _files(data: object) -> dict[str, SavedFile]:
@@ -286,13 +304,14 @@ def _check_consistency(manifest: Manifest) -> None:
         if item.path is None or (manifest.includes_history and item.head is None):
             raise _Invalid("it doesn't say where a Checkout was")
     if manifest.is_repository and HISTORY.name in manifest.layers:
-        if manifest.git is None:
-            raise _Invalid("it has no git state")
-        has_refs = bool(manifest.git.refs or manifest.git.extra_refs)
-        needs_bundle = has_refs and not manifest.git.is_incomplete
-        if needs_bundle is not (manifest.bundle is not None):
-            raise _Invalid("its refs and its history don't agree")
-    elif manifest.bundle is not None:
+        if (manifest.git is None) is (manifest.git_copy is None):
+            raise _Invalid("it has no git state, or two")
+        if manifest.git is not None:
+            has_refs = bool(manifest.git.refs or manifest.git.extra_refs)
+            needs_bundle = has_refs and not manifest.git.is_incomplete
+            if needs_bundle is not (manifest.bundle is not None):
+                raise _Invalid("its refs and its history don't agree")
+    elif manifest.bundle is not None or manifest.git_copy is not None:
         raise _Invalid("it has a history that the Cut-off leaves out")
     if manifest.git is not None:
         _check_extra_refs(manifest.git)
@@ -422,12 +441,17 @@ def _absolute_path(value: object) -> str:
     return path
 
 
-def _ref(value: object) -> str:
-    name = _text(value)
+def is_ref_name(name: str) -> bool:
+    """Whether git allows a full name of a ref."""
     is_bad = _BAD_IN_REF.search(name) or any(
         map(_BAD_REF_PART.match, name.removeprefix("refs/").split("/"))
     )
-    if not name.startswith("refs/") or is_bad:
+    return name.startswith("refs/") and not is_bad
+
+
+def _ref(value: object) -> str:
+    name = _text(value)
+    if not is_ref_name(name):
         raise _Invalid("a ref has a name that git doesn't allow")
     return name
 

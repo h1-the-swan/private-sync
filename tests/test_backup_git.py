@@ -279,7 +279,7 @@ def test_what_is_not_saved_of_git_is_listed(
     assert not (early.root / "git").exists()
 
 
-# Repositories that can't be saved in full yet.
+# Repositories without a usable or complete history.
 
 
 @pytest.mark.parametrize("option", ["--depth=1", "--filter=blob:none"])
@@ -299,8 +299,8 @@ def test_incomplete_clone_without_its_history(
 
 
 @pytest.mark.parametrize("damage", ["ref", "missing commit", "object", "config"])
-def test_damaged_repository_is_refused(
-    damage: str, home: Path, backups: Backups
+def test_damaged_repository_is_copied_as_it_is(
+    damage: str, home: Path, tmp_path: Path, backups: Backups
 ) -> None:
     repo = make_repo(home / "repo", {"a.txt": "a"})
     if damage == "ref":
@@ -313,7 +313,16 @@ def test_damaged_repository_is_refused(
     else:
         write(repo / ".git" / "config", "[broken\n")
 
-    assert "can't save the git history" in backups.fail(repo)
+    run = backups.run(repo)
+
+    assert run.code == 1
+    assert "git failed: " in run.out
+    unpacked = run.unpack(tmp_path / "unpacked")
+    assert unpacked.manifest["git"] is None
+    for name in ("HEAD", "refs/heads/main", "config"):
+        copy = unpacked.root / "git" / "directory" / name
+        assert copy.read_bytes() == (repo / ".git" / name).read_bytes()
+    assert set(unpacked.files) == {"main/a.txt"}
 
 
 def test_nested_repository_is_a_problem(
