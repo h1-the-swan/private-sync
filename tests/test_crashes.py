@@ -53,12 +53,12 @@ def commands(home: Path, tmp_path: Path, backups: Backups) -> dict[str, list[str
         # Once the work is done, a message mustn't say that it isn't.
         ("preview", "render_preview", "error: "),
         ("explain", "render_explanation", "error: "),
-        ("keygen", "render_key_pair", "error: can't describe the result: "),
-        ("backup", "render_backup", "error: can't describe the result: "),
-        ("verify", "render_verification", "error: can't describe the result: "),
-        ("restore", "render_restoration", "error: can't describe the result: "),
-        ("restore --only", "render_restored_files", "error: can't describe the result"),
-        ("compare", "render_comparison", "error: can't describe the result: "),
+        ("keygen", "render_key_pair", "error: the key is in "),
+        ("backup", "render_backup", "error: the Archive is saved in "),
+        ("verify", "render_verification", "error: the Archive was checked, but"),
+        ("restore", "render_restoration", "error: everything is in "),
+        ("restore --only", "render_restored_files", "error: everything is in "),
+        ("compare", "render_comparison", "error: the Archive was compared, but"),
     ],
 )
 def test_crash_is_not_taken_for_a_problem(

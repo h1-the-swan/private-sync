@@ -182,14 +182,15 @@ class _Report:
 
 
 class _Undescribed(Exception):
-    """The work of a command is done, but describing it failed with the cause."""
+    """The work of a command is done, but describing it failed with the cause. The
+    message says what is there."""
 
 
-def _render(render: Callable[[Any], str], result: object) -> str:
+def _render(render: Callable[[Any], str], result: object, done: str) -> str:
     try:
         return render(result)
     except Exception as exc:
-        raise _Undescribed from exc
+        raise _Undescribed(done) from exc
 
 
 def _guarded(
@@ -205,7 +206,7 @@ def _guarded(
             return run(args)
         except _Undescribed as exc:
             assert exc.__cause__ is not None
-            _report_error(exc.__cause__, "error: can't describe the result: ")
+            _report_error(exc.__cause__, f"error: {exc}, but can't be described: ")
         except (Exception, Stopped) as exc:
             _report_error(exc, f"error: {failure}")
         return 2
@@ -314,7 +315,9 @@ def _explain(args: argparse.Namespace) -> _Report:
 
 def _keygen(args: argparse.Namespace) -> _Report:
     public_key = create_key_file(args.output)
-    return _Report(_render(partial(render_key_pair, args.output), public_key), 0)
+    render = partial(render_key_pair, args.output)
+    place = display_path(str(args.output))
+    return _Report(_render(render, public_key, f"the key is in {place}"), 0)
 
 
 _NOTHING_SAVED = "nothing was saved: "
@@ -390,8 +393,7 @@ def _backup_each(args: argparse.Namespace) -> int:
                 all_printed = False
         except _Undescribed as exc:  # The Archive is there all the same.
             assert exc.__cause__ is not None
-            start = f"can't describe {display_path(str(backup.path))}: "
-            _report_error(exc.__cause__, start)
+            _report_error(exc.__cause__, f"{exc}, but can't be described: ")
         return BackupTotals.of(backup)
 
     def report_error(path: Path, error: Exception) -> None:
@@ -416,7 +418,7 @@ def _report_backup(backup: Backup) -> _Report:
     place = display_path(str(backup.path))
     problems = " There were problems." if backup.has_problems else ""
     return _Report(
-        _render(render_backup, backup),
+        _render(render_backup, backup, f"the Archive is saved in {place}"),
         1 if backup.has_problems else 0,
         f"can't print the summary, but the Archive was saved: {place}{problems}"
         + "".join(f"\n{line}" for line in old_archives_lines(backup.old_archives)),
@@ -426,7 +428,7 @@ def _report_backup(backup: Backup) -> _Report:
 def _verify(args: argparse.Namespace) -> _Report:
     with stop_signals():
         verification = verify_archive(args.archive, args.key, args.history_from)
-    text = _render(render_verification, verification)
+    text = _render(render_verification, verification, "the Archive was checked")
     return _Report(text, 1 if verification.has_problems else 0)
 
 
@@ -442,7 +444,9 @@ def _restore(args: argparse.Namespace) -> _Report:
                 *where, bases=args.history_from, before_finishing=signals.postpone
             )
         text = _render(
-            render_restored_files if args.only else render_restoration, restored
+            render_restored_files if args.only else render_restoration,
+            restored,
+            f"everything is in {display_path(str(args.directory))}",
         )
     return _Report(text, 1 if restored.has_problems else 0)
 
@@ -450,7 +454,7 @@ def _restore(args: argparse.Namespace) -> _Report:
 def _compare(args: argparse.Namespace) -> _Report:
     with stop_signals():
         comparison = compare_archive(args.archive, args.project, args.key)
-    text = _render(render_comparison, comparison)
+    text = _render(render_comparison, comparison, "the Archive was compared")
     return _Report(text, 1 if comparison.has_problems else 0)
 
 
