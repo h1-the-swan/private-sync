@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from archive_forgery import Forgery
 from backup_helpers import Backups
-from project_helpers import git, make_repo, tree_state, write
+from project_helpers import git, make_repo, stand_in_program, tree_state, write
 
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("age") is None,
@@ -235,6 +235,52 @@ def test_executable_files_that_git_does_not_know_of(repo: Path, round_trip) -> N
     (repo / "sub" / "b.txt").chmod(0o700)
 
     assert round_trip() == set()
+
+
+def test_project_in_a_private_directory(
+    repo: Path, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    linked = home / "linked"
+    git(repo, "worktree", "add", "-q", str(linked))
+    for path in (repo, linked):
+        path.chmod(0o700)
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    by_hand = run.unpack(tmp_path / "unpacked").follow_instructions()
+
+    assert outcome.code == 0
+    for copy in (tmp_path / "new" / "api", tmp_path / "new" / "linked", by_hand):
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_nobody_can_look_in_before_a_restore_has_set_all_modes(
+    exists: bool,
+    repo: Path,
+    tmp_path: Path,
+    backups: Backups,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = backups.run(repo)
+    new, modes = tmp_path / "new", tmp_path / "modes"
+    if exists:
+        new.mkdir(mode=0o755)
+    stand_in_program(
+        "git",
+        f"""
+        with open({str(modes)!r}, "a") as file:
+            print(oct(os.stat({str(new)!r}).st_mode & 0o777), file=file)
+        os.execv(REAL, sys.argv)
+        """,
+        tmp_path,
+        monkeypatch,
+    )
+
+    assert backups.restore(run.archive, new).code == 0
+
+    assert set(modes.read_text().split()) == {"0o700"}
+    assert stat.S_IMODE(new.stat().st_mode) & 0o755 == 0o755
 
 
 @pytest.mark.parametrize("umask", [0o077, 0o027, 0o002, 0o022])

@@ -167,17 +167,18 @@ def restoring_into(
 ) -> Iterator[NewDirectory]:
     """Leave `destination` as it was before if anything fails.
 
-    Raises ArchiveError unless it is empty or can be created, and in place of a GitError
-    or OSError.
+    Only the user can look into it until everything has its mode. Raises ArchiveError
+    unless it is empty or can be created, and in place of a GitError or OSError.
     """
     was_created = _prepare(destination)
     destination = destination.resolve()
     new = NewDirectory(destination, destination / UNFINISHED)
     try:
-        new.unfinished.mkdir(mode=0o700)
-        yield new
-        before_finishing()
-        shutil.rmtree(new.unfinished)
+        with _closed_to_others(destination):
+            new.unfinished.mkdir(mode=0o700)
+            yield new
+            before_finishing()
+            shutil.rmtree(new.unfinished)
     except BaseException as exc:
         for path in new.created:
             if path.is_dir() and not path.is_symlink():
@@ -197,6 +198,19 @@ def restoring_into(
             where = display_path(str(destination))
             raise ArchiveError(f"can't restore into {where}: {exc}") from exc
         raise
+
+
+@contextmanager
+def _closed_to_others(directory: Path) -> Iterator[None]:
+    """Keep others out of a directory for now, if the file system has modes."""
+    mode = stat.S_IMODE(directory.stat().st_mode)
+    with suppress(OSError):
+        directory.chmod(mode & ~0o077)
+    try:
+        yield
+    finally:
+        with suppress(OSError):
+            directory.chmod(mode)
 
 
 def _prepare(destination: Path) -> bool:
