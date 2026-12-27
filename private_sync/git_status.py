@@ -383,47 +383,6 @@ def filter_attributes(
     }
 
 
-_LFS_POINTER = re.compile(
-    rb"version https?://[^\n]+\n(?:ext-[^\n]+\n)*"
-    rb"oid sha256:([0-9a-f]{64})\nsize (\d+)\n"
-)
-_LFS_POINTER_LIMIT = 1024
-
-
-def lfs_files_without_changes(
-    repo_path: Path, entries: Collection[IndexEntry]
-) -> set[str]:
-    """The paths whose file is the one that git has a Git LFS pointer to.
-
-    A pointer names the checksum of the file, so this doesn't need Git LFS.
-    """
-    if not entries:
-        return set()
-    ids = sorted({entry.object_id for entry in entries})
-    sizes = run_git(
-        repo_path,
-        "cat-file",
-        "--batch-check=%(objectname) %(objectsize)",
-        stdin="".join(f"{name}\n" for name in ids).encode(),
-    )
-    small = [
-        name
-        for name, size in (line.split(" ") for line in sizes.splitlines())
-        if size.isdecimal() and int(size) < _LFS_POINTER_LIMIT
-    ]
-    pointers = {
-        name: match
-        for name in small
-        if (match := _LFS_POINTER.fullmatch(_blob(repo_path, name)))
-    }
-    return {
-        entry.path
-        for entry in entries
-        if entry.object_id in pointers
-        and _has_checksum(repo_path, entry, *pointers[entry.object_id].groups())
-    }
-
-
 def all_objects(repo_path: Path, *, isolated: bool = False) -> set[str]:
     """The ids of all objects in a repository.
 
@@ -435,24 +394,6 @@ def all_objects(repo_path: Path, *, isolated: bool = False) -> set[str]:
         "--batch-check=%(objectname)", isolated=isolated,
     )  # fmt: skip
     return set(output.split())
-
-
-def _blob(repo_path: Path, object_id: str) -> bytes:
-    return os.fsencode(run_git(repo_path, "cat-file", "blob", object_id))
-
-
-def _has_checksum(
-    repo_path: Path, entry: IndexEntry, checksum: bytes, size: bytes
-) -> bool:
-    try:
-        with open(repo_path / entry.path, "rb") as file:
-            info = os.fstat(file.fileno())
-            is_executable = bool(info.st_mode & stat.S_IXUSR)
-            if info.st_size != int(size) or is_executable != (entry.mode == "100755"):
-                return False
-            return hashlib.file_digest(file, "sha256").hexdigest() == checksum.decode()
-    except OSError:
-        return False
 
 
 @dataclass(frozen=True, slots=True)

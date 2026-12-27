@@ -1,4 +1,4 @@
-"""Compare the content of blobs in a repository with that of files."""
+"""Read the content of many blobs, and compare it with that of files."""
 
 from __future__ import annotations
 
@@ -40,11 +40,22 @@ def blob_checksums(
                 sizes[name] = int(size[0])
         return {
             name: (len(content), hashlib.sha256(content).hexdigest())
-            for batch in _batches(sizes)
-            for name, content in _contents(repository, batch, isolated)
+            for name, content in read_blobs(repository, sizes, isolated=isolated)
         }
     except GitError:
         return {}
+
+
+def read_blobs(
+    repository: Path, sizes: Mapping[str, int], *, isolated: bool = False
+) -> Iterator[tuple[str, bytes]]:
+    """The object id and content of each blob, a part of them at a time.
+
+    `sizes` has their sizes, by object id. Raises GitError, also in a partial clone that
+    lacks one of them.
+    """
+    for batch in _batches(sizes):
+        yield from _contents(repository, batch, isolated)
 
 
 def _batches(sizes: Mapping[str, int]) -> Iterator[list[str]]:

@@ -21,7 +21,6 @@ from private_sync.git_status import (
     git_status,
     hidden_edits,
     index_entries,
-    lfs_files_without_changes,
     promisor_remotes,
 )
 from private_sync.layers import (
@@ -35,6 +34,7 @@ from private_sync.layers import (
     built_in_assignment,
     depends_on_text,
 )
+from private_sync.lfs_pointers import Pointer, has_content_of, pointers_of
 from private_sync.rules import Rules
 
 _TEXT_CHECK_BYTES = 8000
@@ -45,13 +45,15 @@ class ScannedFile:
     """A file or symlink in a Layer. `path` is relative to the Checkout, with "/".
 
     A file in the `history` Layer is covered by git's history and needs no copy.
-    `modified_ns` is its modification time, which is only for information.
+    `modified_ns` is its modification time, which is only for information. `lfs_object`
+    is the SHA-256 of a file that git has only a Git LFS pointer to, if it is unchanged.
     """
 
     path: str
     facts: FileFacts
     assignment: Assignment
     modified_ns: int = field(compare=False)
+    lfs_object: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,9 +179,11 @@ class _GitView:
         for path in hidden_edits(root, entries, self.filters):
             self._states[path] = GitState.HIDDEN_EDIT
             differing.add(path)
-        self._look_at_filtered(root, entries, differing)
-        if promisor_remotes(root):
-            here = all_objects(root)
+        self._pointers: dict[str, Pointer] = {}
+        # Only a partial clone can lack some, and asking for one of those would fail.
+        here = all_objects(root) if promisor_remotes(root) else None
+        self._look_at_filtered(root, entries, differing, here)
+        if here is not None:
             for entry in entries:
                 is_clean = self._states.get(entry.path) is GitState.CLEAN
                 if is_clean and entry.object_id not in here:
@@ -192,12 +196,17 @@ class _GitView:
         self._kept_directories = _with_parents(kept)
 
     def _look_at_filtered(
-        self, root: Path, entries: list[IndexEntry], differing: set[str]
+        self,
+        root: Path,
+        entries: list[IndexEntry],
+        differing: set[str],
+        here: set[str] | None,
     ) -> None:
         """Set the states of files behind a filter, which nothing here runs.
 
         A file in `differing` isn't what git stores. That says nothing about one behind
-        a filter, unless git stores a checksum of it.
+        a filter, unless git stores a checksum of it. `here` are the objects of a
+        partial clone.
         """
         candidates = {
             entry.path: entry
@@ -206,13 +215,30 @@ class _GitView:
             and (entry.path in differing or self._states[entry.path] is GitState.CLEAN)
         }
         filtered = filtered_files(root, self.filters, candidates)
-        unsure = [candidates[path] for path in filtered & differing]
-        unchanged = lfs_files_without_changes(root, unsure)
+        blobs = {candidates[path].object_id for path in filtered}
+        try:
+            pointers = pointers_of(root, blobs if here is None else blobs & here)
+        except GitError:  # Something is damaged, which a backup reports.
+            pointers = {}
         for path in filtered:
-            is_unsure = path in differing and path not in unchanged
-            self._states[path] = (
-                GitState.POSSIBLY_MODIFIED if is_unsure else GitState.FILTERED
-            )
+            entry = candidates[path]
+            pointer = pointers.get(entry.object_id)
+            if path in differing and not (
+                pointer and has_content_of(root, entry, pointer)
+            ):
+                self._states[path] = GitState.POSSIBLY_MODIFIED
+                continue
+            self._states[path] = GitState.FILTERED
+            if pointer is not None:
+                self._pointers[path] = pointer
+
+    def lfs_object(self, path: str, size: int) -> str | None:
+        """The checksum that git has of an unchanged file, if it is one of Git LFS.
+
+        With another size, only the pointer to it is on disk.
+        """
+        pointer = self._pointers.get(path)
+        return pointer.name if pointer and pointer.size == size else None
 
     def state(self, path: str) -> GitState | None:
         """The state of a file that git reports by name."""
@@ -425,7 +451,10 @@ class _Walk:
                 )
             )
             return
-        self._scan.files.append(ScannedFile(path, facts, assignment, info.st_mtime_ns))
+        lfs_object = self._git.lfs_object(path, info.st_size) if self._git else None
+        self._scan.files.append(
+            ScannedFile(path, facts, assignment, info.st_mtime_ns, lfs_object)
+        )
         if (
             is_regular
             and assignment.layer != HISTORY.name
