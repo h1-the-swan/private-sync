@@ -27,6 +27,7 @@ from private_sync.damaged_repository import (
 )
 from private_sync.git_history import INDEX
 from private_sync.git_status import GitError, run_git
+from private_sync.lfs_objects import restore_lfs_objects
 from private_sync.manifest_reader import Manifest, SavedCheckout
 from private_sync.paths import display_path
 from private_sync.rebuild import BaseMissing, link_worktree, rebuild_repository
@@ -58,9 +59,9 @@ _MAX_NAMES = 5
 
 # What git, or a tool that works with it, may read or run in a git directory.
 _GIT_DIRECTORY_NAMES = frozenset(
-    "annex branches commondir config config.worktree description head hooks index info "
-    "lfs logs modules objects packed-refs rebase-apply rebase-merge refs reftable "
-    "remotes rr-cache sequencer shallow svn worktrees".split()
+    "annex branches commondir config config.worktree description git-crypt head hooks "
+    "index info lfs logs modules objects packed-refs rebase-apply rebase-merge refs "
+    "reftable remotes rr-cache sequencer shallow svn worktrees".split()
 )
 
 
@@ -315,6 +316,7 @@ class _Restorer:
             self._git_directory = None
             shutil.rmtree(root, ignore_errors=True)
             return
+        restore_lfs_objects(self._archive.root, manifest.files, directory)
         self._result.problems += repository.problems
         if repository.lacking:
             names = [f"{name} at {of}" for name, of in repository.lacking.items()]

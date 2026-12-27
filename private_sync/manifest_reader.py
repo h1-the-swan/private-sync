@@ -16,6 +16,7 @@ from private_sync.backup_record import checkout_directory
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import HISTORY, LAYERS
+from private_sync.lfs_objects import is_lfs_file
 from private_sync.manifest import SCHEMA_VERSION
 from private_sync.object_files import (
     OBJECTS,
@@ -363,6 +364,8 @@ def _is_git_file(path: str, saved: SavedFile, checkouts: list[SavedCheckout]) ->
     if saved.target is not None:
         return False
     if path in (f"{GIT_DIRECTORY}/{name}" for name in (CONFIG, EXCLUDE, ATTRIBUTES)):
+        return True
+    if is_lfs_file(path.removeprefix(f"{GIT_DIRECTORY}/"), saved):
         return True
     for checkout in checkouts:
         directory = f"{git_files_directory(checkout.directory)}/"

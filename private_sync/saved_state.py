@@ -7,6 +7,10 @@ it end each path with a NUL.
 The history is in `history.bundle`. For a shallow or partial clone, `objects/`,
 `shallow` and `packed-refs` take its place, with the same names and content as in a git
 directory.
+
+`lfs/objects/` has files from the store of Git LFS, and `lfs/checked-out` lists those
+that the Archive has as files of a Checkout: a SHA-256 and a path in the Archive for
+each, with a NUL after both. `git-crypt/keys/` has the keys of git-crypt.
 """
 
 from __future__ import annotations
@@ -28,6 +32,9 @@ CONFIG = "config"
 HOOKS = "hooks"
 EXCLUDE = "info/exclude"
 ATTRIBUTES = "info/attributes"
+LFS_OBJECTS = "lfs/objects"
+LFS_CHECKED_OUT = "lfs/checked-out"
+GIT_CRYPT = "git-crypt"
 
 # The changes that lead from HEAD to the index, as `git update-index --index-info` reads
 # them. Without this file, the index is the same as HEAD.

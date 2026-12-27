@@ -182,6 +182,7 @@
         "remotes",
         "commits_on_no_remote",
         "history_form",
+        "git_lfs",
         "unchanged_tracked_files",
         "rules",
         "layers",
@@ -234,6 +235,29 @@
             "git-directory",
             null
           ]
+        },
+        "git_lfs": {
+          "description": "The Git LFS objects that the history has with the Cut-off `history`, because commits on no remote, stashes or staged content need them. null without Git LFS. `layers` counts them in `history`. With a later Cut-off, the history leaves out those that the backup has as a file, so the `size` in `cut_offs` can be less than the sum of the Layers",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "objects",
+            "size"
+          ],
+          "properties": {
+            "objects": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "size": {
+              "description": "In bytes",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         },
         "unchanged_tracked_files": {
           "description": "How many tracked files have no changes, added up over all Checkouts. The history covers them, so they aren't copied one by one",
@@ -1879,6 +1903,10 @@
       "description": "Stable codes for problems. Each would leave a backup incomplete",
       "anyOf": [
         {
+          "const": "lfs-object-not-saved",
+          "description": "Commits on no remote, stashes or staged content need Git LFS objects that can't be saved, because their content isn't here or is damaged. The message names some of them"
+        },
+        {
           "const": "git-failed",
           "description": "git failed for the Project or a Checkout. The files of that Checkout are treated like those of a plain directory, so unsaved work in it may be in a later Layer than `unsaved`"
         },
@@ -1911,6 +1939,10 @@
     "note_code": {
       "description": "Stable codes for notes",
       "anyOf": [
+        {
+          "const": "lfs-object-not-saved",
+          "description": "As for the problem with this code, in a repository whose remote may have the content, because nothing here shows which commits are on it"
+        },
         {
           "const": "config-unusable",
           "description": "The user's config file can't be used, so its settings for this Project have no effect"
@@ -1952,6 +1984,10 @@
     "archive_notice_code": {
       "description": "Stable codes that only the `manifest.json` of an Archive uses, beside those for problems and notes",
       "anyOf": [
+        {
+          "const": "lfs-objects-on-remote",
+          "description": "Git LFS objects that only commits on a remote need aren't saved. The message has their number"
+        },
         {
           "const": "git-directory-changed",
           "description": "The git directory changed while it was copied, which happens only for a repository that git can't use"
@@ -2029,6 +2065,10 @@
     "withheld_code": {
       "description": "Stable codes for why a suggestion isn't made",
       "anyOf": [
+        {
+          "const": "saved-with-history",
+          "description": "The line would save almost nothing, because the history would have to have the same Git LFS objects"
+        },
         {
           "const": "name-not-printable",
           "description": "The name has characters that can't be shown in a Rules line. `pattern` describes how to write one"

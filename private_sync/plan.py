@@ -24,6 +24,7 @@ from private_sync.history import (
     history_form,
 )
 from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.lfs_objects import LFS_NOT_SAVED, LfsObjects, find_lfs_objects
 from private_sync.old_ignore_file import unused_file_message
 from private_sync.paths import display_path
 from private_sync.project import MissingCheckout, Project, resolve_project
@@ -43,7 +44,9 @@ SETTING_UNUSED = "setting-without-effect"
 class LayerTotal:
     """The content of a Layer in bytes, and of it together with all Layers before it.
 
-    `files` counts what is copied one by one, so it is 0 for `history`.
+    `files` counts what is copied one by one, so it is 0 for `history`. A file of
+    Git LFS can be part of `history` only up to the Layer that has it as a file, so that
+    `size_through` can be less than the sum of the sizes.
     """
 
     layer: Layer
@@ -57,7 +60,8 @@ class Plan:
     """The content of a Project by Layer, over all its Checkouts.
 
     `history_form` is how a backup saves the history, and `history_size` is an estimate
-    in bytes. Both are None for a plain directory.
+    in bytes, without `lfs`, which is what it needs from the store of Git LFS. All three
+    are None for a plain directory, and `lfs` also without such a store.
     `only_unpushed` is the user's setting to save only commits on no remote.
     `git_error` is why git can't use the repository, and `index_error` is why it can't
     read staged content in one that it can use. `unpushed_commits` is None if git
@@ -70,6 +74,7 @@ class Plan:
     checkouts: list[CheckoutScan]
     history_form: HistoryForm | None = None
     history_size: int | None = None
+    lfs: LfsObjects | None = None
     git_error: GitError | None = None
     index_error: GitError | None = None
     only_unpushed: bool = False
@@ -87,6 +92,11 @@ class Plan:
         known = len(project.checkouts) + len(project.missing)
         return known - len(self.checkouts)
 
+    def lfs_size(self, cut_off: Layer = HISTORY) -> int:
+        """The bytes of Git LFS objects that the history has with a Cut-off."""
+        objects = self.lfs.to_save(cut_off) if self.lfs is not None else []
+        return sum(item.size for item in objects)
+
     def layer_totals(self) -> list[LayerTotal]:
         files: Counter[str] = Counter()
         sizes: Counter[str] = Counter({HISTORY.name: self.history_size or 0})
@@ -99,10 +109,12 @@ class Plan:
         totals: list[LayerTotal] = []
         size_through = 0
         for layer in LAYERS:
-            size_through += sizes[layer.name]
-            totals.append(
-                LayerTotal(layer, files[layer.name], sizes[layer.name], size_through)
-            )
+            size = sizes[layer.name]
+            size_through += size
+            if layer == HISTORY:
+                size += self.lfs_size()
+            through = size_through + self.lfs_size(layer)
+            totals.append(LayerTotal(layer, files[layer.name], size, through))
         return totals
 
 
@@ -147,12 +159,34 @@ def plan_project(
         for checkout in project.checkouts
         if include_worktrees or checkout.worktree is None
     ]
+    _add_lfs_objects(plan)
     if plan.index_error is not None and not any(
         scan.git_failed for scan in plan.checkouts
     ):
         message = f"staged content isn't saved: {plan.index_error}"
         plan.problems.append(Notice(GIT_STATE, "", message))
     return plan
+
+
+def _add_lfs_objects(plan: Plan) -> None:
+    git_directory = plan.project.git_directory
+    if git_directory is None or plan.git_error is not None:
+        return
+    try:
+        plan.lfs = find_lfs_objects(git_directory)
+    except GitError as exc:
+        message = f"git can't say which Git LFS objects have to be saved: {exc}"
+        plan.problems.append(Notice(LFS_NOT_SAVED, "", message))
+        return
+    if plan.lfs is None:
+        return
+    for scan in plan.checkouts:
+        plan.lfs.add_copies(scan.files)
+    notice = plan.lfs.problem()
+    if notice is not None and plan.lfs.may_be_on_remote:
+        _add_note(plan.project, notice)
+    elif notice is not None:
+        plan.problems.append(notice)
 
 
 def unused_ignore_file(directory: Path) -> list[Notice]:

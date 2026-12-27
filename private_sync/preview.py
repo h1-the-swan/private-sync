@@ -50,7 +50,12 @@ class Preview:
 
     @property
     def has_very_large_history(self) -> bool:
-        return (self.plan.history_size or 0) > VERY_LARGE_HISTORY_SIZE
+        return self.history_size > VERY_LARGE_HISTORY_SIZE
+
+    @property
+    def history_size(self) -> int:
+        """The estimated size of the Layer `history` in bytes."""
+        return (self.plan.history_size or 0) + self.plan.lfs_size()
 
     def archive_sizes(self) -> dict[str, int]:
         """The estimated size in bytes of an Archive, by the name of its Cut-off.
@@ -65,9 +70,11 @@ class Preview:
                 by_layer[content.layer] += content.compressed_size
         sizes: dict[str, int] = {}
         total = 0
-        for name, size in by_layer.items():
-            total += size
-            sizes[name] = total
+        lfs = self.plan.lfs
+        for layer in LAYERS:
+            total += by_layer[layer.name]
+            objects = lfs.compressed_size(lfs.to_save(layer)) if lfs is not None else 0
+            sizes[layer.name] = total + objects
         return sizes
 
 
@@ -77,10 +84,12 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
     `top` is how many large items to make suggestions for.
     """
     contents = sample_contents(plan.checkouts)
+    if plan.lfs is not None:
+        plan.lfs.sample()
     items = find_large_items(contents)
     separate = {str(path) for path in plan.project.separate_directories}
     for item in items[:top]:
-        add_suggestions(item, contents, plan.rules, separate)
+        add_suggestions(item, contents, plan.rules, separate, plan.lfs)
     preview = Preview(
         plan,
         contents,
@@ -109,4 +118,6 @@ def _history_saving(plan: Plan) -> HistorySaving | None:
         size, _ = estimate_history_size(git_directory, form)
     except GitError:
         return None
-    return HistorySaving(lines, size) if size < (plan.history_size or 0) else None
+    if size >= (plan.history_size or 0):
+        return None
+    return HistorySaving(lines, size + plan.lfs_size())

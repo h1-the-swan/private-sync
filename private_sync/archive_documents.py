@@ -25,6 +25,8 @@ from private_sync.saved_state import (
     HOOKS,
     INDEX_CHANGES,
     INTENT_TO_ADD,
+    LFS_CHECKED_OUT,
+    LFS_OBJECTS,
     NOT_ON_DISK,
     SKIP_WORKTREE,
     SPARSE_CHECKOUT,
@@ -214,6 +216,7 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
             f"mkdir -p {_RESTORED}/.git/info",
             f"cp {GIT_DIRECTORY}/{EXCLUDE} {_RESTORED}/.git/{EXCLUDE}",
         ]
+    commands += _fill_lfs_store(backup)
     if any(scan.worktree is None for scan in backup.plan.checkouts):
         commands += _fill_checkout(backup, None, git.head, _RESTORED)
         commands += _copy_files("main", _RESTORED)
@@ -237,6 +240,25 @@ def _repository(backup: Backup, git: GitRecord) -> list[str]:
             "",
         ]
     return [*lines, *_left_to_do(backup)]
+
+
+def _fill_lfs_store(backup: Backup) -> list[str]:
+    """Commands that work whichever objects the Archive gets after this document."""
+    if backup.plan.lfs is None or not backup.plan.lfs.needed:
+        return []
+    objects, checked_out = f"{GIT_DIRECTORY}/{LFS_OBJECTS}", LFS_CHECKED_OUT
+    store = f"{_RESTORED}/.git/{LFS_OBJECTS}"
+    return [
+        "# What Git LFS has. Some of it may be in the files of a checkout.",
+        f"mkdir -p {store}",
+        f"if [ -d {objects} ]; then cp -R {objects}/. {store}/; fi",
+        f"if [ -f {GIT_DIRECTORY}/{checked_out} ]; then",
+        "  xargs -0 -n 2 sh -c '",
+        f'    place={store}/$(echo $0 | sed "s|^\\(..\\)\\(..\\)|\\1/\\2/&|")',
+        '    mkdir -p "${place%/*}" && cp "$1" "$place"',
+        f"  ' <{GIT_DIRECTORY}/{checked_out}",
+        "fi",
+    ]
 
 
 def _join_remote(backup: Backup, git: GitRecord) -> list[str]:
@@ -546,6 +568,7 @@ def _git_state_left_out(backup: Backup) -> list[str]:
             "staged or deleted",
             "- a merge, rebase or similar in progress",
             "- git's config, hooks, `info/exclude` and `info/attributes`",
+            "- what Git LFS, git-crypt or another tool keeps in the git directory",
         ]
     if backup.git_copy is not None:
         lines = [
@@ -565,8 +588,9 @@ def _git_state_left_out(backup: Backup) -> list[str]:
         "only a reflog has. The reflogs aren't saved either",
         "- settings from files other than the repository's own config, and hooks in a "
         "directory that `core.hooksPath` names, unless they are in a checkout",
+        "- Git LFS objects, unless something that is on no remote needs them",
         "- other files in the git directory, such as recorded conflict resolutions "
-        "(`rr-cache`) and what Git LFS or another tool keeps there",
+        "(`rr-cache`) and what another tool keeps there",
     ]
     if backup.git is not None and backup.git.is_incomplete:
         lines.insert(

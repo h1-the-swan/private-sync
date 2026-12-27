@@ -38,6 +38,7 @@ from private_sync.git_history import (
 from private_sync.git_status import GitError
 from private_sync.history import HistoryForm, directory_size
 from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.lfs_objects import on_remote_notice, save_lfs_objects
 from private_sync.manifest import manifest_document
 from private_sync.object_files import PACKED_REFS
 from private_sync.old_archives import delete_old_archives
@@ -209,7 +210,7 @@ def _check_size(
     includes_history = HISTORY in layers_through(cut_off)
     history = None
     if git_files is not None:
-        history = directory_size(git_files)
+        history = directory_size(git_files) + plan.lfs_size(cut_off)
     elif plan.git_error is not None and includes_history:
         history = plan.history_size
     if history is not None:
@@ -335,8 +336,32 @@ def _write_content(
             message = "its directory went away while it was being saved"
             backup.problems.append((scan, Notice(MISSING_CHECKOUT, "", message)))
         _add_notices(backup, scan)
+    if git_files is not None:
+        _save_lfs_objects(backup, writer, temporary)
     writer.add_document(NOT_INCLUDED, not_included_document(backup))
     writer.add_document(MANIFEST, manifest_document(backup))
+
+
+def _save_lfs_objects(backup: Backup, writer: ArchiveWriter, temporary: Path) -> None:
+    """Save what the history needs of Git LFS and what isn't in the Archive by now."""
+    plan = backup.plan
+    if plan.lfs is None:
+        return
+    copies = {
+        file.result.saved.sha256: f"{file.directory}/{file.scanned.path}"
+        for file in backup.files
+        if file.result.saved is not None and file.result.saved.sha256 is not None
+    }
+    result = save_lfs_objects(plan.lfs, copies, writer, temporary)
+    backup.git_files |= result.files
+    if (problem := result.problem()) is not None:
+        plan.problems.append(problem)
+    try:
+        number = plan.lfs.count_on_remote(copies)
+    except GitError:
+        return  # The Archive has everything that it should have.
+    if number:
+        plan.project.notes.append(on_remote_notice(number))
 
 
 def _files_below(directory: Path) -> list[str]:

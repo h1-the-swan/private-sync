@@ -12,6 +12,7 @@ from private_sync.exclusive_run import private_directory
 from private_sync.git_history import check_objects
 from private_sync.git_settings import read_settings
 from private_sync.git_status import GitError
+from private_sync.lfs_objects import checked_out_objects
 from private_sync.manifest_reader import Manifest
 from private_sync.rebuild import BaseMissing, rebuild_repository
 from private_sync.saved_state import (
@@ -63,6 +64,7 @@ def verify_archive(
             checked = open_archive(archive, private_key_file, root)
             result = Verification(checked.manifest)
             if checked.manifest.includes_history:
+                checked_out_objects(root, checked.manifest.files)
                 repository = temporary / "repository.git"
                 try:
                     rebuilt = rebuild_repository(
