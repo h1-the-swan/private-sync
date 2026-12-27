@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.backup_record import checkout_directory
-from private_sync.git_history import GitRecord, Head, packed_refs, read_refs
+from private_sync.git_history import GitRecord, Head, Stash, packed_refs, read_refs
 from private_sync.git_settings import read_settings, without_secrets
 from private_sync.git_status import GitError, all_objects, index_entries, run_git
 from private_sync.manifest_reader import is_ref_name
@@ -41,6 +41,11 @@ _REFS = "refs"
 _LOGS = "logs"
 _INDEX = "index"
 _OBJECT_ID = r"[0-9a-f]{40}|[0-9a-f]{64}"
+_STASH = "refs/stash"
+_STASH_ENTRY = (
+    rf"(?:{_OBJECT_ID}) (?P<commit>{_OBJECT_ID}) (?P<name>[^<>]*) <(?P<email>[^<>]*)> "
+    r"(?P<date>\d{1,12} [+-]\d{4})(?:\t(?P<message>.*))?"
+)
 _MAX_REFS = 5
 # What a restored Archive calls a leftover `HEAD`, by which git knows a repository.
 NOT_HEAD = "HEAD-not-in-effect"
@@ -112,6 +117,9 @@ def rebuild_damaged(
         result.heads[worktree] = head or unknown
         _collect_state(place, files / checkout_directory(worktree))
     record.head = result.heads[None]
+    record.worktree_heads = {
+        name: head for name, head in result.heads.items() if name is not None
+    }
     head = record.head
     value = f"ref: {head.branch}" if head.branch else head.commit
     (directory / "HEAD").write_text(f"{value}\n", errors="surrogateescape")
@@ -189,6 +197,21 @@ def _restore_refs(result: DamagedRepository, objects: set[str]) -> None:
         if name == "HEAD" or is_ref_name(name):
             _move(copy / _LOGS / name, directory / _LOGS / name)
     read_refs(directory, isolated=True)  # Makes sure that git accepts them.
+    record.stashes = _read_stashes(directory, objects)
+    if record.stashes:
+        record.refs.pop(_STASH, None)
+
+
+def _read_stashes(directory: Path, objects: set[str]) -> list[Stash]:
+    """The stash list from its reflog, without the entries that are damaged."""
+    lines = os.fsdecode(_plain(directory / _LOGS / _STASH) or b"").split("\n")
+    found = []
+    for line in reversed(lines):
+        match = re.fullmatch(_STASH_ENTRY, line)
+        if match is not None and match["commit"] in objects:
+            saved_as = f"{_STASH}@{{{len(found)}}}"
+            found.append(Stash(saved_as=saved_as, **match.groupdict("")))
+    return found
 
 
 def _restore_settings(result: DamagedRepository) -> None:

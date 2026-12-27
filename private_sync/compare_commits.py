@@ -10,6 +10,7 @@ from pathlib import Path
 from private_sync.blob_contents import blob_checksums
 from private_sync.checked_archive import CheckedArchive
 from private_sync.compare_files import content_here, saved_content
+from private_sync.damaged_repository import rebuild_damaged
 from private_sync.git_history import (
     INDEX,
     GitRecord,
@@ -22,6 +23,7 @@ from private_sync.object_files import borrow_objects, object_directories
 from private_sync.project import Project
 from private_sync.rebuild import BaseMissing, rebuild_repository
 from private_sync.saved_state import (
+    GIT_COPY,
     INDEX_CHANGES,
     INTENT_TO_ADD,
     git_files_directory,
@@ -80,6 +82,9 @@ class HistoryComparison:
     `base_missing` are commits that it builds on and that aren't here, so that nothing
     else is known. `on_remote` maps refs to commits that it doesn't have and that aren't
     here either.
+
+    `damage` is why the commits of a repository can't be compared that was damaged when
+    it was saved.
     """
 
     commits: int = 0
@@ -93,6 +98,7 @@ class HistoryComparison:
     is_shallow: bool = False
     base_missing: list[str] = field(default_factory=list)
     on_remote: dict[str, str] = field(default_factory=dict)
+    damage: str | None = None
 
 
 def compare_history(
@@ -104,12 +110,38 @@ def compare_history(
     `directory` must not exist, but the one above it must. It borrows the objects of the
     Project, so git finds what is missing without copying any. Raises GitError.
     """
+    if archive.manifest.git_copy is not None:
+        return _compare_damaged(archive, project, directory)
     record = archive.manifest.git
     if record is None:
         return HistoryComparison()
-    if archive.manifest.includes_history:
-        return _HistoryComparer(archive, record, project, directory).run()
-    return _compare_names(record, project)
+    if not archive.manifest.includes_history:
+        return _compare_names(record, project)
+    try:
+        base = project.git_directory
+        rebuilt = rebuild_repository(archive, directory, base, temporary=True)
+    except BaseMissing as exc:
+        return HistoryComparison(base_missing=exc.commits)
+    result = _HistoryComparer(archive, rebuilt.record, project, directory).run()
+    result.on_remote = rebuilt.lacking
+    return result
+
+
+def _compare_damaged(
+    archive: CheckedArchive, project: Project, directory: Path
+) -> HistoryComparison:
+    """Compare what git can use of a repository that it couldn't use as it was."""
+    worktrees = [item.worktree for item in archive.manifest.checkouts if item.worktree]
+    copy = archive.root / GIT_COPY
+    files = archive.root / "from-copy"
+    damaged = rebuild_damaged(copy, files, directory, worktrees)
+    if damaged.directory is None:
+        return HistoryComparison(damage="the Archive has none of its commits")
+    try:
+        return _HistoryComparer(archive, damaged.record, project, directory).run()
+    except GitError as exc:
+        # The Project may not have the commits that are missing either.
+        return HistoryComparison(damage=str(exc))
 
 
 def _compare_names(record: GitRecord, project: Project) -> HistoryComparison:
@@ -146,14 +178,6 @@ class _HistoryComparer:
         self._here = b""  # What leads to the commits here, as input for `rev-list`.
 
     def run(self) -> HistoryComparison:
-        try:
-            base = self._project.git_directory
-            rebuilt = rebuild_repository(
-                self._archive, self._repository, base, temporary=True
-            )
-        except BaseMissing as exc:
-            return HistoryComparison(base_missing=exc.commits)
-        self._record = rebuilt.record
         # This writes to the new repository, so it comes before borrowing objects. For
         # an Archive with only unpushed commits, it writes nothing but an index.
         staged = self._staged_content()
@@ -183,7 +207,6 @@ class _HistoryComparer:
                 if commit in missing
             },
             is_shallow=_is_shallow(self._project),
-            on_remote=rebuilt.lacking,
         )
         for number, name in enumerate(ordered[:MAX_REFS]):
             commits = [commit for commit, _ in self._missing([found[name]])]

@@ -334,6 +334,43 @@ def test_git_directory_that_changes_while_it_is_copied(
     assert (copy / packed.relative_to(repo / ".git")).exists()
 
 
+def test_compare_a_damaged_repository(repo: Path, home: Path, backups: Backups) -> None:
+    key = ("--key", str(backups.key_file))
+    here = home / "here"
+    git(home, "clone", "-q", str(repo), str(here))
+    git(repo, "commit", "-q", "--allow-empty", "-m", "only there")
+    write(repo / "a.txt", "stashed\n")
+    git(repo, "stash", "push", "-q", "-m", "work")
+    broken_ref(repo)
+    before = tree_state(here)
+
+    archive = str(backups.run(repo).archive)
+    outcome = backups.outcome("compare", archive, str(here), *key)
+
+    assert outcome.code == 1
+    assert "git couldn't use the repository when it was saved" in outcome.out
+    missing = outcome.section("Commits that are missing")
+    assert missing[0] == "main: 1 commit" and missing[1].endswith(" only there")
+    assert "work" in "".join(outcome.section("Stashes"))
+    assert "main/new.txt: missing" in "".join(outcome.section("Private files"))
+    assert tree_state(here) == before
+
+    # The Project here fills the gap in the history.
+    missing_commit_before_head(repo)
+    archive = str(backups.run(repo).archive)
+    outcome = backups.outcome("compare", archive, str(here), *key)
+    assert outcome.section("Commits that are missing")[0] == "main: 1 commit"
+
+    empty = make_repo(home / "empty", {"other.txt": "other"})
+    outcome = backups.outcome("compare", archive, str(empty), *key)
+    assert outcome.code == 1
+    assert "keeps its commits from being compared" in outcome.out
+
+
+def missing_commit_before_head(repo: Path) -> None:
+    _object_file(repo, "main~1").unlink()
+
+
 def _with_git_path(index: Path) -> None:
     """Change the path of a file in an index so that it would be a hook."""
     content = index.read_bytes()[:-20].replace(b"xgit/hooks/", b".git/hooks/")

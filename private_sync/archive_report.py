@@ -382,6 +382,13 @@ def _warnings(comparison: Comparison) -> list[str]:
             "No commit in the Archive is here. This seems to be a different Project, "
             "or one with a new history."
         )
+    if manifest.git_copy is not None:
+        lines.append("Staged content of the damaged repository isn't compared.")
+    if history.damage is not None:
+        lines.append(
+            "The damage keeps its commits from being compared: "
+            + printable(history.damage)
+        )
     if history.base_missing:
         lines += _section(
             "The Archive has only the commits that were on no remote, and what they "
