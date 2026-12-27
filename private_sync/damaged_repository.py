@@ -1,7 +1,8 @@
 """Make a repository from the copy of a git directory that git couldn't use.
 
 The copy may come from anyone. A new repository gets what git reads as mere data: the
-objects, refs, reflogs, staged content, and the state of an operation in progress. Refs
+objects, refs, reflogs, staged content, and the state of an operation in progress. So it
+does the objects of Git LFS and the keys of git-crypt. Refs
 to objects that are missing are left out, because git would fail on them. Settings and
 hooks are treated like those of any other Archive. All the rest is set aside, as it may
 name programs or lead to other places.
@@ -16,9 +17,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from private_sync.git_crypt import move_keys
 from private_sync.git_history import GitRecord, Head, Stash, packed_refs, read_refs
 from private_sync.git_settings import read_settings, without_secrets
 from private_sync.git_status import GitError, all_objects, index_entries, run_git
+from private_sync.lfs_objects import move_lfs_objects
 from private_sync.manifest_reader import is_ref_name
 from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW, is_object_file
 from private_sync.paths import display_path
@@ -28,6 +31,7 @@ from private_sync.saved_state import (
     DOT_GIT,
     EXCLUDE,
     HOOKS,
+    LFS_OBJECTS,
     SPARSE_CHECKOUT,
     STATE,
     STATE_DIRECTORIES,
@@ -106,6 +110,8 @@ def rebuild_damaged(
     objects = all_objects(directory, isolated=True)
     _restore_refs(result, objects)
     _restore_settings(result)
+    move_lfs_objects(copy / LFS_OBJECTS, directory)
+    move_keys(copy, directory)
     for worktree in (None, *worktrees):
         place = copy if worktree is None else copy / "worktrees" / worktree
         head = _read_head(place, record, objects)
@@ -116,6 +122,8 @@ def rebuild_damaged(
             result.problems.append(f"git's record of what was checked out{who} is lost")
         result.heads[worktree] = head or unknown
         _collect_state(place, files / checkout_directory(worktree))
+        if worktree is not None:
+            move_keys(place, files / checkout_directory(worktree))
     record.head = result.heads[None]
     record.worktree_heads = {
         name: head for name, head in result.heads.items() if name is not None

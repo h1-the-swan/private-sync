@@ -59,7 +59,6 @@ from private_sync.restore import restore_archive
 from private_sync.restore_files import restore_files
 from private_sync.rules import read_rules
 from private_sync.several_projects import (
-    FoundProjects,
     Result,
     find_projects,
     work_on_each,
@@ -242,9 +241,7 @@ def _previews_as_json(args: argparse.Namespace) -> tuple[str, int]:
     if stopped:
         raise CodedError(f"{stopped} before it was done", INTERRUPTED)
     previews = [entry["preview"] for entry in entries]
-    has_problems = bool(found.problems) or any(
-        preview["has_problems"] for preview in previews if preview
-    )
+    has_problems = any(preview["has_problems"] for preview in previews if preview)
     text = previews_document(found, entries, has_problems=has_problems, top=args.top)
     return text, 2 if None in previews else int(has_problems)
 
@@ -269,7 +266,7 @@ def _preview_each(args: argparse.Namespace) -> int:
 
     results, stopped = work_on_each(found, work, report_error)
     _try_to_print(render_preview_summary(found, results, _describe, stopped))
-    return _exit_code(found, results)
+    return _exit_code(results)
 
 
 def _explain(args: argparse.Namespace) -> tuple[str, int]:
@@ -380,14 +377,14 @@ def _backup_each(args: argparse.Namespace) -> int:
     summary = render_backup_summary(found, results, _describe, stopped)
     if not (all_printed and _try_to_print(summary)):
         _report(f"can't print to standard output. This is the summary:\n{summary}")
-    return _exit_code(found, results)
+    return _exit_code(results)
 
 
-def _exit_code(found: FoundProjects, results: Sequence[Result]) -> int:
+def _exit_code(results: Sequence[Result]) -> int:
     """The highest code of all Projects, where one that wasn't done counts as 2."""
     if any(result.done is None for result in results):
         return 2
-    return int(bool(found.problems) or any(it.done.problems for it in results))
+    return int(any(it.done.problems for it in results))
 
 
 def _report_backup(backup: Backup, end: str = "") -> bool:

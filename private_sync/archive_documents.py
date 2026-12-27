@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from private_sync.backup_record import Backup, SavedNested, SavedRepository
 from private_sync.checkout import CheckoutScan, Notice
 from private_sync.damaged_repository import object_format
+from private_sync.git_crypt import saved_keys
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, GitRecord, Head
 from private_sync.layers import HISTORY, Assignment, Layer
@@ -23,10 +24,13 @@ from private_sync.saved_state import (
     EXCLUDE,
     FILTERED,
     GIT_COPY,
+    GIT_CRYPT_KEYS,
     GIT_DIRECTORY,
     HOOKS,
     INDEX_CHANGES,
     INTENT_TO_ADD,
+    LFS_CHECKED_OUT,
+    LFS_OBJECTS,
     NOT_ON_DISK,
     SKIP_WORKTREE,
     SPARSE_CHECKOUT,
@@ -328,6 +332,10 @@ def _repository(place: _Place, git: GitRecord) -> list[str]:
             f"mkdir -p {root}/.git/info",
             f"cp {place.source}/{EXCLUDE} {root}/.git/{EXCLUDE}",
         ]
+    commands += _fill_lfs_store(place)
+    keys = saved_keys(saved.git_files)
+    if keys:
+        commands += _copy_keys(place.source, keys, f"{root}/.git")
     if any(scan.worktree is None for scan in saved.plan.checkouts):
         commands += _fill_checkout(place, None, git.head, place.root)
         if not place.has_files:
@@ -350,6 +358,40 @@ def _repository(place: _Place, git: GitRecord) -> list[str]:
             "",
         ]
     return [*lines, *_left_to_do(place)]
+
+
+def _copy_keys(source: str, names: list[str], git_directory: str) -> list[str]:
+    """`git_directory` is a word of a shell command."""
+    copies = []
+    for name in names:
+        file, place = shlex.quote(f"{source}/{name}"), f"{git_directory}/{name}"
+        copies.append(f"cp {file} {place}; chmod 600 {place}")
+    return [
+        "# The keys of git-crypt.",
+        f"(umask 077; mkdir -p {git_directory}/{GIT_CRYPT_KEYS})",
+        *copies,
+    ]
+
+
+def _fill_lfs_store(place: _Place) -> list[str]:
+    """Commands that work whichever objects the Archive gets after this document."""
+    lfs = place.saved.plan.lfs
+    if lfs is None or not (lfs.needed or lfs.lacking):
+        return []
+    objects = f"{place.source}/{LFS_OBJECTS}"
+    checked_out = f"{place.source}/{LFS_CHECKED_OUT}"
+    store = f"{shlex.quote(place.root)}/.git/{LFS_OBJECTS}"
+    return [
+        "# What Git LFS has. Some of it may be in the files of a checkout.",
+        f"mkdir -p {store}",
+        f"if [ -d {objects} ]; then cp -R {objects}/. {store}/; fi",
+        f"if [ -f {checked_out} ]; then",
+        "  xargs -0 -n 2 sh -c '",
+        '    place="$0/$(echo "$1" | sed "s|^\\(..\\)\\(..\\)|\\1/\\2/&|")"',
+        '    mkdir -p "${place%/*}" && cp "$2" "$place"',
+        f"  ' {store} <{checked_out}",
+        "fi",
+    ]
 
 
 def _join_remote(place: _Place, git: GitRecord) -> list[str]:
@@ -585,6 +627,10 @@ def _worktrees(place: _Place, git: GitRecord, title: str) -> list[str]:
         commands += _fill_checkout(place, scan.worktree, head, into)
         commands += _copy_files(scan.directory, into)
         commands += _accept_filtered(place, scan.worktree, into)
+        keys = saved_keys(place.saved.git_files, git_files_directory(scan.worktree))
+        if keys:
+            own = f'"$(git -C {shlex.quote(into)} rev-parse --absolute-git-dir)"'
+            commands += _copy_keys(place.files_of(scan.worktree), keys, own)
     lines: list[str] = []
     if scans:
         lines += [title, "", "They were in these places:", ""]
@@ -767,6 +813,7 @@ def _git_state_left_out(backup: Backup) -> list[str]:
             "staged or deleted",
             "- a merge, rebase or similar in progress",
             "- git's config, hooks, `info/exclude` and `info/attributes`",
+            "- what Git LFS, git-crypt or another tool keeps in the git directory",
         ]
     if backup.git_copy is not None:
         lines = [
@@ -776,6 +823,8 @@ def _git_state_left_out(backup: Backup) -> list[str]:
             "",
             "- locks, unfinished files and caches, which git makes again",
             "- hooks whose name ends in `.sample`",
+            "- Git LFS objects outside of the git directory, where `lfs.storage` can "
+            "put them",
         ]
         if backup.git_copy.without_secrets:
             names = ", ".join(map(display_path, backup.git_copy.without_secrets))
@@ -786,8 +835,9 @@ def _git_state_left_out(backup: Backup) -> list[str]:
         "only a reflog has. The reflogs aren't saved either",
         "- settings from files other than the repository's own config, and hooks in a "
         "directory that `core.hooksPath` names, unless they are in a checkout",
+        "- Git LFS objects, unless something that is on no remote needs them",
         "- other files in the git directory, such as recorded conflict resolutions "
-        "(`rr-cache`) and what Git LFS or another tool keeps there",
+        "(`rr-cache`) and what another tool keeps there",
     ]
     if backup.git is not None and backup.git.is_incomplete:
         lines.insert(

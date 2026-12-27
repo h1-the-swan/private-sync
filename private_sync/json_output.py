@@ -98,7 +98,6 @@ def previews_document(
             ],
         },
         "has_problems": has_problems,
-        "problems": _notices(found.problems, [], **lists),
         "notes": _notices(found.notes, [], **lists),
     }
     return _document("previews", content)
@@ -293,6 +292,7 @@ def _preview(preview: Preview) -> dict:
         "remotes": _remotes(project),
         "commits_on_no_remote": plan.unpushed_commits,
         "history_form": plan.history_form,
+        "git_lfs": _git_lfs(plan),
         "unchanged_tracked_files": sum(
             file.assignment.layer == HISTORY.name
             for scan in plan.checkouts
@@ -313,6 +313,13 @@ def _preview(preview: Preview) -> dict:
         "databases_partly_searched": _partly_searched(preview.databases, top),
         "ignored": _ignored(plan, top),
     }
+
+
+def _git_lfs(plan: Plan) -> dict | None:
+    if not plan.all_lfs:
+        return None
+    objects = plan.lfs_objects()
+    return {"objects": len(objects), "size": sum(item.size for item in objects)}
 
 
 def _checkouts(preview: Preview) -> list[dict]:
@@ -454,7 +461,7 @@ def _warnings(preview: Preview) -> list[dict]:
                 "code": VERY_LARGE_HISTORY,
                 "message": message,
                 "rule": None,
-                "size": preview.plan.history_size,
+                "size": preview.history_size,
                 "config_lines": saving and saving.lines,
                 "size_with_config_lines": saving and saving.size,
             }

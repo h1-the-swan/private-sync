@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +19,17 @@ from private_sync.manifest_reader import Manifest
 from private_sync.parallel import in_parallel
 from private_sync.project import Project, resolve_project
 from private_sync.restored_links import moved
-from private_sync.saved_state import GIT_DIRECTORY, NESTED
+from private_sync.saved_state import (
+    GIT_CRYPT_KEYS,
+    GIT_DIRECTORY,
+    LFS_OBJECTS,
+    NESTED,
+)
+
+# What the comparison needs to have on disk.
+_OF_GIT = re.compile(
+    rf"(?:{NESTED}/[0-9]+/)?{GIT_DIRECTORY}/(?!{LFS_OBJECTS}/|.*{GIT_CRYPT_KEYS}/)"
+)
 
 
 @dataclass(kw_only=True)
@@ -90,9 +101,7 @@ def compare_archive(
                 archive,
                 private_key_file,
                 root,
-                is_wanted=lambda path: path.startswith(
-                    (f"{GIT_DIRECTORY}/", f"{NESTED}/")
-                ),
+                is_wanted=lambda path: _OF_GIT.match(path) is not None,
             )
             places = _find_checkouts(checked.manifest, here)
             moves = _find_moves(checked.manifest, here, places)

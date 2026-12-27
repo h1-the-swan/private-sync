@@ -6,7 +6,7 @@ import itertools
 import os
 import re
 import shutil
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +28,12 @@ from private_sync.config import Target, load_target
 from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
 from private_sync.exclusive_run import AlreadyRunning, exclusive_run
+from private_sync.git_crypt import (
+    has_keys,
+    not_saved_notice,
+    save_keys,
+    worktree_notice,
+)
 from private_sync.git_directory_copy import GitDirectoryCopy, save_git_directory
 from private_sync.git_history import (
     GitRecord,
@@ -41,6 +47,7 @@ from private_sync.git_history import (
 from private_sync.git_status import GitError
 from private_sync.history import HistoryForm, directory_size
 from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.lfs_objects import on_remote_notice, save_lfs_objects
 from private_sync.manifest import manifest_document
 from private_sync.object_files import (
     OBJECTS,
@@ -61,7 +68,13 @@ from private_sync.repo_folder import (
     repo_folder,
 )
 from private_sync.report import format_size
-from private_sync.saved_state import BUNDLE, GIT_DIRECTORY, NESTED, checkout_directory
+from private_sync.saved_state import (
+    BUNDLE,
+    GIT_DIRECTORY,
+    NESTED,
+    checkout_directory,
+    git_files_directory,
+)
 from private_sync.state_saver import save_git_state
 from private_sync.unpushed_history import (
     BundleHeader,
@@ -193,7 +206,9 @@ def create_backup(
                     ],
                 )
                 files = [of_one.files for of_one in saved]
-                _write_content(backup, writer, files, run.directory)
+                _write_content(
+                    backup, writer, files, run.directory, is_encrypted=is_encrypted
+                )
             backup.size = writer.size
             if target.keep is not None and not backup.has_problems:
                 backup.old_archives = delete_old_archives(
@@ -243,6 +258,8 @@ def _check_size(
             it.history_size or 0 for it in repositories if it.git_error is not None
         )
         history += sum(directory_size(it.files) for it in saved if it.files)
+        if saved:
+            history += plan.lfs_size(cut_off)
         size += history
         includes = f", of which the history takes {format_size(history)}"
         if not saved and any(it.git_error is None for it in repositories):
@@ -396,6 +413,8 @@ def _write_content(
     writer: ArchiveWriter,
     git_files: Sequence[Path | None],
     temporary: Path,
+    *,
+    is_encrypted: bool,
 ) -> None:
     """`git_files` has the directory with those of the Project, and of each nested
     repository."""
@@ -405,7 +424,8 @@ def _write_content(
     others += [nested.project.git_directory for nested in plan.nested]
     repositories = (backup, *backup.nested)
     for number, (saved, files) in enumerate(zip(repositories, git_files, strict=True)):
-        _write_git(saved, writer, files, others, temporary / f"copy-{number}")
+        copy = temporary / f"copy-{number}"
+        _write_git(saved, writer, files, others, copy, with_keys=is_encrypted)
     writer.add_document(RESTORE, restore_document(backup))
     for scan in backup.plan.checkouts:
         directory = checkout_directory(scan.worktree)
@@ -421,6 +441,14 @@ def _write_content(
             message = "its directory went away while it was being saved"
             backup.problems.append((scan, Notice(MISSING_CHECKOUT, "", message)))
         _add_notices(backup, scan)
+    copies = {
+        file.result.saved.sha256: f"{file.directory}/{file.scanned.path}"
+        for file in backup.files
+        if file.result.saved is not None and file.result.saved.sha256 is not None
+    }
+    for number, (saved, files) in enumerate(zip(repositories, git_files, strict=True)):
+        if files is not None:
+            _save_lfs_objects(saved, copies, writer, temporary / f"lfs-{number}")
     backup.problems += plan.nested_notices(lambda nested: nested.problems)
     backup.notes += plan.nested_notices(lambda nested: nested.project.notes)
     writer.add_document(NOT_INCLUDED, not_included_document(backup))
@@ -433,12 +461,18 @@ def _write_git(
     git_files: Path | None,
     others: Collection[Path],
     temporary: Path,
+    *,
+    with_keys: bool,
 ) -> None:
-    """Write what the Archive has of one repository beside the files in Checkouts.
+    """Write what the Archive has of one repository beside the files in Checkouts and
+    what Git LFS keeps.
 
-    `others` are directories that are saved as something else.
+    `others` are directories that are saved as something else. `with_keys` is whether to
+    save the keys of git-crypt.
     """
     plan = saved.plan
+    if saved.includes_history:
+        _write_keys(saved, writer, with_keys=with_keys)
     if plan.git_error is not None and saved.includes_history:
         git_directory = plan.project.git_directory
         assert git_directory is not None
@@ -452,6 +486,7 @@ def _write_git(
             writer,
             temporary,
             saved.directory,
+            with_keys=with_keys,
         )
     if git_files is not None:
         into = "/".join(filter(None, (saved.directory, GIT_DIRECTORY)))
@@ -469,6 +504,68 @@ def _files_below(directory: Path) -> list[str]:
         links = [name for name in dirnames if os.path.islink(f"{dirpath}/{name}")]
         found += [f"{dirpath}/{name}" for name in (*links, *filenames)]
     return sorted(os.path.relpath(path, directory) for path in found)
+
+
+def _write_keys(
+    saved: SavedRepository, writer: ArchiveWriter, *, with_keys: bool
+) -> None:
+    """Save the keys of git-crypt, or say why not. The copy of a repository that git
+    can't use has them already."""
+    plan = saved.plan
+    git_directory = plan.project.git_directory
+    if git_directory is None:
+        return
+    names = [path.name for path in (git_directory / "worktrees").glob("*")]
+    places = {
+        worktree: git_directory / checkout_directory(worktree) for worktree in names
+    }
+    here = {scan.worktree for scan in plan.checkouts}
+    if not with_keys:
+        if any(map(has_keys, (git_directory, *places.values()))):
+            plan.project.notes.append(not_saved_notice())
+        return
+    if plan.git_error is not None:
+        return
+    sources = [(GIT_DIRECTORY, git_directory)]
+    for worktree, place in sorted(places.items()):
+        if worktree in here:
+            sources.append((git_files_directory(worktree), place))
+        elif has_keys(place):
+            plan.project.notes.append(worktree_notice(worktree))
+    for name, place in sources:
+        into = "/".join(filter(None, (saved.directory, name)))
+        keys = save_keys(place, writer, into)
+        saved.git_files |= {f"{name}/{path}": it for path, it in keys.files.items()}
+        plan.problems += keys.problems
+
+
+def _save_lfs_objects(
+    saved: SavedRepository,
+    copies: Mapping[str, str],
+    writer: ArchiveWriter,
+    temporary: Path,
+) -> None:
+    """Save what the history needs of Git LFS and what isn't in the Archive by now.
+
+    `copies` has the path of each file of a Checkout in it, by SHA-256.
+    """
+    plan = saved.plan
+    if plan.lfs is None:
+        return
+    into = "/".join(filter(None, (saved.directory, GIT_DIRECTORY)))
+    temporary.mkdir()
+    result = save_lfs_objects(plan.lfs, copies, writer, temporary, into)
+    saved.git_files |= {
+        f"{GIT_DIRECTORY}/{name}": it for name, it in result.files.items()
+    }
+    if (problem := result.problem()) is not None:
+        plan.problems.append(problem)
+    try:
+        number = plan.lfs.count_on_remote(copies)
+    except GitError:
+        return  # The Archive has everything that it should have.
+    if number:
+        plan.project.notes.append(on_remote_notice(number))
 
 
 def _add_notices(backup: Backup, scan: CheckoutScan) -> None:

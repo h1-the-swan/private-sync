@@ -27,6 +27,13 @@ from private_sync.history import (
     history_form,
 )
 from private_sync.layers import HISTORY, LAYERS, GitState, Layer
+from private_sync.lfs_objects import (
+    LFS_NOT_SAVED,
+    LfsObject,
+    LfsObjects,
+    count_copies,
+    find_lfs_objects,
+)
 from private_sync.nested import (
     NestedCheckout,
     scan_with_nested,
@@ -44,7 +51,12 @@ from private_sync.project import (
     resolve_project,
 )
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
-from private_sync.saved_state import GIT_STATE, checkout_directory
+from private_sync.saved_state import (
+    GIT_STATE,
+    STATE_DIRECTORIES,
+    STATE_FILES,
+    checkout_directory,
+)
 from private_sync.user_directories import config_file
 
 MISSING_WORKTREE = "missing-worktree"
@@ -60,7 +72,9 @@ OUTSIDE_PROJECT = "nested-checkout-outside"
 class LayerTotal:
     """The content of a Layer in bytes, and of it together with all Layers before it.
 
-    `files` counts what is copied one by one, so it is 0 for `history`.
+    `files` counts what is copied one by one, so it is 0 for `history`. A file of
+    Git LFS can be part of `history` only up to the Layer that has it as a file, so that
+    `size_through` can be less than the sum of the sizes.
     """
 
     layer: Layer
@@ -74,7 +88,8 @@ class Plan:
     """The content of a Project by Layer, over all its Checkouts.
 
     `history_form` is how a backup saves the history, and `history_size` is an estimate
-    in bytes. Both are None for a plain directory.
+    in bytes, without `lfs`, which is what it needs from the store of Git LFS. All three
+    are None for a plain directory, and `lfs` also without such a store.
     `only_unpushed` is the user's setting to save only commits on no remote.
     `git_error` is why git can't use the repository, and `index_error` is why it can't
     read staged content in one that it can use. `unpushed_commits` is None if git
@@ -91,6 +106,7 @@ class Plan:
     checkouts: list[CheckoutScan]
     history_form: HistoryForm | None = None
     history_size: int | None = None
+    lfs: LfsObjects | None = None
     git_error: GitError | None = None
     index_error: GitError | None = None
     only_unpushed: bool = False
@@ -134,6 +150,19 @@ class Plan:
         known = len(project.checkouts) + len(project.missing)
         return known - len(self.checkouts)
 
+    @property
+    def all_lfs(self) -> list[LfsObjects]:
+        """What this repository and the nested ones need of Git LFS."""
+        return [it.lfs for it in (self, *self.nested) if it.lfs is not None]
+
+    def lfs_objects(self, cut_off: Layer = HISTORY) -> list[LfsObject]:
+        """The Git LFS objects that the history has with a Cut-off, also that of nested
+        repositories."""
+        return [item for lfs in self.all_lfs for item in lfs.to_save(cut_off)]
+
+    def lfs_size(self, cut_off: Layer = HISTORY) -> int:
+        return sum(item.size for item in self.lfs_objects(cut_off))
+
     def layer_totals(self) -> list[LayerTotal]:
         files: Counter[str] = Counter()
         sizes: Counter[str] = Counter({HISTORY.name: self.size_of_all_history})
@@ -146,10 +175,12 @@ class Plan:
         totals: list[LayerTotal] = []
         size_through = 0
         for layer in LAYERS:
-            size_through += sizes[layer.name]
-            totals.append(
-                LayerTotal(layer, files[layer.name], sizes[layer.name], size_through)
-            )
+            size = sizes[layer.name]
+            size_through += size
+            if layer == HISTORY:
+                size += self.lfs_size()
+            through = size_through + self.lfs_size(layer)
+            totals.append(LayerTotal(layer, files[layer.name], size, through))
         return totals
 
 
@@ -232,6 +263,7 @@ def plan_project(
     ):
         plan.problems.append(_index_not_saved(plan.index_error))
     plan.nested = _plan_nested(plan, found, git_errors)
+    _add_lfs_objects(plan)
     return plan
 
 
@@ -380,6 +412,48 @@ def _is_left_out(plan: Plan, path: Path | None) -> bool:
             rule = plan.rules.match(inside, is_directory=True)
             return rule is not None and rule.layer is None
     return False
+
+
+def _add_lfs_objects(plan: Plan) -> None:
+    """Find what each repository needs of Git LFS. An Archive has the files of all
+    Checkouts, so any of them can supply it."""
+    found = [it for it in (plan, *plan.nested) if _find_lfs_objects(it)]
+    if not found:
+        return
+    copies = count_copies(file for scan in plan.checkouts for file in scan.files)
+    for repository in found:
+        lfs = repository.lfs
+        assert lfs is not None
+        lfs.copies = copies
+        notice = lfs.problem()
+        if notice is not None and lfs.may_be_on_remote:
+            _add_note(repository.project, notice)
+        elif notice is not None:
+            repository.problems.append(notice)
+
+
+def _find_lfs_objects(plan: Plan) -> bool:
+    """Fill in `lfs`, and return whether there is a store or a filter of Git LFS."""
+    git_directory = plan.project.git_directory
+    if git_directory is None or plan.git_error is not None:
+        return False
+    if isinstance(plan, NestedPlan) and not (
+        plan.may_be_only_here or _has_state_files(git_directory)
+    ):
+        return False  # The remote has everything, and there can be hundreds of these.
+    try:
+        plan.lfs = find_lfs_objects(git_directory)
+    except GitError as exc:
+        message = f"git can't say which Git LFS objects have to be saved: {exc}"
+        plan.problems.append(Notice(LFS_NOT_SAVED, "", message))
+    return plan.lfs is not None
+
+
+def _has_state_files(git_directory: Path) -> bool:
+    """Whether an operation in progress may name commits that no ref leads to."""
+    directories = (git_directory, *(git_directory / "worktrees").glob("*"))
+    names = (*STATE_FILES, *STATE_DIRECTORIES)
+    return any((item / name).exists() for item in directories for name in names)
 
 
 def unused_ignore_file(directory: Path) -> list[Notice]:

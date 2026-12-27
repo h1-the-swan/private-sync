@@ -13,9 +13,11 @@ from dataclasses import dataclass, field
 
 from private_sync.archive import SavedFile
 from private_sync.archive_reader import ArchiveError, is_git_name
+from private_sync.git_crypt import is_key_file
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import HISTORY, LAYERS
+from private_sync.lfs_objects import is_lfs_file
 from private_sync.manifest import SCHEMA_VERSION
 from private_sync.object_files import (
     OBJECTS,
@@ -454,11 +456,16 @@ def _is_git_file(path: str, saved: SavedFile, checkouts: list[SavedCheckout]) ->
         return False
     if path in (f"{GIT_DIRECTORY}/{name}" for name in (CONFIG, EXCLUDE, ATTRIBUTES)):
         return True
+    name = path.removeprefix(f"{GIT_DIRECTORY}/")
+    if is_lfs_file(name, saved) or is_key_file(name, saved):
+        return True
     for checkout in checkouts:
         directory = f"{git_files_directory(checkout.worktree)}/"
         if path.startswith(directory):
             name = path.removeprefix(directory)
             if name in FILES_OF_CHECKOUT:
+                return True
+            if checkout.worktree is not None and is_key_file(name, saved):
                 return True
             parts = name.split("/")
             return parts[0] == STATE and (

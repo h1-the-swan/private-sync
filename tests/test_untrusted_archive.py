@@ -19,6 +19,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+EVIL = sha256(b"evil").hexdigest()
+
+
 @pytest.fixture
 def repo(home: Path) -> Path:
     repo = make_repo(home / "api", {"a.txt": "a"})
@@ -294,6 +297,14 @@ def add_git_file(forgery: Forgery, path: str, content: bytes, **settings: str) -
         "git/main/state/MERGE_HEAD/x",
         "git/worktrees/unknown/index",
         "git/worktrees/linked/state/commondir",
+        "git/git-crypt/hook",
+        "git/git-crypt/keys/a/b",
+        "git/git-crypt/keys/a.b",
+        "git/lfs/hook",
+        f"git/lfs/objects/4c/1e/{EVIL}",
+        f"git/lfs/objects/{EVIL}",
+        f"git/lfs/objects/{EVIL[:2]}/{EVIL[2:4]}/{EVIL.upper()}",
+        f"git/lfs/objects/00/00/{'0' * 64}",
     ],
 )
 def test_git_files_with_other_names(name: str, forgery: Forgery, rejected) -> None:
@@ -304,7 +315,15 @@ def test_git_files_with_other_names(name: str, forgery: Forgery, rejected) -> No
 
 @pytest.mark.parametrize(
     "name",
-    ["git/config", "git/info/exclude", "git/main/index", "git/main/state/BISECT_LOG"],
+    [
+        "git/config",
+        "git/info/exclude",
+        "git/main/index",
+        "git/main/state/BISECT_LOG",
+        "git/git-crypt/keys/default",
+        "git/lfs/checked-out",
+        f"git/lfs/objects/{EVIL[:2]}/{EVIL[2:4]}/{EVIL}",
+    ],
 )
 def test_git_files_that_are_symlinks(
     name: str, tmp_path: Path, forgery: Forgery, rejected
@@ -318,6 +337,31 @@ def test_git_files_that_are_symlinks(
     )
 
     assert "a file of git has the wrong name" in rejected(forgery)
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "{evil}\0main/sub/new.txt\0",
+        "{new}\0main/sub/other.txt\0",
+        "{new}\0../../outside/mine.txt\0",
+        "{new}\0git/config\0",
+        "../../{new}\0main/sub/new.txt\0",
+        "{new}\0main/sub/new.txt",
+        "{new}\0",
+        "{new}",
+    ],
+)
+def test_list_of_objects_that_names_something_else(
+    listed: str, forgery: Forgery, rejected
+) -> None:
+    new = sha256(b"new").hexdigest()
+    content = listed.format(evil=EVIL, new=new).encode()
+    add_git_file(forgery, "git/lfs/checked-out", content)
+
+    # `compare` doesn't use it.
+    error = rejected(forgery, by_compare=False)
+    assert "the list of Git LFS objects in the Archive is wrong" in error
 
 
 @pytest.mark.parametrize(

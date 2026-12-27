@@ -165,7 +165,9 @@ def _merge(outer: CheckoutScan, own: CheckoutScan) -> list[NestedPlace]:
         return f"{inside}/{path}" if path else inside
 
     outer.files += [
-        ScannedFile(there(it.path), it.facts, it.assignment, it.modified_ns)
+        ScannedFile(
+            there(it.path), it.facts, it.assignment, it.modified_ns, it.lfs_object
+        )
         for it in own.files
     ]
     outer.ignored += [IgnoredPath(there(it.path), it.assignment) for it in own.ignored]

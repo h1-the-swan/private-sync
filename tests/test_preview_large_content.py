@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from lfs_helpers import Store, turn_filter_on
 from project_helpers import (
     Preview,
     git,
@@ -408,3 +409,31 @@ def test_move_that_brings_back_much_ignored_content_is_not_suggested(
     assert list(result.savings()) == ["never /data/"]
     directory = next(iter(ignored)).rpartition("/")[0]
     assert f"would bring back Ignored content, such as {directory}/" in result.out
+
+
+def test_suggestions_for_files_of_git_lfs_that_only_the_history_has_otherwise(
+    tmp_path: Path, check_savings, preview
+) -> None:
+    repo = make_repo(tmp_path / "repo", {".gitattributes": "*.dat filter=lfs\n"})
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    store = Store(repo)
+    pushed = write_sparse(tmp_path / "pushed", 60).read_bytes()
+    unpushed = write_sparse(tmp_path / "unpushed", 70).read_bytes()
+    store.commit("data/pushed.dat", pushed)
+    git(repo, "push", "-q", "-u", "origin", "main")
+    store.commit("data/unpushed.dat", unpushed)
+    store.check_out("data/pushed.dat", pushed)
+    store.check_out("data/unpushed.dat", unpushed)
+    git(repo, "config", "filter.unused.clean", "false")
+    turn_filter_on(repo)
+
+    savings = check_savings(repo).savings()
+
+    # Without the file, the history has to have what is on no remote.
+    assert savings["never /data/"]["everything-else"][0] == 60 * MB
+
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    text = preview(repo).section("Large content")
+    assert "No Rule is suggested, because the history would have to have" in text

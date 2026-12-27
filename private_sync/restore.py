@@ -25,8 +25,10 @@ from private_sync.damaged_repository import (
     set_leftovers_aside,
 )
 from private_sync.discovery import is_repo
+from private_sync.git_crypt import move_keys
 from private_sync.git_history import INDEX, GitRecord
 from private_sync.git_status import GitError, run_git
+from private_sync.lfs_objects import collect_lfs_objects, move_lfs_objects
 from private_sync.manifest_reader import Manifest, SavedCheckout
 from private_sync.missing_content import (
     Incomplete,
@@ -46,6 +48,7 @@ from private_sync.rules import RULES_FILE_NAME
 from private_sync.saved_state import (
     GIT_COPY,
     GIT_DIRECTORY,
+    LFS_OBJECTS,
     STATE,
     WORKTREE_CONFIG,
     Operation,
@@ -70,9 +73,9 @@ _MAX_NAMES = 5
 
 # What git, or a tool that works with it, may read or run in a git directory.
 _GIT_DIRECTORY_NAMES = frozenset(
-    "annex branches commondir config config.worktree description head hooks index info "
-    "lfs logs modules objects packed-refs rebase-apply rebase-merge refs reftable "
-    "remotes rr-cache sequencer shallow svn worktrees".split()
+    "annex branches commondir config config.worktree description git-crypt head hooks "
+    "index info lfs logs modules objects packed-refs rebase-apply rebase-merge refs "
+    "reftable remotes rr-cache sequencer shallow svn worktrees".split()
 )
 
 
@@ -227,6 +230,11 @@ def _restore(
     root = places.new_sibling([manifest.name])
     result = Restoration(manifest, root, destination=new.destination)
     places.moves[manifest.path] = root
+    for repository in archive.repositories:
+        if repository.manifest.includes_history:
+            collect_lfs_objects(
+                archive.unpacked.root, manifest.files, repository.git_directory
+            )
     sources = _set_nested_aside(archive)
     restorer = _Restorer(archive, result, places, sources, bases, result.problems)
     restorer.run()
@@ -507,6 +515,10 @@ class _Restorer:
             self._result.base_missing = exc
             shutil.rmtree(root, ignore_errors=True)
             return
+        move_lfs_objects(
+            self._archive.root / GIT_DIRECTORY / LFS_OBJECTS, directory, is_checked=True
+        )
+        move_keys(self._archive.root / GIT_DIRECTORY, directory)
         self._use(directory)
         self._record = record = repository.record
         if record.leaves_out_pushed:
@@ -576,6 +588,8 @@ class _Restorer:
             self._result.in_progress[checkout.directory] = found
         name = checkout_directory(checkout.worktree)
         restore_state_files(git_directory, files)
+        if checkout.worktree is not None:
+            move_keys(files, git_directory)
         restore_worktree_settings(
             git_directory,
             repository,

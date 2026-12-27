@@ -182,6 +182,7 @@
         "remotes",
         "commits_on_no_remote",
         "history_form",
+        "git_lfs",
         "unchanged_tracked_files",
         "nested_repositories",
         "rules",
@@ -228,6 +229,29 @@
         },
         "history_form": {
           "$ref": "#/$defs/history_form"
+        },
+        "git_lfs": {
+          "description": "The Git LFS objects that the history has with the Cut-off `history`, because commits on no remote, stashes or staged content need them. null without Git LFS. `layers` counts them in `history`. With a later Cut-off, the history leaves out those that the backup has as a file, so the `size` in `cut_offs` can be less than the sum of the Layers",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "objects",
+            "size"
+          ],
+          "properties": {
+            "objects": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "size": {
+              "description": "In bytes",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         },
         "unchanged_tracked_files": {
           "description": "How many tracked files have no changes, added up over all Checkouts. The history covers them, so they aren't copied one by one",
@@ -422,7 +446,6 @@
         "projects",
         "total",
         "has_problems",
-        "problems",
         "notes"
       ],
       "properties": {
@@ -467,31 +490,11 @@
           }
         },
         "has_problems": {
-          "description": "Whether any preview has problems, or there are `problems` here",
+          "description": "Whether any preview has problems",
           "type": "boolean"
         },
-        "problems": {
-          "description": "Directories that couldn't be searched, so Projects in them may be missing. Paths are relative to `directory`. At least 20 are listed, whatever `--top` is",
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "items",
-            "omitted"
-          ],
-          "properties": {
-            "items": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/problem"
-              }
-            },
-            "omitted": {
-              "$ref": "#/$defs/omitted_without_size"
-            }
-          }
-        },
         "notes": {
-          "description": "Files and directories under `directory` that are in none of the Projects. Paths are relative to it. At least 20 are listed, whatever `--top` is",
+          "description": "Directories under `directory` that can't be searched, so any Project in them isn't included, and then files and directories that are in none of the Projects. Neither affects the exit code. Paths are relative to it. At least 20 are listed, whatever `--top` is",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -2030,6 +2033,10 @@
       "description": "Stable codes for problems. Each would leave a backup incomplete",
       "anyOf": [
         {
+          "const": "lfs-object-not-saved",
+          "description": "Commits on no remote, stashes or staged content need Git LFS objects that can't be saved, because their content isn't here or is damaged. The message names some of them"
+        },
+        {
           "const": "git-failed",
           "description": "git failed for the Project, a Checkout or a nested repository. The files there are treated like those of a plain directory, so unsaved work may be in a later Layer than `unsaved`"
         },
@@ -2051,13 +2058,17 @@
         },
         {
           "const": "unreadable",
-          "description": "A file or directory can't be read"
+          "description": "A file or directory of a Project can't be read"
         }
       ]
     },
     "note_code": {
       "description": "Stable codes for notes",
       "anyOf": [
+        {
+          "const": "lfs-object-not-saved",
+          "description": "As for the problem with this code, in a repository whose remote may have the content, because nothing here shows which commits are on it"
+        },
         {
           "const": "config-unusable",
           "description": "The user's config file can't be used, so its settings for this Project have no effect"
@@ -2095,6 +2106,10 @@
           "description": "A socket, pipe or device, which can't be saved"
         },
         {
+          "const": "unreadable",
+          "description": "With `--multi-project`, a directory that can't be searched. Any Project in it isn't in any preview or backup"
+        },
+        {
           "const": "unused-ignore-file",
           "description": "A `.private-sync-ignore` from version 0.1 is there and has no effect, because there is a Rules file"
         }
@@ -2103,6 +2118,14 @@
     "archive_notice_code": {
       "description": "Stable codes that only the `manifest.json` of an Archive uses, beside those for problems and notes",
       "anyOf": [
+        {
+          "const": "git-crypt-key-not-saved",
+          "description": "The key of git-crypt is left out, because the Archive isn't encrypted"
+        },
+        {
+          "const": "lfs-objects-on-remote",
+          "description": "Git LFS objects that only commits on a remote need aren't saved. The message has their number"
+        },
         {
           "const": "git-directory-changed",
           "description": "The git directory changed while it was copied, which happens only for a repository that git can't use"
@@ -2180,6 +2203,10 @@
     "withheld_code": {
       "description": "Stable codes for why a suggestion isn't made",
       "anyOf": [
+        {
+          "const": "saved-with-history",
+          "description": "The line would save almost nothing, because the history would have to have the same Git LFS objects"
+        },
         {
           "const": "name-not-printable",
           "description": "The name has characters that can't be shown in a Rules line. `pattern` describes how to write one"

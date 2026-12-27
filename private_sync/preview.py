@@ -50,7 +50,12 @@ class Preview:
 
     @property
     def has_very_large_history(self) -> bool:
-        return (self.plan.history_size or 0) > VERY_LARGE_HISTORY_SIZE
+        return self.history_size > VERY_LARGE_HISTORY_SIZE
+
+    @property
+    def history_size(self) -> int:
+        """The estimated size of the Layer `history` in bytes."""
+        return self.plan.size_of_all_history + self.plan.lfs_size()
 
     def archive_sizes(self) -> dict[str, int]:
         """The estimated size in bytes of an Archive, by the name of its Cut-off.
@@ -65,9 +70,12 @@ class Preview:
                 by_layer[content.layer] += content.compressed_size
         sizes: dict[str, int] = {}
         total = 0
-        for name, size in by_layer.items():
-            total += size
-            sizes[name] = total
+        for layer in LAYERS:
+            total += by_layer[layer.name]
+            objects = sum(
+                lfs.compressed_size(lfs.to_save(layer)) for lfs in self.plan.all_lfs
+            )
+            sizes[layer.name] = total + objects
         return sizes
 
 
@@ -77,10 +85,12 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
     `top` is how many large items to make suggestions for.
     """
     contents = sample_contents(plan.checkouts)
+    for lfs in plan.all_lfs:
+        lfs.sample()
     items = find_large_items(contents)
     separate = {str(path) for path in plan.project.separate_directories}
     for item in items[:top]:
-        add_suggestions(item, contents, plan.rules, separate, plan.nested)
+        add_suggestions(item, contents, plan.rules, separate, plan.nested, plan.all_lfs)
     preview = Preview(
         plan,
         contents,
@@ -91,11 +101,12 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
         top,
     )
     if preview.has_very_large_history:
-        preview.history_saving = _history_saving(plan)
+        preview.history_saving = _history_saving(preview)
     return preview
 
 
-def _history_saving(plan: Plan) -> HistorySaving | None:
+def _history_saving(preview: Preview) -> HistorySaving | None:
+    plan = preview.plan
     git_directory, record = plan.project.git_directory, plan.record
     lines = project_settings_lines(plan.project.root)
     if git_directory is None or record is None or lines is None:
@@ -109,4 +120,5 @@ def _history_saving(plan: Plan) -> HistorySaving | None:
         size, _ = estimate_history_size(git_directory, record, form)
     except GitError:
         return None
-    return HistorySaving(lines, size) if size < (plan.history_size or 0) else None
+    saved = (plan.history_size or 0) - size
+    return HistorySaving(lines, preview.history_size - saved) if saved > 0 else None

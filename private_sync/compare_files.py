@@ -147,7 +147,7 @@ class _CheckoutComparer:
     ) -> None:
         self.unreadable: dict[Path, str] = {}
         self._metadata: Mapping[str, Metadata] = archive.unpacked.metadata
-        self._layers = archive.file_layers
+        self._layers = archive.whole.file_layers
         self._directory = directory
         self._files = files
         self._root = root

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from private_sync.archive_reader import ArchiveError, UnpackedArchive, unpack_ar
 from private_sync.backup_record import MANIFEST, NOT_INCLUDED, RESTORE
 from private_sync.manifest_reader import Manifest, parse_manifest
 from private_sync.paths import display_path
+from private_sync.saved_state import GIT_DIRECTORY
 
 _MAX_DIFFERENCES = 10
 
@@ -19,18 +20,23 @@ _MAX_DIFFERENCES = 10
 class CheckedArchive:
     """An unpacked Archive whose files are all there and match their checksums.
 
-    `file_layers` has the names of the Layers of all files, also if this is only about a
-    nested repository.
+    `whole` is the manifest of the Archive, also if this is only about a nested
+    repository. That one has all files of Checkouts.
     """
 
     manifest: Manifest
     unpacked: UnpackedArchive
-    file_layers: Mapping[str, str]
+    whole: Manifest
 
     @property
     def root(self) -> Path:
         """Where `git/` is, which a nested repository has for itself."""
         return self.unpacked.root / self.manifest.directory
+
+    @property
+    def git_directory(self) -> str:
+        """The path of `git/` in the Archive."""
+        return "/".join(filter(None, (self.manifest.directory, GIT_DIRECTORY)))
 
     @property
     def repositories(self) -> list[CheckedArchive]:
@@ -69,7 +75,7 @@ def open_archive(
             "the Archive is damaged. Its content doesn't match its manifest:\n  "
             + "\n  ".join(shown)
         )
-    return CheckedArchive(manifest, unpacked, manifest.file_layers)
+    return CheckedArchive(manifest, unpacked, manifest)
 
 
 def _differences(manifest: Manifest, found: dict[str, SavedFile]) -> Iterator[str]:

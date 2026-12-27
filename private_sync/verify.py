@@ -13,6 +13,7 @@ from private_sync.exclusive_run import private_directory
 from private_sync.git_history import check_objects
 from private_sync.git_settings import read_settings
 from private_sync.git_status import GitError
+from private_sync.lfs_objects import checked_out_objects
 from private_sync.manifest_reader import Manifest
 from private_sync.parallel import in_parallel
 from private_sync.paths import display_path
@@ -124,6 +125,8 @@ def _verify_repository(
     manifest, result = checked.manifest, _Verified()
     repository = temporary / "repository.git"
     if manifest.includes_history:
+        files = checked.whole.files
+        checked_out_objects(checked.unpacked.root, files, checked.git_directory)
         try:
             rebuilt = rebuild_repository(checked, repository, bases, temporary=True)
         except BaseMissing as exc:

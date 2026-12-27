@@ -21,6 +21,9 @@ from private_sync.project import Project, combine_projects, resolve_project
 from private_sync.stop_signals import Stopped, StopSignals, stop_signals
 
 OUTSIDE_PROJECTS = "outside-projects"
+_NOT_FOUND = "Any Project in it isn't included"
+# How many of them an error message names.
+_MAX_UNSEARCHED = 20
 
 _Done = TypeVar("_Done")
 
@@ -38,14 +41,29 @@ class FoundProject:
 class FoundProjects:
     """The Projects under `directory`, a resolved path, sorted by path.
 
-    `problems` are directories that couldn't be searched, and `notes` are files and
-    directories in none of the Projects. Paths in both are relative to `directory`.
+    `unsearched` are directories that can't be searched, each with the reason, and
+    `outside` are files and directories in none of the Projects. Paths in both are
+    relative to `directory`.
     """
 
     directory: Path
     projects: list[FoundProject]
-    problems: list[Notice] = field(default_factory=list)
-    notes: list[Notice] = field(default_factory=list)
+    unsearched: dict[str, str] = field(default_factory=dict)
+    outside: list[str] = field(default_factory=list)
+
+    @property
+    def notes(self) -> list[Notice]:
+        """Those that may hide a Project come first, as a long list gets cut."""
+        return [
+            *(
+                Notice(UNREADABLE, path, f"can't be searched: {reason}. {_NOT_FOUND}")
+                for path, reason in self.unsearched.items()
+            ),
+            *(
+                Notice(OUTSIDE_PROJECTS, path, "in no git repository, so not included")
+                for path in self.outside
+            ),
+        ]
 
     def short_path(self, path: Path) -> str:
         """A path relative to `directory`, if it is inside."""
@@ -106,19 +124,28 @@ def find_projects(directory: Path) -> FoundProjects:
             ),
         ),
     )
-    for path, reason in unreadable:
-        message = f"can't be read: {reason}. Any Project in it is missing"
-        result.problems.append(Notice(UNREADABLE, result.short_path(path), message))
-    for path in discovery.outside:
-        message = "in no git repository, so not included"
-        result.notes.append(Notice(OUTSIDE_PROJECTS, path, message))
+    result.unsearched = {
+        result.short_path(path): reason for path, reason in sorted(unreadable)
+    }
+    result.outside = discovery.outside
     if not result.projects:
         message = f"there is no git repository under {display_path(str(source))}"
-        if result.problems:
-            first = result.problems[0]
-            message += f". {display_path(first.path)} {first.message}"
-        raise CodedError(message, NO_PROJECTS)
+        raise CodedError(message + _describe_unsearched(result), NO_PROJECTS)
     return result
+
+
+def _describe_unsearched(found: FoundProjects) -> str:
+    """The end of an error message, on lines of its own."""
+    if not found.unsearched:
+        return ""
+    lines = [
+        f"\n  {display_path(path)}: {reason}"
+        for path, reason in found.unsearched.items()
+    ]
+    if len(lines) > _MAX_UNSEARCHED:
+        more = len(lines) - _MAX_UNSEARCHED
+        lines[_MAX_UNSEARCHED:] = [f"\n  and {more:,} more"]
+    return ". These directories can't be searched:" + "".join(lines)
 
 
 def _unique(projects: list[Project]) -> list[Project]:

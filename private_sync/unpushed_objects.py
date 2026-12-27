@@ -23,7 +23,7 @@ from private_sync.git_history import (
     packed_refs,
     write_refs,
 )
-from private_sync.git_status import run_git
+from private_sync.git_status import GitError, run_git
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     OBJECTS,
@@ -35,6 +35,7 @@ from private_sync.project import Project
 from private_sync.unpushed_history import find_pushed, not_on, tracked_remotes
 
 _REMOTES = "refs/remotes/"
+_READ_BY_GIT = (".gitattributes", ".gitmodules")
 
 
 @dataclass
@@ -87,7 +88,8 @@ def save_unpushed_objects(
             "--filter=blob:none", *may_lack, "--stdin", lines=sorted(commits.listed),
         ).split()  # fmt: skip
     # git lets objects in such a pack name others that aren't there.
-    pack = _pack(repository, {*commits.bases, *lists}, into)
+    needed = _settings_for_git(repository, {*record.heads, *record.extra_refs.values()})
+    pack = _pack(repository, {*commits.bases, *lists, *needed}, into)
     assert pack is not None
     pack.with_suffix(".promisor").touch()
 
@@ -151,6 +153,25 @@ def _sort_commits(
         boundary | ((named | record.heads) - unpushed),
         boundary | (record.heads - unpushed),
     )
+
+
+def _settings_for_git(repository: Path, checked_out: Collection[str]) -> set[str]:
+    """The files that git reads from its objects when a checkout lacks them. Without
+    their content, `git status` and other commands would fail until the remote is there.
+    """
+    found = set()
+    for name in sorted(checked_out):
+        try:
+            entries = _git(repository, "ls-tree", "-r", "-z", name, lines=())
+        except GitError:
+            continue  # It is a blob, or a partial clone lacks some of its trees.
+        for entry in filter(None, entries.split("\0")):
+            described, _, path = entry.partition("\t")
+            if path.rpartition("/")[2] in _READ_BY_GIT:
+                found.add(described.split(" ")[2])
+    answers = _git(repository, "cat-file", "--batch-check", lines=sorted(found))
+    lines = (line.split(" ") for line in answers.splitlines())
+    return {words[0] for words in lines if words[1] == "blob"}
 
 
 def _pack(repository: Path, objects: Collection[str], into: Path) -> Path | None:

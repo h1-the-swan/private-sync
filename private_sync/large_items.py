@@ -15,6 +15,7 @@ from private_sync.checkout import (
 from private_sync.contents import CheckoutContents, Content
 from private_sync.ignored_content import walk_ignored
 from private_sync.layers import EXTRAS, LAYERS, NEVER, is_unsaved
+from private_sync.lfs_objects import LfsObjects
 from private_sync.paths import display_path
 from private_sync.plan import NestedPlan
 from private_sync.rules import Rules, exact_pattern
@@ -32,6 +33,8 @@ HOLDS_NESTED_REPOSITORY = "holds-nested-repository"
 HOLDS_UNREADABLE = "holds-unreadable"
 HOLDS_UNSAVED = "holds-unsaved"
 NAME_NOT_PRINTABLE = "name-not-printable"
+SAVED_WITH_HISTORY = "saved-with-history"
+_SAVED_WITH_HISTORY = "the history would have to have the same content of Git LFS"
 
 # In bytes. Anything over this size is large.
 LARGE_SIZE = 100 * 1024 * 1024
@@ -201,12 +204,13 @@ def add_suggestions(
     rules: Rules,
     separate_directories: Collection[str],
     nested: Collection[NestedPlan],
+    lfs: Collection[LfsObjects],
 ) -> None:
     """Suggest Rules for an item, or say why not.
 
-    `nested` are the nested repositories of the plan.
-
-    `separate_directories` is as for `walk_ignored`.
+    `separate_directories` is as for `walk_ignored`, and `nested` are the nested
+    repositories of the plan. `lfs` has the objects that the history of each repository
+    may have to have instead of a file.
     """
     pattern = exact_pattern(item.path)
     if pattern is None:
@@ -236,26 +240,54 @@ def add_suggestions(
             moved[EXTRAS.name] -= back
             archive_moved = {**archive_sizes}
             archive_moved[EXTRAS.name] -= sum(archive_sizes.values()) + archive_back
-            item.suggestions.append(
-                Suggestion(
-                    MOVE_TO_EXTRAS,
-                    f"{EXTRAS.name} {pattern}",
-                    _savings(moved, archive_moved),
-                    needs_confirmation=False,
-                )
+            savings = _with_history(
+                item, _savings(moved, archive_moved), EXTRAS.name, lfs
             )
-    withheld = _reason_to_keep(item, nested)
+            if savings is None:
+                item.withheld.append(
+                    Withheld(MOVE_TO_EXTRAS, SAVED_WITH_HISTORY, _SAVED_WITH_HISTORY)
+                )
+            else:
+                rule = f"{EXTRAS.name} {pattern}"
+                item.suggestions.append(
+                    Suggestion(MOVE_TO_EXTRAS, rule, savings, needs_confirmation=False)
+                )
+    withheld = _reason_to_keep(item, nested, lfs)
+    savings = _with_history(item, _savings(sizes, archive_sizes), None, lfs)
+    if withheld is None and savings is None:
+        withheld = Withheld(LEAVE_OUT, SAVED_WITH_HISTORY, _SAVED_WITH_HISTORY)
     if withheld is not None:
         item.withheld.append(withheld)
-    else:
+    elif savings is not None:
+        rule = f"{NEVER} {pattern}"
         item.suggestions.append(
-            Suggestion(
-                LEAVE_OUT,
-                f"{NEVER} {pattern}",
-                _savings(sizes, archive_sizes),
-                needs_confirmation=True,
-            )
+            Suggestion(LEAVE_OUT, rule, savings, needs_confirmation=True)
         )
+
+
+def _with_history(
+    item: LargeItem,
+    savings: tuple[Saving, ...],
+    layer: str | None,
+    lfs: Collection[LfsObjects],
+) -> tuple[Saving, ...] | None:
+    """What it saves to move an item to a Layer, or to none, if the history then has to
+    have the same content. None if that leaves almost nothing."""
+    if not lfs:
+        return savings
+    files = [content.file for content in item.all_contents]
+    found = []
+    for cut_off, saving in zip(LAYERS, savings, strict=True):
+        size, archive_size = saving.size, saving.archive_size
+        for of_one in lfs:
+            added = of_one.to_save_after_move(files, layer, cut_off)
+            size -= sum(it.size for it in added)
+            archive_size -= of_one.compressed_size(added)
+        found.append(Saving(cut_off.name, size, archive_size))
+    most = max(saving.size for saving in found)
+    if tuple(found) != savings and most * _MIN_MOVE_SHARE < item.size:
+        return None
+    return tuple(found)
 
 
 def _is_matched(path: str, item_path: str) -> bool:
@@ -288,10 +320,13 @@ def _savings(
     return tuple(savings)
 
 
-def _reason_to_keep(item: LargeItem, nested: Collection[NestedPlan]) -> Withheld | None:
+def _reason_to_keep(
+    item: LargeItem, nested: Collection[NestedPlan], lfs: Collection[LfsObjects]
+) -> Withheld | None:
     """Why the item may hold work that isn't saved anywhere else, or None."""
     if any(
         is_unsaved(content.file.facts, content.file.assignment)
+        or any(content.file.lfs_object in of_one.lacking for of_one in lfs)
         for content in item.all_contents
     ):
         return Withheld(LEAVE_OUT, HOLDS_UNSAVED, "it holds unsaved content")

@@ -179,17 +179,25 @@ def _table_explanation(plan: Plan) -> list[str]:
         for file in scan.files
     )
     files = _count(unchanged, "tracked and unchanged file")
-    return [
-        *lines,
+    lines += [
         "The size of history is what git's objects take on disk.",
         f"history also covers {files}.",
     ]
+    objects = plan.lfs_objects()
+    if objects:
+        number = _count(len(objects), "Git LFS object")
+        lines.append(f"history includes {number} ({format_size(plan.lfs_size())}).")
+        if plan.lfs_size(EXTRAS) != plan.lfs_size():
+            lines.append(
+                "A later Cut-off that has one of them as a file doesn't count it twice."
+            )
+    return lines
 
 
 def _warnings(preview: Preview) -> list[str]:
     lines: list[str] = []
     if preview.has_very_large_history:
-        size = format_size(preview.plan.history_size or 0)
+        size = format_size(preview.history_size)
         lines.append(
             f"  history is very large (~{size}). Only the Cut-off unsaved leaves it out"
         )

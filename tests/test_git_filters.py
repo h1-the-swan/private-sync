@@ -115,7 +115,9 @@ class LargeFiles(Filter):
             "echo version https://git-lfs.github.com/spec/v1\n"
             'sum=$(sha256sum .git/lfs/new); echo "oid sha256:${sum%% *}"\n'
             "echo size $(wc -c <.git/lfs/new)\n"
-            "mv .git/lfs/new .git/lfs/${sum%% *}\n",
+            "sum=${sum%% *}; rest=${sum#??}\n"
+            "place=.git/lfs/objects/${sum%$rest}/${rest%${rest#??}}\n"
+            "mkdir -p $place && mv .git/lfs/new $place/$sum\n",
         )
         git(repo, "config", "filter.lfs.clean", f"sh '{script}'")
 
