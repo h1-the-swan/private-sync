@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
@@ -15,7 +14,7 @@ from private_sync.git_history import INDEX, GitRecord, Head
 from private_sync.layers import HISTORY, Assignment, Layer
 from private_sync.missing_content import WHOLE_HISTORY
 from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW
-from private_sync.paths import display_path
+from private_sync.paths import display_path, printable, script_lines, script_word
 from private_sync.report import format_size
 from private_sync.saved_state import (
     ASSUME_UNCHANGED,
@@ -176,8 +175,8 @@ def _get_from_remotes(place: _Place, git: GitRecord) -> list[str]:
     """What completes a repository of which the Archive has only unpushed commits."""
     if not git.leaves_out_pushed:
         return []
-    root = shlex.quote(place.root)
-    names = [shlex.quote(name) for name in git.promisors]
+    root = script_word(place.root)
+    names = [script_word(name) for name in git.promisors]
     commands = [f"git -C {root} config remote.{name}.promisor true" for name in names]
     commands += [f"git -C {root} fetch --no-filter --refetch {name}" for name in names]
     commands += [
@@ -189,7 +188,7 @@ def _get_from_remotes(place: _Place, git: GitRecord) -> list[str]:
         if scan.worktree is not None:
             checkout = place.worktrees + scan.worktree
         commands.append(
-            f"git -C {shlex.quote(checkout)} checkout-index --all --index --quiet"
+            f"git -C {script_word(checkout)} checkout-index --all --index --quiet"
         )
         commands += _remove_deleted(place, scan.worktree, checkout)
     return [
@@ -198,12 +197,12 @@ def _get_from_remotes(place: _Place, git: GitRecord) -> list[str]:
         "commits, and the files that didn't change since. They keep the files that are "
         "there:",
         "",
-        *(f"    {command}" for command in commands),
+        *(f"    {command}" for command in script_lines(commands)),
     ]
 
 
 def _damaged_repository(place: _Place, copy: GitDirectoryCopy) -> list[str]:
-    plan, root = place.saved.plan, shlex.quote(place.root)
+    plan, root = place.saved.plan, script_word(place.root)
     git_directory = plan.project.git_directory
     assert git_directory is not None
     source = f"{place.source}/{GIT_COPY.partition('/')[2]}"
@@ -273,7 +272,7 @@ def _files_without_history(backup: Backup) -> list[str]:
 
 
 def _repository(place: _Place, git: GitRecord) -> list[str]:
-    saved, root = place.saved, shlex.quote(place.root)
+    saved, root = place.saved, script_word(place.root)
     is_bare = saved.plan.project.is_bare
     what = "bare repository" if is_bare else "main checkout"
     # From the directory that the commands below change to.
@@ -315,14 +314,14 @@ def _repository(place: _Place, git: GitRecord) -> list[str]:
     for stash in reversed(git.stashes):
         message = ["-m", stash.message] if stash.message else []
         update = ["update-ref", "--create-reflog", *message, "refs/stash", stash.commit]
-        date = shlex.quote(f"@{stash.date}")
+        date = script_word(f"@{stash.date}")
         commands.append(f"GIT_COMMITTER_DATE={date} {_command('git', *update)}")
     kept = _kept_refs(saved, git)
     unused = sorted(git.extra_refs.keys() - kept.keys())
     if unused:
         commands += [
             "# These only made git save what they lead to.",
-            f"printf 'delete %s\\n' {shlex.join(unused)} | git update-ref --stdin",
+            f"printf 'delete %s\\n' {_command(*unused)} | git update-ref --stdin",
         ]
     if not is_bare:
         commands.append("git config core.bare false")
@@ -364,7 +363,7 @@ def _copy_keys(source: str, names: list[str], git_directory: str) -> list[str]:
     """`git_directory` is a word of a shell command."""
     copies = []
     for name in names:
-        file, place = shlex.quote(f"{source}/{name}"), f"{git_directory}/{name}"
+        file, place = script_word(f"{source}/{name}"), f"{git_directory}/{name}"
         copies.append(f"cp {file} {place}; chmod 600 {place}")
     return [
         "# The keys of git-crypt.",
@@ -380,7 +379,7 @@ def _fill_lfs_store(place: _Place) -> list[str]:
         return []
     objects = f"{place.source}/{LFS_OBJECTS}"
     checked_out = f"{place.source}/{LFS_CHECKED_OUT}"
-    store = f"{shlex.quote(place.root)}/.git/{LFS_OBJECTS}"
+    store = f"{script_word(place.root)}/.git/{LFS_OBJECTS}"
     return [
         "# What Git LFS has. Some of it may be in the files of a checkout.",
         f"mkdir -p {store}",
@@ -402,7 +401,7 @@ def _join_remote(place: _Place, git: GitRecord) -> list[str]:
     commands = [
         "# This needs the remote. The path of another clone will do as well.",
         _command(*clone, git.remotes[first], f"{place.root}/.git"),
-        f"cd {shlex.quote(place.root)}",
+        f"cd {script_word(place.root)}",
         "git config --remove-section remote.origin",
     ]
     for number, name in enumerate(others, start=1):
@@ -463,12 +462,12 @@ def _fill_checkout(
     is_partial = record is not None and record.is_partial
     keeps_files = worktree is None and repository.has_files
     files = repository.files_of(worktree)
-    git = f"git -C {shlex.quote(place)}"
+    git = f"git -C {script_word(place)}"
     commands = []
 
     def saved(name: str) -> str | None:
         is_there = repository.has(f"{checkout_directory(worktree)}/{name}")
-        return shlex.quote(f"{files}/{name}") if is_there else None
+        return script_word(f"{files}/{name}") if is_there else None
 
     if head.commit is not None:
         commands.append(f"{git} read-tree HEAD")
@@ -503,7 +502,7 @@ def _fill_checkout(
     if any(name.startswith(state) for name in repository.saved.git_files):
         commands += [
             "# A merge, rebase or similar that was in progress.",
-            f"cp -R {shlex.quote(f'{files}/{STATE}')}/. "
+            f"cp -R {script_word(f'{files}/{STATE}')}/. "
             f'"$({git} rev-parse --absolute-git-dir)/"',
         ]
     return commands
@@ -512,10 +511,10 @@ def _fill_checkout(
 def _remove_deleted(place: _Place, worktree: str | None, checkout: str) -> list[str]:
     if not place.has(f"{checkout_directory(worktree)}/{NOT_ON_DISK}"):
         return []
-    path = shlex.quote(f"{place.files_of(worktree)}/{NOT_ON_DISK}")
+    path = script_word(f"{place.files_of(worktree)}/{NOT_ON_DISK}")
     return [
         "# Files that were deleted, or not there for another reason.",
-        f"(cd {shlex.quote(checkout)} && xargs -0 rm -rf --) <{path}",
+        f"(cd {script_word(checkout)} && xargs -0 rm -rf --) <{path}",
     ]
 
 
@@ -543,7 +542,7 @@ def _accept_filtered(repository: _Place, worktree: str | None, place: str) -> li
         "# These files didn't differ from what git has of them, which only the filter",
         "# could show. Until you set it up, git may say that they do.",
         f"{_WITHOUT_FILTERS} {_command('git', '-C', place, *stand_ins, *refresh)} "
-        f"<{shlex.quote(path)} || true",
+        f"<{script_word(path)} || true",
     ]
 
 
@@ -629,7 +628,7 @@ def _worktrees(place: _Place, git: GitRecord, title: str) -> list[str]:
         commands += _accept_filtered(place, scan.worktree, into)
         keys = saved_keys(place.saved.git_files, git_files_directory(scan.worktree))
         if keys:
-            own = f'"$(git -C {shlex.quote(into)} rev-parse --absolute-git-dir)"'
+            own = f'"$(git -C {script_word(into)} rev-parse --absolute-git-dir)"'
             commands += _copy_keys(place.files_of(scan.worktree), keys, own)
     lines: list[str] = []
     if scans:
@@ -656,7 +655,7 @@ def _worktrees(place: _Place, git: GitRecord, title: str) -> list[str]:
 
 def _copy_files(source: str, destination: str) -> list[str]:
     # Unlike `cp`, `tar` replaces a symlink and doesn't write to where it leads.
-    source, destination = shlex.quote(source), shlex.quote(destination)
+    source, destination = script_word(source), script_word(destination)
     return [f"tar -cf - -C {source} . | tar -xpf - -C {destination}"]
 
 
@@ -677,11 +676,11 @@ def _in_code(path: str) -> str:
 
 
 def _command(*words: str) -> str:
-    return shlex.join(words)
+    return " ".join(map(script_word, words))
 
 
 def _commands(commands: list[str]) -> list[str]:
-    return ["```sh", *commands, "```"]
+    return ["```sh", *script_lines(commands), "```"]
 
 
 def not_included_document(backup: Backup) -> str:
@@ -935,4 +934,4 @@ def _notices(
 
 
 def _document(lines: list[str]) -> str:
-    return "\n".join(lines).rstrip("\n") + "\n"
+    return printable("\n".join(lines)).rstrip("\n") + "\n"

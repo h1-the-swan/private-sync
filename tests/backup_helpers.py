@@ -11,6 +11,7 @@ from json_schema import validate
 from project_helpers import write
 
 from private_sync.cli import main
+from private_sync.paths import unquote_path
 
 SCHEMA = Path(__file__).parents[1] / "schemas" / "private-sync-manifest.schema.json"
 
@@ -65,7 +66,7 @@ class Run:
     def archive(self) -> Path:
         match = re.search(r"^Archive: (.*)$", self.out, re.MULTILINE)
         assert match, self.out + self.err
-        return Path(match.group(1))
+        return Path(unquote_path(match.group(1)))
 
     def unpack(self, into: Path) -> Unpacked:
         into.mkdir()

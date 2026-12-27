@@ -29,22 +29,43 @@ def name_some(paths: Sequence[str], limit: int = 5) -> str:
     return f"{names} and {more:,} more" if more > 0 else names
 
 
-def shell_word(path: str) -> str:
+def shell_word(path: str, newline: str = "$'\\n'") -> str:
     """The path as one word for a shell, on one line and in printable characters.
 
-    Other characters need the form `$'...'`, which bash, zsh and ksh understand.
+    A shell drops newlines at the end of what a command prints, so `newline` stands for
+    one there. The default is for bash, zsh and ksh, and `script_lines` has another.
     """
     if path.isprintable():
         return shlex.quote(path)
-    escaped = "".join(
-        letter if letter.isprintable() and letter not in "'\\" else _octal(letter)
-        for letter in path
-    )
-    return f"$'{escaped}'"
+    kept = path.rstrip("\n")
+    word = shlex.quote(kept)
+    if not kept.isprintable():
+        text = "".join(
+            letter if letter.isprintable() and letter not in "'\\%" else _octal(letter)
+            for letter in kept
+        )
+        word = f"\"$(printf -- '{text}')\""
+    return word + newline * (len(path) - len(kept))
 
 
 def _octal(letter: str) -> str:
     return "".join(f"\\{byte:03o}" for byte in os.fsencode(letter))
+
+
+# What any POSIX shell can do in place of `$'\n'`.
+_NEWLINE = '"$newline"'
+_SET_NEWLINE = "newline=$(printf '\\012_'); newline=${newline%_}"
+
+
+def script_word(path: str) -> str:
+    """Like `shell_word`, for a command that goes through `script_lines`."""
+    return shell_word(path, _NEWLINE)
+
+
+def script_lines(commands: Sequence[str]) -> list[str]:
+    """Commands with words from `script_word`, for a script that `sh` runs."""
+    needs_newline = any(_NEWLINE in command for command in commands)
+    return [_SET_NEWLINE] * needs_newline + list(commands)
 
 
 def printable(text: str) -> str:

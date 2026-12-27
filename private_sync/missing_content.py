@@ -7,12 +7,11 @@ repository leaves out what is on its remote. private-sync itself contacts no rem
 from __future__ import annotations
 
 import os
-import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from private_sync.paths import shell_word
+from private_sync.paths import script_lines, script_word, shell_word
 
 # In the git directory of a Checkout. Its paths end with a NUL each.
 MISSING_FILES = "private-sync-missing-files"
@@ -79,6 +78,12 @@ def write_script(file: Path, repositories: Iterable[Incomplete]) -> None:
         "# Gets what the nested repositories lack from their remotes. Needs git 2.36",
         "# or later. In the checkouts, it writes only the files that were missing.",
     ]
+    commands = []
     for repository in repositories:
-        lines += ["", *map(shlex.join, repository.commands)]
-    file.write_bytes(os.fsencode("\n".join(lines) + "\n"))
+        commands += ["", *map(_for_script, repository.commands)]
+    text = "\n".join([*lines, *script_lines(commands)]) + "\n"
+    file.write_bytes(text.encode())
+
+
+def _for_script(command: Iterable[str]) -> str:
+    return " ".join(map(script_word, command))

@@ -9,7 +9,6 @@ them only when the user continues it.
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -35,7 +34,7 @@ from private_sync.git_status import (
     index_entries,
     run_git,
 )
-from private_sync.paths import display_path
+from private_sync.paths import display_path, shell_word
 from private_sync.saved_state import (
     ASSUME_UNCHANGED,
     ATTRIBUTES,
@@ -420,13 +419,14 @@ def write_set_aside(
     if set_aside.leftovers is not None:
         os.replace(set_aside.leftovers, directory / LEFTOVERS)
         text += _LEFTOVERS if not commands else f"\n{_LEFTOVERS}"
-    (directory / HOW_TO_TURN_ON).write_bytes(os.fsencode(text))
+    (directory / HOW_TO_TURN_ON).write_bytes(text.encode())
 
 
 _INSTRUCTIONS = """\
 private-sync restored a repository, and left out what is in this directory. It can make
 git run programs, or change what a git command does. An Archive can't show who made it,
-so read these files before you turn them on.
+so read these files before you turn them on. An editor shows all that is in them, while
+a terminal obeys the control characters that a file may have.
 
 """
 _HOW_TO_USE = """\
@@ -447,4 +447,4 @@ def _append(source: Path, target: Path) -> str:
 
 
 def _quoted(path: Path) -> str:
-    return shlex.quote(str(path))
+    return shell_word(str(path))

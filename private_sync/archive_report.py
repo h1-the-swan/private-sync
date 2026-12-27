@@ -304,7 +304,7 @@ def _set_aside(repository: RestoredRepository) -> list[str]:
         "An Archive can't show who made it, so read them first. These commands, which "
         "are also",
         f"in {HOW_TO_TURN_ON} there, turn on everything of one kind:",
-        *(f"  {printable(command)}" for command in set_aside.commands),
+        *(f"  {command}" for command in set_aside.commands),
     ]
 
 
