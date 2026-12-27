@@ -438,7 +438,8 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   of its last commit is used in its place.
 - Paths in an Archive are chosen by whoever made it. `_CheckoutComparer` never looks behind a
   symlink to a directory.
-- `restoring_into` in `restore.py` cleans up after a failure for both kinds of restore.
+- `restoring_into` in `restore.py` cleans up after a failure for both kinds of restore. It keeps
+  others out of the destination until all modes are set.
 
 ### Finding a Project's Checkouts (`project.py`)
 
