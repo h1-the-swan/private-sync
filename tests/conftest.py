@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from backup_helpers import Backups
-from project_helpers import Preview, stand_in_program
+from project_helpers import Explanation, Preview, stand_in_program
 
 from private_sync.cli import main
 
@@ -79,6 +79,17 @@ def preview(capsys: pytest.CaptureFixture[str]) -> Callable[..., Preview]:
         captured = capsys.readouterr()
         assert captured.err == ""
         return Preview(code, captured.out)
+
+    return run
+
+
+@pytest.fixture
+def explain(capsys: pytest.CaptureFixture[str]) -> Callable[..., Explanation]:
+    def run(path: Path, *options: str) -> Explanation:
+        code = main(["explain", str(path), *options])
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        return Explanation(code, captured.out)
 
     return run
 

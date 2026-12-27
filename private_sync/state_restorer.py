@@ -384,7 +384,7 @@ def write_set_aside(
     set_aside: SetAside, files: Path, repository: Path, directory: Path
 ) -> None:
     """Put everything that isn't in effect into a new directory, with instructions."""
-    directory.mkdir()
+    directory.mkdir(parents=True)
     set_aside.directory = directory
     commands = set_aside.commands
     if set_aside.settings:

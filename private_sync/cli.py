@@ -426,7 +426,7 @@ def _restore(args: argparse.Namespace) -> int:
                 text = render_restored_files(restored)
             else:
                 restored = restore_archive(
-                    *where, base=args.history_from, before_finishing=signals.postpone
+                    *where, bases=args.history_from, before_finishing=signals.postpone
                 )
                 text = render_restoration(restored)
     except (ArchiveError, EncryptionError, Stopped) as exc:
@@ -473,9 +473,13 @@ def _add_history_from(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--history-from",
         type=Path,
+        action="append",
+        default=[],
         metavar="REPO",
-        help="a clone of the remote on this machine, for an Archive with only the "
-        "commits that were on no remote. Nothing in it is changed",
+        help="a clone on this machine, or a directory with several, for the commits "
+        "and files that an Archive leaves out because they are on a remote. That is so "
+        "for nested repositories, and can be for the Project's own history. Can be "
+        "repeated. Nothing in a clone is changed",
     )
 
 
@@ -692,7 +696,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command == "preview" and args.multi_project and args.rules is not None:
         preview.error("--rules is for one Project, so it can't go with --multi-project")
-    if args.command == "restore" and args.only and args.history_from is not None:
+    if args.command == "restore" and args.only and args.history_from:
         restore.error("--only restores no history, so it can't go with --history-from")
     return args
 

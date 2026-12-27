@@ -9,13 +9,12 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypeVar
 
 from private_sync import __version__
-from private_sync.backup_record import checkout_directory
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
 from private_sync.databases import SQLITE_LEFT_OUT, Database, Databases
 from private_sync.encryption import without_keys
@@ -49,6 +48,7 @@ from private_sync.plan import Plan
 from private_sync.preview import VERY_LARGE_HISTORY, Preview
 from private_sync.project import Project
 from private_sync.rules import RULES_FILE_NAME, exact_pattern
+from private_sync.saved_state import checkout_directory
 from private_sync.several_projects import FoundProjects
 from private_sync.user_directories import config_file
 
@@ -286,8 +286,6 @@ def _ignored_path(path: str, assignment: Assignment, checkouts: dict | None) -> 
 def _preview(preview: Preview) -> dict:
     plan, top = preview.plan, preview.top
     project = plan.project
-    problems = [(scan, problem) for scan in plan.checkouts for problem in scan.problems]
-    notes = [(scan, note) for scan in plan.checkouts for note in scan.notes]
     limit = max(top, _MAX_LISTED)
     return {
         "project": _project(project),
@@ -300,11 +298,14 @@ def _preview(preview: Preview) -> dict:
             for scan in plan.checkouts
             for file in scan.files
         ),
+        "nested_repositories": _nested_repositories(plan, limit),
         "rules": _rules(plan),
         **_totals(preview),
         "has_problems": plan.has_problems,
-        "problems": _notices(plan.problems, problems, limit=limit, top=top),
-        "notes": _notices(project.notes, notes, limit=limit, top=top),
+        "problems": _notices(
+            plan.problems, plan.checkout_problems, limit=limit, top=top
+        ),
+        "notes": _notices(project.notes, plan.checkout_notes, limit=limit, top=top),
         "warnings": _warnings(preview),
         "top": top,
         "large_items": _large_items(preview),
@@ -342,13 +343,58 @@ def _checkouts(preview: Preview) -> list[dict]:
     return checkouts
 
 
+def _nested_repositories(plan: Plan, limit: int) -> dict:
+    """At most `limit` of them, those with something that is on no remote first."""
+    ordered = sorted(
+        plan.nested,
+        key=lambda nested: (
+            nested.git_error is None,
+            nested.has_remote,
+            not nested.may_be_only_here,
+            -(nested.history_size or 0),
+            nested.outer.worktree or "",
+            nested.path,
+        ),
+    )
+    left_out = [(scan, path) for scan in plan.checkouts for path in scan.left_out]
+    return {
+        "count": len(plan.nested),
+        "commits_on_no_remote": sum(it.unpushed_commits or 0 for it in plan.nested),
+        **_cut(
+            ordered,
+            limit,
+            lambda nested: {
+                "checkout": _checkout_name(nested.outer.worktree),
+                "path": portable_path(nested.path),
+                "remotes": nested.record and _remote_list(nested.record.remotes),
+                "commits_on_no_remote": nested.unpushed_commits,
+                "history_form": nested.history_form,
+                "history_size": nested.history_size,
+                "is_all_on_a_remote": not nested.may_be_only_here,
+            },
+            lambda nested: nested.history_size or 0,
+        ),
+        "left_out_by_rule": _cut(
+            left_out,
+            limit,
+            lambda entry: {
+                "checkout": _checkout_name(entry[0].worktree),
+                "path": portable_path(entry[1]),
+            },
+        ),
+    }
+
+
 def _remotes(project: Project) -> list[dict] | None:
     if project.git_directory is None:
         return None
     try:
-        urls = remote_urls(project.git_directory)
+        return _remote_list(remote_urls(project.git_directory))
     except GitError:
         return None
+
+
+def _remote_list(urls: Mapping[str, str]) -> list[dict]:
     return [
         {"name": portable_path(name), "url": portable_path(url)}
         for name, url in sorted(urls.items())
@@ -367,7 +413,8 @@ def _rules(plan: Plan) -> dict:
 
 def _totals(preview: Preview) -> dict:
     archive_sizes = preview.archive_sizes()
-    has_estimate = preview.plan.history_size is not None
+    plan = preview.plan
+    has_estimate = plan.history_size is not None or bool(plan.nested)
     layers, cut_offs = [], []
     is_estimate = False
     for total in preview.plan.layer_totals():

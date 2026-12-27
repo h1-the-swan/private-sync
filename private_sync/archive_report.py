@@ -7,19 +7,20 @@ from __future__ import annotations
 
 import os
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from private_sync.compare import Comparison
+from private_sync.compare import Comparison, RepositoryComparison
 from private_sync.compare_commits import MissingRef
 from private_sync.compare_files import Difference, Status
 from private_sync.grouped_paths import group_paths
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
+from private_sync.missing_content import for_people
 from private_sync.paths import display_path, printable, shell_word
 from private_sync.rebuild import BaseMissing
 from private_sync.report import format_size
-from private_sync.restore import Restoration
+from private_sync.restore import Restoration, RestoredRepository
 from private_sync.restore_files import RestoredFiles
 from private_sync.saved_state import Operation
 from private_sync.state_restorer import HOW_TO_TURN_ON, LEFTOVERS
@@ -44,10 +45,14 @@ def render_verification(verification: Verification) -> str:
     if verification.base_missing is not None:
         title = "Not checked: the history, which needs commits from a remote"
         lines += _missing_base(title, manifest, verification.base_missing)
-    if verification.odd_objects is not None:
-        title = "Objects that are whole, but break a rule of git's format"
-        lines += _section(title, verification.odd_objects.splitlines())
+    title = "Objects that are whole, but break a rule of git's format"
+    lines += _section(title, verification.odd_objects)
     lines += _in_progress("In progress when it was saved", verification.in_progress)
+    title = (
+        "Nested repositories that a restore can't complete without their remote, or "
+        "another clone"
+    )
+    lines += _section(title, map(_remotes_of, verification.need_remotes))
     lines += _saved_notices(manifest)
     lines += _section("Problems that a restore would have", verification.problems)
     return "\n".join(lines) + "\n"
@@ -61,44 +66,122 @@ def render_restoration(restoration: Restoration) -> str:
         "Checkouts that aren't in the Archive",
         [_absent(item) for item in manifest.checkouts if not item.is_included],
     )
+    beside = [
+        it for it in restoration.nested if it.root.parent == restoration.destination
+    ]
+    lines += _section(
+        "Nested repositories without a checkout, which are beside the Project now",
+        [f"{display_path(it.manifest.path)}: {_path(it.root)}" for it in beside],
+        whole=True,
+    )
     if restoration.base_missing is not None:
         title = "Not restored: the history, and files without changes"
         lines += _missing_base(title, manifest, restoration.base_missing)
-    elif manifest.includes_history or manifest.git_copy is not None:
-        lines += _in_progress(
-            "In progress, and ready to be continued",
-            {
-                _path(restoration.places[directory]): found
-                for directory, found in restoration.in_progress.items()
-                if directory in restoration.places
-            },
-        )
-        lines += _set_aside(restoration)
-        if manifest.git is not None:
-            title = "Settings that were saved without a password or token"
-            lines += _section(title, map(display_path, manifest.git.without_secrets))
-        if manifest.git_copy is not None:
-            title = "Saved without a password or token, or not at all"
-            names = manifest.git_copy.without_secrets
-            lines += _section(title, map(display_path, names))
-    elif manifest.is_repository:
-        title = (
-            "The Archive has no git history, so these hold only the saved files. Put "
-            "them over a checkout of"
-        )
-        lines += _section(title, _commits(restoration))
+    elif manifest.is_repository and not manifest.includes_history:
+        if manifest.git_copy is None:
+            title = (
+                "The Archive has no git history, so these hold only the saved files. "
+                "Put them over a checkout of"
+            )
+            lines += _section(title, _commits(restoration))
+    lines += _in_progress(
+        "In progress, and ready to be continued",
+        {
+            _path(repository.places[directory]): found
+            for repository in (restoration, *restoration.nested)
+            for directory, found in repository.in_progress.items()
+            if directory in repository.places
+        },
+    )
+    for repository in (restoration, *restoration.nested):
+        lines += _set_aside(repository)
+    title = "Settings that were saved without a password or token"
+    lines += _section(title, _without_secrets(restoration, of_copy=False))
+    title = "Saved without a password or token, or not at all"
+    lines += _section(title, _without_secrets(restoration, of_copy=True))
     lines += _section(
         "Commits of worktrees that weren't restored, which had no branch",
-        [f"{name}: {display_path(of)}" for name, of in restoration.kept_refs.items()],
+        _kept(restoration, lambda repository: repository.kept_refs),
     )
     lines += _section(
         "Trees and other objects from worktrees that weren't restored",
-        [f"{name}: {of}" for name, of in restoration.kept_work.items()],
+        _kept(restoration, lambda repository: repository.kept_work),
     )
+    lines += _incomplete(restoration)
     lines += _links(restoration)
     lines += _saved_notices(manifest)
     lines += _section("Problems while restoring", restoration.problems)
     return "\n".join(lines) + "\n"
+
+
+def _without_secrets(restoration: Restoration, *, of_copy: bool) -> list[str]:
+    items = []
+    for repository in (restoration, *restoration.nested):
+        manifest = repository.manifest
+        source = manifest.git_copy if of_copy else manifest.git
+        if source is not None and (of_copy or manifest.includes_history):
+            where = _of_nested(repository)
+            items += [where + display_path(name) for name in source.without_secrets]
+    return items
+
+
+def _kept(
+    restoration: Restoration, read: Callable[[RestoredRepository], dict[str, str]]
+) -> list[str]:
+    return [
+        f"{_of_nested(repository)}{name}: {display_path(of)}"
+        for repository in (restoration, *restoration.nested)
+        for name, of in read(repository).items()
+    ]
+
+
+def _of_nested(repository: RestoredRepository) -> str:
+    """The start of a line about a nested repository."""
+    return f"{_path(repository.root)}: " if repository.manifest.directory else ""
+
+
+def _incomplete(restoration: Restoration) -> list[str]:
+    """What nested repositories lack, and how to get it."""
+    found = restoration.incomplete_nested
+    if not found or restoration.script is None:
+        return []
+    items = []
+    for repository in found:
+        assert repository.incomplete is not None
+        lacking = [path for it in repository.incomplete.missing for path in it.paths]
+        files = f". Lacks {_count(len(lacking), 'file')}" if lacking else ""
+        items.append(f"{_remotes_of(repository.manifest, repository.root)}{files}")
+    lines = _section(
+        "Not complete: nested repositories without the commits and unchanged files "
+        "that were on their remote",
+        items,
+    )
+    first = found[0].incomplete
+    assert first is not None
+    return [
+        *lines,
+        "",
+        "This gets the rest from the remotes, which must still have those commits. It "
+        "needs git 2.36",
+        "or later:",
+        f"  {for_people(['sh', str(restoration.script)])}",
+        "For the first of them, it runs:",
+        *(f"  {for_people(command)}" for command in first.commands),
+        "Without the remotes, run this again with --history-from and the path of "
+        "another clone,",
+        "or of a directory with clones.",
+    ]
+
+
+def _remotes_of(manifest: Manifest, place: Path | None = None) -> str:
+    """The remotes of a nested repository that has less than all without them."""
+    git = manifest.git
+    names = git.promisors if git is not None else []
+    remotes = ", ".join(
+        f"{display_path(name)} ({display_path(git.remotes.get(name, ''))})"
+        for name in names
+    )
+    return f"{display_path(str(place or manifest.path))}: {remotes}"
 
 
 def render_restored_files(restored: RestoredFiles) -> str:
@@ -158,6 +241,8 @@ def _facts(manifest: Manifest) -> list[str]:
         lines.append(f"Branches, tags and other refs: {len(manifest.git.refs):,}")
         if manifest.git.stashes:
             lines.append(f"Stashes: {len(manifest.git.stashes):,}")
+    if manifest.nested:
+        lines.append(f"Nested repositories: {len(manifest.nested):,}")
     if manifest.git_copy is not None:
         lines.append(
             "git couldn't use the repository when it was saved, so the Archive has a "
@@ -182,8 +267,8 @@ def _in_progress(title: str, found: Mapping[str, list[Operation]]) -> list[str]:
     return _section(title, items)
 
 
-def _set_aside(restoration: Restoration) -> list[str]:
-    set_aside = restoration.set_aside
+def _set_aside(repository: RestoredRepository) -> list[str]:
+    set_aside = repository.set_aside
     if not set_aside or set_aside.directory is None:
         return []
     items = [
@@ -206,7 +291,10 @@ def _set_aside(restoration: Restoration) -> list[str]:
     return [
         *leftovers,
         *_section(
-            "Not in effect, because these can make git run programs", items, whole=True
+            f"{_of_nested(repository)}Not in effect, because these can make git run "
+            "programs",
+            items,
+            whole=True,
         ),
         "",
         f"They are in {_path(set_aside.directory)}.",
@@ -236,11 +324,12 @@ def _absent(checkout: SavedCheckout) -> str:
 def _commits(restoration: Restoration) -> list[str]:
     """The commit that the files of each restored Checkout belong to."""
     items = []
-    for checkout in restoration.manifest.checkouts:
-        place = restoration.places.get(checkout.directory)
-        if place is not None:
-            commit = checkout.head.commit if checkout.head else None
-            items.append(f"{_path(place)}: {commit or 'no known commit'}")
+    for repository in (restoration, *restoration.nested):
+        for checkout in repository.manifest.checkouts:
+            place = repository.places.get(checkout.directory)
+            if place is not None:
+                commit = checkout.head.commit if checkout.head else None
+                items.append(f"{_path(place)}: {commit or 'no known commit'}")
     return items
 
 
@@ -311,11 +400,27 @@ def render_comparison(comparison: Comparison) -> str:
         ),
     ]
     found = _missing_history(comparison)
-    absent = comparison.files.absent
+    not_here = [
+        nested
+        for nested in comparison.nested
+        if not nested.project.is_repository and nested.manifest.has_content
+    ]
+    in_nested = {
+        checkout.directory
+        for nested in comparison.nested
+        for checkout in nested.manifest.checkouts
+    }
+    absent = [path for path in comparison.files.absent if path not in in_nested]
     found += _section(
         "Checkouts that aren't here, so that all of their files count as missing",
         map(display_path, absent),
     )
+    found += _section(
+        "Nested repositories that aren't here. Only what was on no remote is compared",
+        [_describe_absent(nested.manifest) for nested in not_here],
+    )
+    for nested in comparison.nested:
+        found += _missing_history(nested)
     unsaved = group_paths([it.path for it in comparison.unsaved], _MAX_DIFFERENCES)
     private = group_paths([it.path for it in comparison.private], _MAX_DIFFERENCES)
     by_path = {item.path: item for item in comparison.files.differences}
@@ -326,15 +431,17 @@ def render_comparison(comparison: Comparison) -> str:
         ]
         title = f"{title} that are missing or different here"
         found += _section(title, items, whole=True)
-    found += _on_remote(comparison)
+    repositories = [comparison, *comparison.nested]
+    for repository in repositories:
+        found += _on_remote(repository)
     if not found and not comparison.history.base_missing:
         found = ["", "Nothing that is compared is missing or different here."]
     lines += found
     lines += _others(comparison)
     if unsaved or private:
         lines += _restore_command(comparison, sorted({*unsaved, *private}))
-    history = comparison.history
-    if history.refs or history.stashes or history.staged:
+    histories = [repository.history for repository in repositories]
+    if any(it.refs or it.stashes or it.staged for it in histories):
         lines += [
             "",
             "Commits, stashes and staged content need a full restore. `git fetch` can "
@@ -353,10 +460,11 @@ def render_comparison(comparison: Comparison) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _on_remote(comparison: Comparison) -> list[str]:
+def _on_remote(comparison: RepositoryComparison) -> list[str]:
     """Refs that an Archive with only unpushed commits just names."""
     return _section(
-        "Commits that are missing here, but were on a remote. `git fetch` may get them",
+        f"{_where(comparison.manifest)}Commits that are missing here, but were on a "
+        "remote. `git fetch` may get them",
         [
             f"{display_path(name)}: {commit}"
             for name, commit in comparison.history.on_remote.items()
@@ -406,25 +514,61 @@ def _warnings(comparison: Comparison) -> list[str]:
             "The Project here is a shallow clone. Older commits that it lacks can "
             "count as missing."
         )
+    for nested in comparison.nested:
+        lines += _warnings_of_nested(nested)
     return ["", *lines] if lines else []
 
 
-def _missing_history(comparison: Comparison) -> list[str]:
-    history = comparison.history
+def _warnings_of_nested(nested: RepositoryComparison) -> list[str]:
+    history, where = nested.history, _where(nested.manifest)
+    lines = []
+    if nested.manifest.git_copy is not None:
+        lines.append(f"{where}Staged content of the damaged repository isn't compared.")
+    if history.damage is not None:
+        lines.append(
+            f"{where}The damage keeps its commits from being compared: "
+            + printable(history.damage)
+        )
+    if history.is_unrelated:
+        lines.append(
+            f"{where}No commit in the Archive is here. The one here may be another "
+            "repository."
+        )
+    if history.is_shallow and history.commits:
+        lines.append(
+            f"{where}The repository here is a shallow clone. Older commits that it "
+            "lacks can count as missing."
+        )
+    return lines
+
+
+def _where(manifest: Manifest) -> str:
+    """The start of a line about a nested repository of an Archive."""
+    return f"{display_path(manifest.path)}: " if manifest.directory else ""
+
+
+def _describe_absent(manifest: Manifest) -> str:
+    urls = manifest.git.remotes.values() if manifest.git is not None else []
+    remotes = f". Remotes: {', '.join(map(display_path, urls))}" if urls else ""
+    return f"{display_path(manifest.path)}{remotes}"
+
+
+def _missing_history(comparison: RepositoryComparison) -> list[str]:
+    history, where = comparison.history, _where(comparison.manifest)
     refs = [_missing_ref(ref) for ref in history.refs]
     if history.more_refs:
         refs.append(f"and {history.more_refs:,} more, with older commits")
-    title = f"Commits that are missing here ({history.commits:,} in all)"
+    title = f"{where}Commits that are missing here ({history.commits:,} in all)"
     lines = _section(title, refs, whole=True)
     if history.only_remote:
         count = history.only_remote
         lines += [
             "",
-            f"Commits missing here that only remote-tracking branches had: {count:,}. "
-            "`git fetch` may get them.",
+            f"{where}Commits missing here that only remote-tracking branches had: "
+            f"{count:,}. `git fetch` may get them.",
         ]
     lines += _section(
-        "Stashes that are missing here",
+        f"{where}Stashes that are missing here",
         [
             f"stash@{{{number}}}: {_date(int(stash.date.split()[0]))} "
             f"{_shortened(stash.message)}"
@@ -432,12 +576,12 @@ def _missing_history(comparison: Comparison) -> list[str]:
         ],
     )
     lines += _section(
-        "Staged content that is nowhere here, and in none of the files or commits "
-        "listed",
+        f"{where}Staged content that is nowhere here, and in none of the files or "
+        "commits listed",
         map(display_path, history.staged),
     )
     lines += _section(
-        "At commits that aren't here, and that the Archive doesn't have either",
+        f"{where}At commits that aren't here, and that the Archive doesn't have either",
         [f"{display_path(name)}: {of}" for name, of in history.not_saved.items()],
     )
     return lines

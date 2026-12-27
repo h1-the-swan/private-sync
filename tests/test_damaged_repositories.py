@@ -396,7 +396,7 @@ def test_nothing_in_a_damaged_copy_runs_or_leads_elsewhere(
     write(repo / "xgit" / "hooks" / "post-checkout", "#!/bin/sh\n")
     git(repo, "add", "xgit")
     _with_git_path(dot_git / "index")
-    module = dot_git / "modules" / "lib"
+    module = tmp_path / "module.git"
     git(tmp_path, "init", "-q", "--bare", str(module))
     settings = "".join(
         f"[{section}]\n\t{name} = {program}\n"
@@ -426,6 +426,8 @@ def test_nothing_in_a_damaged_copy_runs_or_leads_elsewhere(
         ("worktrees/x/commondir", str(outside)),
         ("worktrees/x/gitdir", str(outside / ".git")),
         ("config.worktree", settings),
+        ("modules/lib/HEAD", (module / "HEAD").read_text()),
+        ("modules/lib/config", (module / "config").read_text()),
     ):
         _add_to_copy(forgery, f"{copy}/{name}", content.encode())
     for name in ("refs/notes", "rebase-merge", "MERGE_MSG", "logs/refs/stash"):

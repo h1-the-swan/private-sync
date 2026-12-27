@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from private_sync.archive import VANISHED, ArchiveName, ArchiveWriter, writing_archive
@@ -16,7 +18,8 @@ from private_sync.backup_record import (
     RESTORE,
     BackedUpFile,
     Backup,
-    checkout_directory,
+    SavedNested,
+    SavedRepository,
     files_size,
     layers_through,
 )
@@ -39,8 +42,15 @@ from private_sync.git_status import GitError
 from private_sync.history import HistoryForm, directory_size
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.manifest import manifest_document
-from private_sync.object_files import PACKED_REFS
+from private_sync.object_files import (
+    OBJECTS,
+    PACKED_REFS,
+    SHALLOW,
+    borrow_objects,
+    object_directories,
+)
 from private_sync.old_archives import delete_old_archives
+from private_sync.parallel import in_parallel
 from private_sync.paths import display_path
 from private_sync.plan import Plan, plan_project
 from private_sync.project import Project, resolve_project
@@ -51,13 +61,14 @@ from private_sync.repo_folder import (
     repo_folder,
 )
 from private_sync.report import format_size
-from private_sync.saved_state import BUNDLE, GIT_DIRECTORY
+from private_sync.saved_state import BUNDLE, GIT_DIRECTORY, NESTED, checkout_directory
 from private_sync.state_saver import save_git_state
 from private_sync.unpushed_history import (
     BundleHeader,
     needed_commits,
     read_bundle_header,
 )
+from private_sync.unpushed_objects import save_unpushed_objects
 
 # What git says if the cache is full, or one of its processes was killed for using too
 # much memory (9) or for making too large a file (25).
@@ -67,6 +78,9 @@ _CANNOT_WRITE = re.compile(
 )
 
 MISSING_CHECKOUT = "missing-checkout"
+
+# How often a history is saved anew because a repository has changed meanwhile.
+_ATTEMPTS = 3
 
 
 class BackupError(Exception):
@@ -144,10 +158,10 @@ def create_backup(
         with exclusive_run(root, outside_of=sources) as run:
             plan = plan_project(project, include_worktrees=include_worktrees)
             _check_size(plan, cut_off, max_size)
-            plan, git, git_files = _save_usable_history(
+            plan, saved = _save_usable_history(
                 plan, cut_off, run.directory, include_worktrees=include_worktrees
             )
-            _check_size(plan, cut_off, max_size, git_files)
+            _check_size(plan, cut_off, max_size, saved)
             databases = databases_left_out(plan, cut_off)
             _check_directory(target)  # All this can take long enough to unmount it.
             with writing_archive(
@@ -158,16 +172,28 @@ def create_backup(
                 before_finishing=before_finishing,
             ) as writer:
                 backup = Backup(
-                    plan,
-                    cut_off,
-                    machine,
-                    include_worktrees,
-                    writer.path,
-                    writer.created,
-                    databases,
-                    git,
+                    plan=plan,
+                    cut_off=cut_off,
+                    machine=machine,
+                    include_worktrees=include_worktrees,
+                    path=writer.path,
+                    created=writer.created,
+                    databases=databases,
+                    git=saved[0].record,
+                    nested=[
+                        SavedNested(
+                            plan=nested,
+                            cut_off=cut_off,
+                            directory=f"{NESTED}/{number}",
+                            git=of_nested.record,
+                        )
+                        for number, (nested, of_nested) in enumerate(
+                            zip(plan.nested, saved[1:], strict=True), start=1
+                        )
+                    ],
                 )
-                _write_content(backup, writer, git_files, run.directory)
+                files = [of_one.files for of_one in saved]
+                _write_content(backup, writer, files, run.directory)
             backup.size = writer.size
             if target.keep is not None and not backup.has_problems:
                 backup.old_archives = delete_old_archives(
@@ -195,9 +221,12 @@ def _check_directory(target: Target) -> None:
 
 
 def _check_size(
-    plan: Plan, cut_off: Layer, max_size: int | None, git_files: Path | None = None
+    plan: Plan,
+    cut_off: Layer,
+    max_size: int | None,
+    saved: Sequence[_SavedHistory] = (),
 ) -> None:
-    """Stop if the content is too large, with that of `git_files` once it is known.
+    """Stop if the content is too large, with that of the history once it is saved.
 
     The estimated size of the history isn't used, because loose objects can take many
     times the space that they need in a bundle.
@@ -207,16 +236,17 @@ def _check_size(
     size = files_size(plan, cut_off)
     includes = ""
     includes_history = HISTORY in layers_through(cut_off)
-    history = None
-    if git_files is not None:
-        history = directory_size(git_files)
-    elif plan.git_error is not None and includes_history:
-        history = plan.history_size
-    if history is not None:
+    repositories = [it for it in (plan, *plan.nested) if it.project.is_repository]
+    if includes_history and repositories:
+        # That of a repository that git can't use is known from the start.
+        history = sum(
+            it.history_size or 0 for it in repositories if it.git_error is not None
+        )
+        history += sum(directory_size(it.files) for it in saved if it.files)
         size += history
         includes = f", of which the history takes {format_size(history)}"
-    elif plan.project.is_repository and includes_history:
-        includes = ", not counting the history"
+        if not saved and any(it.git_error is None for it in repositories):
+            includes = ", not counting all of the history"
     if size > max_size:
         raise BackupError(
             f"the content up to {cut_off.name} has {format_size(size)} ({size:,} "
@@ -226,35 +256,66 @@ def _check_size(
         )
 
 
+@dataclass
+class _SavedHistory:
+    """What git knows about a repository, and a directory with the files that hold it.
+    Both are None for a plain directory, and for a repository that git can't use."""
+
+    record: GitRecord | None = None
+    files: Path | None = None
+
+
 def _save_usable_history(
     plan: Plan, cut_off: Layer, temporary: Path, *, include_worktrees: bool
-) -> tuple[Plan, GitRecord | None, Path | None]:
-    """The same as `_save_history`, with the plan to go on with.
+) -> tuple[Plan, list[_SavedHistory]]:
+    """Save the history of the Project and of each nested repository, in this order.
 
-    If git fails, the Project may have changed since it was planned, so this tries once
-    more with a new plan. After that, git can't use the repository.
+    If git fails, the repository may have changed since it was planned, so this tries
+    once more with a new plan, which is part of the result. After that, git can't use
+    the repository.
     """
-    error = plan.git_error
-    for attempt in ("first", "second"):
-        if error is not None:
+    errors: dict[Path, GitError] = {}
+    failed: set[Path] = set()
+    for attempt in itertools.count(1):
+        directory = temporary / str(attempt)
+        found = _save_histories(plan, cut_off, directory)
+        failures = {
+            repository.project.git_directory: saved
+            for repository, saved in zip((plan, *plan.nested), found, strict=True)
+            if isinstance(saved, GitError)
+        }
+        if not failures:
             break
-        directory = temporary / attempt
-        directory.mkdir()
-        try:
-            return plan, *_save_history(plan, cut_off, directory)
-        except GitError as exc:
-            shutil.rmtree(directory)
-            if not _is_about_repository(exc):
-                raise BackupError(f"can't save the git history: {exc}") from exc
-            error = exc if attempt == "second" else None
+        shutil.rmtree(directory)
+        for git_directory, error in failures.items():
+            if not _is_about_repository(error):
+                raise BackupError(f"can't save the git history: {error}") from error
+            assert git_directory is not None
+            if git_directory in failed or attempt >= _ATTEMPTS:
+                errors[git_directory] = error
+            failed.add(git_directory)
         plan = plan_project(
             plan.project,
             rules=plan.rules,
             include_worktrees=include_worktrees,
-            git_error=error,
+            git_errors=errors,
         )
-        error = plan.git_error
-    return plan, None, None
+    return plan, [saved for saved in found if isinstance(saved, _SavedHistory)]
+
+
+def _save_histories(
+    plan: Plan, cut_off: Layer, temporary: Path
+) -> list[_SavedHistory | GitError]:
+    def save(item: tuple[int, Plan]) -> _SavedHistory | GitError:
+        number, repository = item
+        directory = temporary / str(number)
+        directory.mkdir(parents=True)
+        try:
+            return _save_history(repository, cut_off, directory)
+        except GitError as exc:
+            return exc
+
+    return in_parallel(save, enumerate((plan, *plan.nested)))
 
 
 def _is_about_repository(error: GitError) -> bool:
@@ -263,63 +324,88 @@ def _is_about_repository(error: GitError) -> bool:
     return not was_ended and not _CANNOT_WRITE.search(str(error))
 
 
-def _save_history(
-    plan: Plan, cut_off: Layer, temporary: Path
-) -> tuple[GitRecord | None, Path | None]:
-    """What git knows, and a directory with the files that hold it. Raises GitError."""
-    if not plan.project.is_repository:
-        return None, None
+def _save_history(plan: Plan, cut_off: Layer, temporary: Path) -> _SavedHistory:
+    """Raises GitError."""
+    if not plan.project.is_repository or plan.git_error is not None:
+        return _SavedHistory()
     includes_history = HISTORY in layers_through(cut_off)
     try:
         record = read_git_record(plan.project)
         if not includes_history:
-            return record, None
+            return _SavedHistory(record)
         repository, git_files = temporary / "history.git", temporary / GIT_DIRECTORY
         written = temporary / "written.git"
-        record.only_unpushed = plan.history_form is HistoryForm.UNPUSHED_COMMITS
         create_borrowing_repository(plan.project, record, repository, written)
         git_files.mkdir()
         save_git_state(plan, record, repository, written, git_files)
+        if plan.history_form is HistoryForm.UNPUSHED_OBJECTS:
+            smaller = _save_only_unpushed(plan, record, repository, written, git_files)
+            if smaller is not None:
+                return _SavedHistory(smaller, git_files)
+        record.only_unpushed = plan.history_form is HistoryForm.UNPUSHED_COMMITS
         if record.is_incomplete:
             project = plan.project
             save_object_files(project, record, repository, written, git_files)
         else:
-            bundle = temporary / BUNDLE
-            header = BundleHeader()
-            if create_bundle(repository, record, bundle):
-                check_bundle(bundle, record, temporary / "check.git", repository)
-                header = read_bundle_header(bundle)
-            if record.only_unpushed:
-                needed = needed_commits(record.refs, record.required_refs, header)
-                record.builds_on = sorted(needed.required)
-                # A bundle leaves out the refs that lead to nothing else.
-                (git_files / PACKED_REFS).write_bytes(packed_refs(record))
-        return record, git_files
+            _save_bundle(record, repository, temporary)
+        return _SavedHistory(record, git_files)
     except GitError:
         if not includes_history:
-            return None, None  # The record would only add details to the documents.
+            # The record would only add details to the documents.
+            return _SavedHistory()
         raise
 
 
+def _save_only_unpushed(
+    plan: Plan, record: GitRecord, repository: Path, written: Path, git_files: Path
+) -> GitRecord | None:
+    """Save the unpushed commits of a nested repository. Returns None if the Archive
+    needs all of its history."""
+    try:
+        saved = save_unpushed_objects(plan.project, record, repository, git_files)
+    except GitError:
+        # It may lack a part of the history that a copy of its files does without.
+        saved = None
+    if saved is None:  # Leave no trace of the attempt.
+        shutil.rmtree(git_files / OBJECTS, ignore_errors=True)
+        for name in (SHALLOW, PACKED_REFS):
+            (git_files / name).unlink(missing_ok=True)
+        (repository / SHALLOW).unlink(missing_ok=True)
+        assert plan.project.git_directory is not None
+        sources = object_directories(plan.project.git_directory)
+        borrow_objects(repository, [*sources, written / OBJECTS])
+    return saved
+
+
+def _save_bundle(record: GitRecord, repository: Path, temporary: Path) -> None:
+    bundle = temporary / BUNDLE
+    header = BundleHeader()
+    if create_bundle(repository, record, bundle):
+        check_bundle(bundle, record, temporary / "check.git", repository)
+        header = read_bundle_header(bundle)
+    if record.only_unpushed:
+        needed = needed_commits(record.refs, record.required_refs, header)
+        record.builds_on = sorted(needed.required)
+        # A bundle leaves out the refs that lead to nothing else.
+        refs = temporary / GIT_DIRECTORY / PACKED_REFS
+        refs.write_bytes(packed_refs(record))
+
+
 def _write_content(
-    backup: Backup, writer: ArchiveWriter, git_files: Path | None, temporary: Path
+    backup: Backup,
+    writer: ArchiveWriter,
+    git_files: Sequence[Path | None],
+    temporary: Path,
 ) -> None:
+    """`git_files` has the directory with those of the Project, and of each nested
+    repository."""
     plan = backup.plan
-    if plan.git_error is not None and backup.includes_history:
-        git_directory = plan.project.git_directory
-        assert git_directory is not None
-        copy = GitDirectoryCopy(git_failure(plan.git_error).message)
-        backup.git_copy = copy
-        others = plan.project.separate_directories
-        plan.problems += save_git_directory(
-            git_directory, others, copy, writer, temporary
-        )
-    if git_files is not None:
-        for name in _files_below(git_files):
-            result = writer.copy(git_files, name, GIT_DIRECTORY)
-            if result.notice is not None or result.saved is None:
-                raise BackupError(f"the copy of {name} {result.notice.message}")
-            backup.git_files[f"{GIT_DIRECTORY}/{name}"] = result.saved
+    apart = [nested.project.separate_directories for nested in plan.nested]
+    others = [*plan.project.separate_directories, *itertools.chain(*apart)]
+    others += [nested.project.git_directory for nested in plan.nested]
+    repositories = (backup, *backup.nested)
+    for number, (saved, files) in enumerate(zip(repositories, git_files, strict=True)):
+        _write_git(saved, writer, files, others, temporary / f"copy-{number}")
     writer.add_document(RESTORE, restore_document(backup))
     for scan in backup.plan.checkouts:
         directory = checkout_directory(scan.worktree)
@@ -335,8 +421,45 @@ def _write_content(
             message = "its directory went away while it was being saved"
             backup.problems.append((scan, Notice(MISSING_CHECKOUT, "", message)))
         _add_notices(backup, scan)
+    backup.problems += plan.nested_notices(lambda nested: nested.problems)
+    backup.notes += plan.nested_notices(lambda nested: nested.project.notes)
     writer.add_document(NOT_INCLUDED, not_included_document(backup))
     writer.add_document(MANIFEST, manifest_document(backup))
+
+
+def _write_git(
+    saved: SavedRepository,
+    writer: ArchiveWriter,
+    git_files: Path | None,
+    others: Collection[Path],
+    temporary: Path,
+) -> None:
+    """Write what the Archive has of one repository beside the files in Checkouts.
+
+    `others` are directories that are saved as something else.
+    """
+    plan = saved.plan
+    if plan.git_error is not None and saved.includes_history:
+        git_directory = plan.project.git_directory
+        assert git_directory is not None
+        copy = GitDirectoryCopy(git_failure(plan.git_error).message)
+        saved.git_copy = copy
+        temporary.mkdir()
+        plan.problems += save_git_directory(
+            git_directory,
+            [path for path in others if path != git_directory],
+            copy,
+            writer,
+            temporary,
+            saved.directory,
+        )
+    if git_files is not None:
+        into = "/".join(filter(None, (saved.directory, GIT_DIRECTORY)))
+        for name in _files_below(git_files):
+            result = writer.copy(git_files, name, into)
+            if result.notice is not None or result.saved is None:
+                raise BackupError(f"the copy of {name} {result.notice.message}")
+            saved.git_files[f"{GIT_DIRECTORY}/{name}"] = result.saved
 
 
 def _files_below(directory: Path) -> list[str]:

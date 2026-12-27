@@ -12,13 +12,14 @@ from private_sync.archive import SavedFile
 from private_sync.backup_record import (
     BackedUpFile,
     Backup,
-    checkout_directory,
+    SavedNested,
+    SavedRepository,
 )
 from private_sync.checkout import Notice
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import ASSIGNMENT_RULES_VERSION
-from private_sync.saved_state import BUNDLE
+from private_sync.saved_state import BUNDLE, checkout_directory
 
 # Raise the first number for a change that readers of older manifests can't handle.
 SCHEMA_VERSION = "1.0"
@@ -30,26 +31,26 @@ def manifest_document(backup: Backup) -> str:
 
 
 def _manifest(backup: Backup) -> dict:
-    project = backup.plan.project
     return {
         "schema_version": SCHEMA_VERSION,
         "private_sync_version": __version__,
         "assignment_rules_version": ASSIGNMENT_RULES_VERSION,
         "created": backup.created.isoformat().replace("+00:00", "Z"),
         "machine": backup.machine,
-        "project": {
-            "name": project.root.name,
-            "path": str(project.root),
-            "kind": project.kind,
-            "git_directory": project.git_directory and str(project.git_directory),
-        },
+        "project": _project(backup, backup.plan.project.root.name),
         "cut_off": backup.cut_off.name,
         "layers": [layer.name for layer in backup.layers],
         "includes_worktrees": backup.include_worktrees,
         "rules": backup.plan.rules.text,
-        "checkouts": _checkouts(backup),
-        "git": _git(backup, backup.git) if backup.git is not None else None,
-        "git_directory_copy": _git_copy(backup.git_copy),
+        **_repository(backup),
+        "nested_repositories": [
+            {
+                "directory": nested.directory,
+                "project": _project(nested, nested.plan.name),
+                **_repository(nested),
+            }
+            for nested in backup.nested
+        ],
         "files": [_file(file) for file in backup.files if file.result.saved],
         "problems": [
             *(_notice(None, problem) for problem in backup.plan.problems),
@@ -59,7 +60,7 @@ def _manifest(backup: Backup) -> dict:
             ),
         ],
         "notes": [
-            *(_notice(None, note) for note in project.notes),
+            *(_notice(None, note) for note in backup.plan.project.notes),
             *(
                 _notice(checkout_directory(scan.worktree), note)
                 for scan, note in backup.notes
@@ -68,10 +69,28 @@ def _manifest(backup: Backup) -> dict:
     }
 
 
-def _checkouts(backup: Backup) -> list[dict]:
+def _project(saved: SavedRepository, name: str) -> dict:
+    project = saved.plan.project
+    return {
+        "name": name,
+        "path": str(project.root),
+        "kind": project.kind,
+        "git_directory": project.git_directory and str(project.git_directory),
+    }
+
+
+def _repository(saved: SavedRepository) -> dict:
+    return {
+        "checkouts": _checkouts(saved),
+        "git": _git(saved, saved.git) if saved.git is not None else None,
+        "git_directory_copy": _git_copy(saved.git_copy),
+    }
+
+
+def _checkouts(backup: SavedRepository) -> list[dict]:
     """Every Checkout git knows of, also those whose files aren't in the Archive."""
     project = backup.plan.project
-    included = {scan.worktree for scan in backup.plan.checkouts}
+    included = {scan.worktree: scan.directory for scan in backup.plan.checkouts}
     found = [
         *((item.worktree, item.path, "included") for item in project.checkouts),
         *((item.worktree, item.path, "missing") for item in project.missing),
@@ -80,6 +99,9 @@ def _checkouts(backup: Backup) -> list[dict]:
     for worktree, path, state in sorted(found, key=lambda item: item[0] or ""):
         if state == "included" and worktree not in included:
             state = "left-out"
+        directory = checkout_directory(worktree)
+        if isinstance(backup, SavedNested):
+            directory = included.get(worktree)
         head = None
         refs: list[ExtraRef] = []
         if backup.git is not None:
@@ -88,7 +110,7 @@ def _checkouts(backup: Backup) -> list[dict]:
             head = backup.git.head if worktree is None else heads.get(worktree)
         checkouts.append(
             {
-                "directory": checkout_directory(worktree),
+                "directory": directory,
                 "worktree": worktree,
                 "path": None if path is None else str(path),
                 "state": state,
@@ -106,7 +128,7 @@ def _checkouts(backup: Backup) -> list[dict]:
     return checkouts
 
 
-def _git(backup: Backup, git: GitRecord) -> dict:
+def _git(backup: SavedRepository, git: GitRecord) -> dict:
     bundle = backup.bundle
     return {
         "object_format": git.object_format,
@@ -124,6 +146,8 @@ def _git(backup: Backup, git: GitRecord) -> dict:
         "is_shallow": git.is_shallow,
         "is_partial": git.is_partial,
         "only_unpushed": git.only_unpushed,
+        "leaves_out_pushed": git.leaves_out_pushed,
+        "promisors": git.promisors,
         "bundle": bundle
         and {"path": BUNDLE, "size": bundle.size, "sha256": bundle.sha256},
         "files": _git_files(

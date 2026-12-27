@@ -35,7 +35,7 @@ from private_sync.git_status import (
 )
 from private_sync.layers import GitState
 from private_sync.paths import display_path
-from private_sync.plan import Plan
+from private_sync.plan import NestedPlan, Plan
 from private_sync.saved_state import (
     ASSUME_UNCHANGED,
     ATTRIBUTES,
@@ -139,6 +139,9 @@ class _StateSaver:
         if not source.is_file():
             return
         settings, changed = without_secrets(read_settings(source))
+        if isinstance(self._plan, NestedPlan):
+            # It leads from the git directory of a submodule to where that was.
+            settings = [it for it in settings if it.key != "core.worktree"]
         write_settings(self._new(name), settings)
         self._secrets.update(changed)
         if name == CONFIG:
@@ -257,16 +260,18 @@ class _CheckoutSaver:
         )
         if self._scan is None:
             return
+        modes = {entry.path: entry.mode for entry in entries}
         self._write(
             FILTERED,
             (
                 file.path
                 for file in self._scan.files
                 if file.facts.git_state is GitState.FILTERED
+                # The others belong to nested repositories.
+                and file.path in modes
             ),
         )
         saved = {file.path for file in self._scan.files}
-        modes = {entry.path: entry.mode for entry in entries}
         is_on_disk = _DiskLookup(self._scan.root)
         self._write(
             NOT_ON_DISK,

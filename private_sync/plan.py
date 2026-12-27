@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from private_sync.archive_reader import is_git_name
 from private_sync.checkout import (
     GIT_FAILED,
     CheckoutScan,
     Notice,
     git_failure,
-    scan_checkout,
 )
 from private_sync.config import ConfigError, load_project_settings
 from private_sync.git_directory_copy import git_directory_size
-from private_sync.git_history import read_git_record
+from private_sync.git_history import GitRecord, try_git_record
 from private_sync.git_status import GitError
 from private_sync.history import (
     HistoryForm,
@@ -23,12 +25,26 @@ from private_sync.history import (
     estimate_history_size,
     history_form,
 )
-from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.layers import HISTORY, LAYERS, GitState, Layer
+from private_sync.nested import (
+    NestedCheckout,
+    scan_with_nested,
+    submodule_git_directories,
+)
 from private_sync.old_ignore_file import unused_file_message
+from private_sync.parallel import in_parallel
 from private_sync.paths import display_path
-from private_sync.project import MissingCheckout, Project, resolve_project
+from private_sync.project import (
+    OUTSIDE_CHECKOUTS,
+    UNLISTED_CHECKOUT,
+    MissingCheckout,
+    Project,
+    ProjectError,
+    combine_projects,
+    resolve_project,
+)
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
-from private_sync.saved_state import GIT_STATE
+from private_sync.saved_state import GIT_STATE, checkout_directory
 from private_sync.user_directories import config_file
 
 MISSING_WORKTREE = "missing-worktree"
@@ -37,6 +53,7 @@ UNUSED_IGNORE_FILE = "unused-ignore-file"
 CONFIG_UNUSABLE = "config-unusable"
 ONLY_UNPUSHED = "only-unpushed-commits"
 SETTING_UNUSED = "setting-without-effect"
+OUTSIDE_PROJECT = "nested-checkout-outside"
 
 
 @dataclass(frozen=True)
@@ -63,6 +80,10 @@ class Plan:
     read staged content in one that it can use. `unpushed_commits` is None if git
     couldn't count them. `problems` are about the Project as a whole, and each Checkout
     has its own as well.
+
+    `record` is what git knew of the repository when it was planned.
+    `nested` are the repositories inside the Checkouts. The files of those are among the
+    ones of the Checkout around them, while their history comes on top.
     """
 
     project: Project
@@ -75,10 +96,36 @@ class Plan:
     only_unpushed: bool = False
     unpushed_commits: int | None = None
     problems: list[Notice] = field(default_factory=list)
+    record: GitRecord | None = None
+    nested: list[NestedPlan] = field(default_factory=list)
 
     @property
     def has_problems(self) -> bool:
-        return bool(self.problems) or any(scan.problems for scan in self.checkouts)
+        return bool(self.problems or self.checkout_problems)
+
+    @property
+    def checkout_problems(self) -> list[tuple[CheckoutScan, Notice]]:
+        """The problems of single Checkouts, and those of nested repositories."""
+        found = [(scan, it) for scan in self.checkouts for it in scan.problems]
+        return found + list(self.nested_notices(lambda plan: plan.problems))
+
+    @property
+    def checkout_notes(self) -> list[tuple[CheckoutScan, Notice]]:
+        found = [(scan, it) for scan in self.checkouts for it in scan.notes]
+        return found + list(self.nested_notices(lambda plan: plan.project.notes))
+
+    def nested_notices(
+        self, read: Callable[[Plan], list[Notice]]
+    ) -> Iterator[tuple[CheckoutScan, Notice]]:
+        """What concerns a nested repository as a whole, by its place."""
+        for plan in self.nested:
+            for notice in read(plan):
+                yield plan.outer, replace(notice, path=plan.path)
+
+    @property
+    def size_of_all_history(self) -> int:
+        """The estimate for this repository and all nested ones, in bytes."""
+        return sum(plan.history_size or 0 for plan in (self, *self.nested))
 
     @property
     def checkouts_not_looked_at(self) -> int:
@@ -89,7 +136,7 @@ class Plan:
 
     def layer_totals(self) -> list[LayerTotal]:
         files: Counter[str] = Counter()
-        sizes: Counter[str] = Counter({HISTORY.name: self.history_size or 0})
+        sizes: Counter[str] = Counter({HISTORY.name: self.size_of_all_history})
         for scan in self.checkouts:
             for file in scan.files:
                 name = file.assignment.layer
@@ -106,18 +153,48 @@ class Plan:
         return totals
 
 
+@dataclass
+class NestedPlan(Plan):
+    """The history of a nested repository, and its Checkouts by themselves.
+
+    `outer` is the Checkout of the Project that it is in, and `path` the place there.
+    One without a Checkout is what git keeps of a submodule that isn't checked out, or a
+    bare repository.
+    """
+
+    outer: CheckoutScan = field(kw_only=True)
+    path: str = field(kw_only=True)
+
+    @property
+    def name(self) -> str:
+        """The name of its directory, or one that a directory can have."""
+        name = os.path.basename(self.path)
+        return "repository" if is_git_name(name) or name == ".." else name
+
+    @property
+    def has_remote(self) -> bool:
+        """Whether an Archive leaves out what is on a remote."""
+        return self.history_form is HistoryForm.UNPUSHED_OBJECTS
+
+    @property
+    def may_be_only_here(self) -> bool:
+        """Whether its git directory has anything that isn't known to be on a remote."""
+        return not self.has_remote or bool(self.unpushed_commits or self.history_size)
+
+
 def plan_project(
     path: Path | Project,
     *,
     rules: Rules | None = None,
     include_worktrees: bool = True,
-    git_error: GitError | None = None,
+    git_errors: Mapping[Path, GitError] = {},
 ) -> Plan:
     """Plan a backup of a Project, or of the one that a path belongs to.
 
     `rules` take the place of the Project's own. Without `include_worktrees`, the files
     of linked worktrees are left out, but the history still covers their commits and
-    staged content. With `git_error`, the repository counts as one that git can't use.
+    staged content. `git_errors` are for repositories that count as ones that git can't
+    use, by their git directory.
 
     Raises ProjectError if `path` can't be read at all, and RulesError if the Rules
     can't be used. Anything less is a problem in the plan.
@@ -134,25 +211,169 @@ def plan_project(
     problems = [*project.problems, *map(_missing_checkout, missing)]
     plan = Plan(project, rules, [], problems=problems)
     plan.only_unpushed = _only_unpushed(project)
-    _add_history(plan, git_error)
+    _add_history(plan, git_errors)
     _add_note_on_history(plan)
-    plan.checkouts = [
-        scan_checkout(
+    found: list[tuple[CheckoutScan, NestedCheckout]] = []
+    for checkout in project.checkouts:
+        if checkout.worktree is not None and not include_worktrees:
+            continue
+        full = scan_with_nested(
             checkout.path,
             rules,
+            directory=checkout_directory(checkout.worktree),
             worktree=checkout.worktree,
             leave_out=project.separate_directories,
-            asks_git=plan.git_error is None,
+            without_git=None if plan.git_error is None else GitState.NO_GIT,
         )
-        for checkout in project.checkouts
-        if include_worktrees or checkout.worktree is None
-    ]
+        plan.checkouts.append(full.scan)
+        found += [(full.scan, nested) for nested in full.nested]
     if plan.index_error is not None and not any(
         scan.git_failed for scan in plan.checkouts
     ):
-        message = f"staged content isn't saved: {plan.index_error}"
-        plan.problems.append(Notice(GIT_STATE, "", message))
+        plan.problems.append(_index_not_saved(plan.index_error))
+    plan.nested = _plan_nested(plan, found, git_errors)
     return plan
+
+
+def _index_not_saved(error: GitError) -> Notice:
+    return Notice(GIT_STATE, "", f"staged content isn't saved: {error}")
+
+
+# Nested repositories.
+
+
+def _plan_nested(
+    plan: Plan,
+    found: list[tuple[CheckoutScan, NestedCheckout]],
+    git_errors: Mapping[Path, GitError],
+) -> list[NestedPlan]:
+    """Plan each nested repository once, and the submodules that aren't checked out."""
+    groups: dict[Path, list[tuple[CheckoutScan, NestedCheckout]]] = {}
+    for scan, nested in found:
+        git_directory = nested.project.git_directory
+        # A worktree of the Project itself can be here if it was moved.
+        if git_directory is not None and git_directory != plan.project.git_directory:
+            groups.setdefault(git_directory, []).append((scan, nested))
+    plans = [_nested_plan(plan.rules, group) for group in groups.values()]
+
+    to_search = [plan, *plans]
+    known = set(groups)
+    while to_search:
+        absent = [
+            found
+            for around in to_search
+            for found in _submodules_without_checkout(plan, around, known)
+        ]
+        known |= {item.project.root for item in absent}
+        plans += absent
+        to_search = absent
+    in_parallel(lambda nested: _add_history(nested, git_errors), plans)
+    for nested in plans:
+        if nested.index_error is not None and not any(
+            scan.git_failed for scan in nested.checkouts
+        ):
+            nested.problems.append(_index_not_saved(nested.index_error))
+    kept = [
+        nested
+        for nested in plans
+        if nested.project.root not in known - set(groups) or nested.may_be_only_here
+    ]
+    return sorted(kept, key=lambda nested: (nested.outer.worktree or "", nested.path))
+
+
+def _nested_plan(
+    rules: Rules, group: list[tuple[CheckoutScan, NestedCheckout]]
+) -> NestedPlan:
+    """The plan of a repository from its Checkouts inside the Project."""
+    project = combine_projects([nested.project for _, nested in group])
+    scans = [nested.scan for _, nested in group if nested.scan and nested.is_known]
+    inside = {scan.worktree for scan in scans}
+    is_bare_here = any(nested.scan is None for _, nested in group)
+    outer, place = next(
+        ((scan, it) for scan, it in group if it.scan and it.scan.worktree is None),
+        group[0],
+    )
+    notes = [note for note in project.notes if note.code != OUTSIDE_CHECKOUTS]
+    if project.main is not None and None not in inside:
+        notes.append(_outside(project.main.path, "main checkout"))
+    notes += [
+        _outside(item.path, f"worktree {display_path(item.worktree or '')}")
+        for item in project.worktrees
+        if item.worktree not in inside
+    ]
+    problems = [it for it in project.problems if it.code != UNLISTED_CHECKOUT]
+    problems += [
+        _missing_checkout(item) for item in project.missing if item.worktree is not None
+    ]
+    if None not in inside and not (is_bare_here or project.is_bare):
+        assert project.git_directory is not None
+        project = _without_main(project, project.git_directory)
+    project.notes = notes
+    plan = NestedPlan(
+        project, rules, scans, problems=problems, outer=outer, path=place.path
+    )
+    return plan
+
+
+def _outside(path: Path, what: str) -> Notice:
+    message = (
+        f"its {what} is outside of the Project, in {display_path(str(path))}. The "
+        "files there aren't saved"
+    )
+    return Notice(OUTSIDE_PROJECT, "", message)
+
+
+def _without_main(project: Project, git_directory: Path) -> Project:
+    """The same repository as a bare one, because its main checkout isn't here."""
+    missing = [item for item in project.missing if item.worktree is not None]
+    return replace(project, root=git_directory, main=None, missing=missing)
+
+
+def _submodules_without_checkout(
+    plan: Plan, around: Plan, known: Collection[Path]
+) -> Iterator[NestedPlan]:
+    """What a repository still has of submodules that aren't checked out here."""
+    source = around.project.git_directory
+    if source is None or not plan.checkouts:
+        return
+    for directory in submodule_git_directories(source):
+        if directory in known:
+            continue
+        try:
+            project = resolve_project(directory)
+        except ProjectError:
+            continue
+        outer = _checkout_around(plan, around, directory)
+        was_at = project.main or next(
+            (item for item in project.missing if item.worktree is None), None
+        )
+        if was_at is not None and _is_left_out(plan, was_at.path):
+            continue
+        project = _without_main(project, directory)
+        path = os.path.relpath(directory, outer.root)
+        yield NestedPlan(project, plan.rules, [], outer=outer, path=path)
+
+
+def _checkout_around(plan: Plan, around: Plan, directory: Path) -> CheckoutScan:
+    """The Checkout of the Project that a submodule was in, or else the first one."""
+    if isinstance(around, NestedPlan):
+        return around.outer
+    parts = directory.relative_to(around.project.git_directory or directory).parts
+    worktree = parts[1] if parts[:1] == ("worktrees",) else None
+    return next(
+        (scan for scan in plan.checkouts if scan.worktree == worktree),
+        plan.checkouts[0],
+    )
+
+
+def _is_left_out(plan: Plan, path: Path | None) -> bool:
+    """Whether a Rule says `never` about a path in a Checkout."""
+    for scan in plan.checkouts:
+        if path is not None and scan.root in path.parents:
+            inside = str(path.relative_to(scan.root))
+            rule = plan.rules.match(inside, is_directory=True)
+            return rule is not None and rule.layer is None
+    return False
 
 
 def unused_ignore_file(directory: Path) -> list[Notice]:
@@ -171,17 +392,6 @@ def _missing_checkout(checkout: MissingCheckout) -> Notice:
     name = display_path(checkout.worktree)
     message = f"missing worktree {name}{where}: {reason}"
     return Notice(MISSING_WORKTREE, "", message)
-
-
-def find_git_error(project: Project) -> GitError | None:
-    """What git says if it can't use a repository, without a search for lost objects."""
-    if project.git_directory is None or project.git_error is not None:
-        return project.git_error
-    try:
-        read_git_record(project)
-    except GitError as exc:
-        return exc
-    return None
 
 
 def _only_unpushed(project: Project) -> bool:
@@ -219,16 +429,22 @@ def _add_note(project: Project, note: Notice) -> None:
         project.notes.append(note)
 
 
-def _add_history(plan: Plan, git_error: GitError | None) -> None:
+def _add_history(plan: Plan, git_errors: Mapping[Path, GitError]) -> None:
     project = plan.project
     git_directory = project.git_directory
     if git_directory is None:
         return
-    git_error = git_error or find_git_error(project)
-    if git_error is None:
+    record = plan.record or try_git_record(project)
+    git_error = git_errors.get(git_directory) or project.git_error
+    if git_error is None and record is not None:
         try:
-            form = history_form(git_directory, only_unpushed=plan.only_unpushed)
-            size, index_error = estimate_history_size(git_directory, form)
+            form = history_form(
+                record,
+                only_unpushed=plan.only_unpushed,
+                is_nested=isinstance(plan, NestedPlan),
+            )
+            size, index_error = estimate_history_size(git_directory, record, form)
+            plan.record = record
             plan.unpushed_commits = count_unpushed_commits(git_directory)
             plan.history_form, plan.history_size = form, size
             plan.index_error = index_error

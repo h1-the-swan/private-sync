@@ -7,6 +7,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from private_sync.archive import SavedFile
 from private_sync.git_status import run_git
 from private_sync.manifest_reader import Manifest
 
@@ -31,21 +32,23 @@ def restore_links(
     manifest: Manifest,
     places: Mapping[str, Path],
     moves: Mapping[str, Path],
+    links: RestoredLinks,
     *,
     has_index: bool,
-) -> RestoredLinks:
-    """Repoint absolute symlinks into the Project. Symlinks are never followed.
+) -> None:
+    """Repoint absolute symlinks into the Project, and add to `links` what it found.
+    Symlinks are never followed.
 
     `places` maps the directory of each restored Checkout in the Archive to its new
     path, and `moves` old directories of the Project to new ones. Without an index, no
     file comes from the git history. Raises GitError and OSError.
     """
-    links = RestoredLinks()
-    old_paths = {item.directory: item.path for item in manifest.checkouts}
-    for directory, place in places.items():
-        old_root = old_paths[directory]
-        assert old_root is not None
-        for path, is_committed in _symlinks(manifest, directory, place, has_index):
+    for checkout in manifest.checkouts:
+        place, old_root = places.get(checkout.directory), checkout.path
+        if place is None or old_root is None:
+            continue
+        saved = manifest.files_of(checkout)
+        for path, is_committed in _symlinks(saved, place, has_index):
             new = place / path
             target = os.readlink(new)
             old_directory = os.path.dirname(os.path.join(old_root, path))
@@ -62,24 +65,22 @@ def restore_links(
             else:
                 _repoint(new, now + "/" * target.endswith("/"))
                 links.repointed += 1
-    return links
 
 
 def _symlinks(
-    manifest: Manifest, directory: str, place: Path, has_index: bool
+    files: Mapping[str, SavedFile], place: Path, has_index: bool
 ) -> Iterator[tuple[str, bool]]:
     """The paths of the symlinks in a Checkout, and whether git has them like this."""
-    prefix = f"{directory}/"
-    for name, saved in manifest.files.items():
-        if saved.target is not None and name.startswith(prefix):
-            yield name.removeprefix(prefix), False
+    for path, saved in files.items():
+        if saved.target is not None:
+            yield path, False
     if not has_index:
         return
     entries = run_git(place, "ls-files", "--stage", "-z", isolated=True).split("\0")
     for entry in filter(None, entries):
         details, _, path = entry.partition("\t")
         is_link = details.startswith("120000 ") and (place / path).is_symlink()
-        if is_link and prefix + path not in manifest.files:
+        if is_link and path not in files:
             yield path, True
 
 

@@ -9,7 +9,6 @@ from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 
 from private_sync.checkout import (
-    NESTED_REPOSITORY,
     UNREADABLE,
     CheckoutScan,
 )
@@ -17,6 +16,7 @@ from private_sync.contents import CheckoutContents, Content
 from private_sync.ignored_content import walk_ignored
 from private_sync.layers import EXTRAS, LAYERS, NEVER, is_unsaved
 from private_sync.paths import display_path
+from private_sync.plan import NestedPlan
 from private_sync.rules import Rules, exact_pattern
 from private_sync.sampling import sample_files
 
@@ -200,8 +200,11 @@ def add_suggestions(
     checkouts: list[CheckoutContents],
     rules: Rules,
     separate_directories: Collection[str],
+    nested: Collection[NestedPlan],
 ) -> None:
     """Suggest Rules for an item, or say why not.
+
+    `nested` are the nested repositories of the plan.
 
     `separate_directories` is as for `walk_ignored`.
     """
@@ -241,7 +244,7 @@ def add_suggestions(
                     needs_confirmation=False,
                 )
             )
-    withheld = _reason_to_keep(item)
+    withheld = _reason_to_keep(item, nested)
     if withheld is not None:
         item.withheld.append(withheld)
     else:
@@ -285,7 +288,7 @@ def _savings(
     return tuple(savings)
 
 
-def _reason_to_keep(item: LargeItem) -> Withheld | None:
+def _reason_to_keep(item: LargeItem, nested: Collection[NestedPlan]) -> Withheld | None:
     """Why the item may hold work that isn't saved anywhere else, or None."""
     if any(
         is_unsaved(content.file.facts, content.file.assignment)
@@ -297,15 +300,18 @@ def _reason_to_keep(item: LargeItem) -> Withheld | None:
             reason = "it may hold unsaved content, because git failed"
             return Withheld(LEAVE_OUT, GIT_STATE_UNKNOWN, reason)
         for problem in checkout.scan.problems:
-            path = display_path(problem.path)
-            if problem.code == NESTED_REPOSITORY:
-                nested = f"{problem.path}/"
-                if _is_matched(nested, item.path) or item.path.startswith(nested):
-                    reason = f"the nested repository {path} may hold unsaved content"
-                    return Withheld(LEAVE_OUT, HOLDS_NESTED_REPOSITORY, reason)
             if problem.code == UNREADABLE and _is_matched(problem.path, item.path):
+                path = display_path(problem.path)
                 reason = f"{path} can't be read, and may hold unsaved content"
                 return Withheld(LEAVE_OUT, HOLDS_UNREADABLE, reason)
+    scans = [checkout.scan for checkout, _ in item.contents]
+    for repository in nested:
+        # `never` would leave out its history as well.
+        is_inside = _is_matched(f"{repository.path}/", item.path)
+        if is_inside and repository.outer in scans and repository.may_be_only_here:
+            path = display_path(repository.path)
+            reason = f"the nested repository {path} has history that is on no remote"
+            return Withheld(LEAVE_OUT, HOLDS_NESTED_REPOSITORY, reason)
     return None
 
 

@@ -104,6 +104,8 @@ _HARMLESS_OF_REMOTE = {
     "skipfetchall": _BOOL,
     "tagopt": "--tags|--no-tags",
 }
+# git runs an `update` setting that starts with "!".
+_HARMLESS_OF_SUBMODULE = {"active": _BOOL}
 _NAMES_A_REMOTE = {"checkout.defaultremote", "remote.pushdefault"}
 
 # For any other scheme, and for `<name>::<address>`, git runs `git-remote-<name>`. That
@@ -297,6 +299,10 @@ def _is_harmless(setting: Setting, remotes: set[str]) -> bool:
         if name in ("url", "pushurl"):
             return True  # `remotes` has only those with harmless ones.
         return _matches(_HARMLESS_OF_REMOTE.get(name), value)
+    if section == "submodule":
+        if name == "url":
+            return value is not None and is_harmless_url(value)
+        return _matches(_HARMLESS_OF_SUBMODULE.get(name), value)
     return False
 
 

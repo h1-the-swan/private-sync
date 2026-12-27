@@ -59,7 +59,6 @@ def test_path_that_cannot_be_used(
     write(tmp_path / "loose.txt", 1)
     locked = tmp_path / "locked"
     locked.mkdir(mode=0)
-    nested = make_repo(repo / "nested", {"file": 1})
     (repo / "loop").symlink_to("loop")
 
     def code_of(*argv: str | Path) -> str:
@@ -74,8 +73,6 @@ def test_path_that_cannot_be_used(
     assert code_of("explain", tmp_path / "loose.txt") == "project-not-found"
     outside = ("explain", tmp_path / "loose.txt", "--project", repo)
     assert code_of(*outside) == "path-outside-project"
-    in_git_data = ("explain", nested / ".git" / "HEAD", "--project", repo)
-    assert code_of(*in_git_data) == "nested-git-data"
     if os.geteuid():
         assert code_of("preview", locked) == "path-unreadable"
 

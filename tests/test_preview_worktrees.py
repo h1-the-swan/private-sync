@@ -450,6 +450,7 @@ def test_history_covers_every_checkout(tmp_path: Path, preview) -> None:
 # Output with many Checkouts.
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
 def test_paths_in_many_checkouts_take_one_line(tmp_path: Path, preview) -> None:
     ignore = ".gitignore\nnode_modules/\nvendor/\nrun/\n"
     repo = make_repo(tmp_path / "repo", {".gitignore": ignore})
@@ -457,7 +458,8 @@ def test_paths_in_many_checkouts_take_one_line(tmp_path: Path, preview) -> None:
     checkouts += [add_worktree(repo, tmp_path / f"linked-{n}") for n in range(5)]
     for checkout in checkouts:
         write(checkout / "node_modules" / "a.js", 10)
-        make_repo(checkout / "vendor" / "lib", {})
+        (checkout / "vendor").mkdir()
+        (checkout / "vendor" / "lib").mkdir(mode=0)
         (checkout / "run").mkdir()
         os.mkfifo(checkout / "run" / "queue")
     os.mkfifo(checkouts[3] / "odd")
@@ -466,7 +468,7 @@ def test_paths_in_many_checkouts_take_one_line(tmp_path: Path, preview) -> None:
 
     assert "node_modules (6)" in result.out
     assert result.section("Ignored") == "  node_modules/ (in 6 Checkouts)\n"
-    assert "vendor/lib (in 6 Checkouts): nested" in result.section("Problems")
+    assert "vendor/lib/ (in 6 Checkouts): can't" in result.section("Problems")
     assert result.section("Problems").count("\n") == 1
     notes = result.section("Notes")
     assert "run/queue (in 6 Checkouts): a socket" in notes

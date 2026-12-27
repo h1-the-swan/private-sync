@@ -78,7 +78,7 @@ def test_project_that_fails_is_in_the_list(
 def test_problem_gives_exit_code_1(
     code: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    make_repo(code / "a" / "nested", {"a.txt": "a"})
+    write(code / "a" / "nested" / ".git", "gitdir: nowhere")
 
     result = run_all(capsys, code)
 

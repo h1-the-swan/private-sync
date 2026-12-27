@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from private_sync.archive import SavedFile
@@ -17,14 +17,26 @@ _MAX_DIFFERENCES = 10
 
 @dataclass
 class CheckedArchive:
-    """An unpacked Archive whose files are all there and match their checksums."""
+    """An unpacked Archive whose files are all there and match their checksums.
+
+    `file_layers` has the names of the Layers of all files, also if this is only about a
+    nested repository.
+    """
 
     manifest: Manifest
     unpacked: UnpackedArchive
+    file_layers: Mapping[str, str]
 
     @property
     def root(self) -> Path:
-        return self.unpacked.root
+        """Where `git/` is, which a nested repository has for itself."""
+        return self.unpacked.root / self.manifest.directory
+
+    @property
+    def repositories(self) -> list[CheckedArchive]:
+        """The Archive itself, and what it has of each nested repository."""
+        nested = [replace(self, manifest=manifest) for manifest in self.manifest.nested]
+        return [self, *nested]
 
 
 def open_archive(
@@ -57,7 +69,7 @@ def open_archive(
             "the Archive is damaged. Its content doesn't match its manifest:\n  "
             + "\n  ".join(shown)
         )
-    return CheckedArchive(manifest, unpacked)
+    return CheckedArchive(manifest, unpacked, manifest.file_layers)
 
 
 def _differences(manifest: Manifest, found: dict[str, SavedFile]) -> Iterator[str]:
@@ -65,11 +77,15 @@ def _differences(manifest: Manifest, found: dict[str, SavedFile]) -> Iterator[st
     for name in documents:
         if not _is_plain_file(found.get(name)):
             yield f"missing: {name}"
-    expected = manifest.files | manifest.git_files
-    if manifest.bundle is not None and manifest.saved_bundle is not None:
-        expected[manifest.bundle] = manifest.saved_bundle
-    if manifest.git_copy is not None:
-        expected |= manifest.git_copy.files
+    expected = dict(manifest.files)
+    for repository in (manifest, *manifest.nested):
+        of_git = dict(repository.git_files)
+        if repository.bundle is not None and repository.saved_bundle is not None:
+            of_git[repository.bundle] = repository.saved_bundle
+        if repository.git_copy is not None:
+            of_git |= repository.git_copy.files
+        place = f"{repository.directory}/" if repository.directory else ""
+        expected |= {f"{place}{path}": saved for path, saved in of_git.items()}
     for path, saved in sorted(expected.items()):
         if path not in found:
             yield f"missing: {display_path(path)}"

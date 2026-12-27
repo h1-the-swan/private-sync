@@ -1,6 +1,5 @@
 import os
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -11,44 +10,6 @@ from private_sync.cli import main
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
 KB = 1024
-
-
-class Explanation:
-    """What `private-sync explain` printed and returned."""
-
-    def __init__(self, code: int, out: str) -> None:
-        self.code = code
-        self.out = out
-        fields = (line.split(": ", 1) for line in out.splitlines() if ": " in line)
-        self.fields = {field[0]: field[1] for field in fields}
-
-    @property
-    def layer(self) -> str:
-        return self.fields["Layer"]
-
-    @property
-    def reason(self) -> str:
-        return self.fields["Reason"]
-
-    @property
-    def cut_offs(self) -> str:
-        return self.fields["Cut-offs that include it"]
-
-    def row(self, layer: str) -> list[str]:
-        """The files, size and reason in the only table row for a Layer."""
-        (row,) = (line for line in self.out.splitlines() if line.startswith(layer))
-        return row.split(maxsplit=4)[1:]
-
-
-@pytest.fixture
-def explain(capsys: pytest.CaptureFixture[str]) -> Callable[..., Explanation]:
-    def run(path: Path, *options: str) -> Explanation:
-        code = main(["explain", str(path), *options])
-        captured = capsys.readouterr()
-        assert captured.err == ""
-        return Explanation(code, captured.out)
-
-    return run
 
 
 @pytest.fixture
@@ -263,10 +224,9 @@ def test_named_project_is_used_instead_of_a_nested_repository(
     in_outer = explain(nested / "code.py", "--project", str(repo))
 
     assert alone.layer == "history"
-    assert in_outer.layer == "unsaved"
+    assert in_outer.layer == "history"
     assert in_outer.fields["Path"] == "vendor/code.py"
-    assert in_outer.code == 1
-    assert "nested repository" in in_outer.out
+    assert in_outer.code == 0
 
 
 def test_path_in_a_linked_worktree(repo: Path, explain) -> None:
@@ -312,7 +272,6 @@ def test_path_beside_a_bare_repository_is_in_no_checkout(
         ("outside.txt", [], "--project"),
         ("outside.txt", ["--project", "repo"], "isn't in"),
         ("repo/same.txt", ["--project", "missing"], "can't read"),
-        ("repo/.git/config", ["--project", "."], "nested repository"),
     ],
 )
 def test_path_that_cannot_be_explained(

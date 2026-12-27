@@ -95,14 +95,15 @@ def test_intact_archives_without_some_parts(
 
 
 def test_recorded_problems_are_mentioned(repo: Path, backups: Backups) -> None:
-    make_repo(repo / "vendor", {"lib.txt": "lib"})
+    git(repo, "worktree", "add", "-q", str(repo.parent / "gone"))
+    shutil.rmtree(repo.parent / "gone")
 
     outcome = backups.verify(backups.run(repo).archive)
 
     assert outcome.code == 1
     assert outcome.out.startswith("Intact: ")
     [problem] = outcome.section("Problems from when it was saved")
-    assert problem.startswith("main/vendor: nested repository")
+    assert problem.startswith("missing worktree gone")
 
 
 def test_history_with_objects_that_break_a_rule_is_intact(

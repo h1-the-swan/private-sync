@@ -16,7 +16,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from private_sync.backup_record import checkout_directory
 from private_sync.git_history import GitRecord, Head, Stash, packed_refs, read_refs
 from private_sync.git_settings import read_settings, without_secrets
 from private_sync.git_status import GitError, all_objects, index_entries, run_git
@@ -34,6 +33,7 @@ from private_sync.saved_state import (
     STATE_DIRECTORIES,
     STATE_FILES,
     WORKTREE_CONFIG,
+    checkout_directory,
 )
 from private_sync.state_restorer import SetAside, restore_settings
 

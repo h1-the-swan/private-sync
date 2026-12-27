@@ -312,7 +312,8 @@ def test_cut_off_leaves_out_later_layers(
 def test_archive_with_a_recorded_problem(
     repo: Path, tmp_path: Path, backups: Backups
 ) -> None:
-    make_repo(repo / "vendor", {"lib.txt": "lib"})
+    git(repo, "worktree", "add", "-q", str(tmp_path / "gone"))
+    shutil.rmtree(tmp_path / "gone")
     run = backups.run(repo)
     assert run.code == 1
 
@@ -320,8 +321,8 @@ def test_archive_with_a_recorded_problem(
 
     assert outcome.code == 1
     [problem] = outcome.section("Problems from when it was saved")
-    assert problem.startswith("main/vendor: nested repository")
-    assert (tmp_path / "new" / "api" / "vendor" / "lib.txt").read_text() == "lib"
+    assert problem.startswith("missing worktree gone")
+    assert (tmp_path / "new" / "api" / "a.txt").read_text() == "edited"
 
 
 # Files.

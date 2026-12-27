@@ -91,7 +91,7 @@ def test_nested_repository_belongs_to_the_outer_project(code: Path, found) -> No
     repo = make_repo(code / "repo", {"a.txt": 10})
     make_repo(repo / "vendor" / "inner", {"a.txt": 10})
 
-    assert found(code, code=1) == [repo]
+    assert found(code) == [repo]
 
 
 def test_bare_repositories(code: Path, tmp_path: Path, found) -> None:

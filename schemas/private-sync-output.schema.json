@@ -183,6 +183,7 @@
         "commits_on_no_remote",
         "history_form",
         "unchanged_tracked_files",
+        "nested_repositories",
         "rules",
         "layers",
         "cut_offs",
@@ -226,19 +227,15 @@
           "minimum": 0
         },
         "history_form": {
-          "description": "How a backup saves the history. `bundle`: all of it. `unpushed-commits`: only the commits that are on no remote, because the user's config says so. `object-files`: git's own files, for a shallow or partial clone. `git-directory`: a copy of the whole git directory, because git can't use it. null for a plain directory",
-          "enum": [
-            "bundle",
-            "unpushed-commits",
-            "object-files",
-            "git-directory",
-            null
-          ]
+          "$ref": "#/$defs/history_form"
         },
         "unchanged_tracked_files": {
           "description": "How many tracked files have no changes, added up over all Checkouts. The history covers them, so they aren't copied one by one",
           "type": "integer",
           "minimum": 0
+        },
+        "nested_repositories": {
+          "$ref": "#/$defs/nested_repositories"
         },
         "rules": {
           "$ref": "#/$defs/rules"
@@ -870,6 +867,143 @@
         }
       }
     },
+    "history_form": {
+      "description": "How a backup saves the history. `bundle`: all of it. `unpushed-commits`: only the commits that are on no remote, because the user's config says so. `unpushed-objects`: the same for a nested repository, with what a restore needs to make a repository without the remote. `object-files`: git's own files, for a shallow or partial clone. `git-directory`: a copy of the whole git directory, because git can't use it. null for a plain directory",
+      "enum": [
+        "bundle",
+        "unpushed-commits",
+        "unpushed-objects",
+        "object-files",
+        "git-directory",
+        null
+      ]
+    },
+    "nested_repositories": {
+      "description": "Submodules and other git repositories inside the Checkouts. Their files are counted with those of the Project, and the history that is saved of them is part of the Layer `history`. Those with something that is on no remote come first",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "commits_on_no_remote",
+        "items",
+        "omitted",
+        "left_out_by_rule"
+      ],
+      "properties": {
+        "count": {
+          "description": "All of them, except those that a Rule leaves out",
+          "type": "integer",
+          "minimum": 0
+        },
+        "commits_on_no_remote": {
+          "description": "Of all of them together",
+          "type": "integer",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nested_repository"
+          }
+        },
+        "omitted": {
+          "$ref": "#/$defs/omitted_with_size"
+        },
+        "left_out_by_rule": {
+          "description": "Those that a Rule leaves out with their whole history",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nested_place"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        }
+      }
+    },
+    "nested_place": {
+      "description": "Where a nested repository is",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "path"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "path": {
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "nested_repository": {
+      "description": "A nested repository. One with several Checkouts in the Project is listed once",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "path",
+        "remotes",
+        "commits_on_no_remote",
+        "history_form",
+        "history_size",
+        "is_all_on_a_remote"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "path": {
+          "description": "Its directory, relative to the Checkout. For a submodule that isn't checked out, it is the git directory that is left of it",
+          "type": "string"
+        },
+        "remotes": {
+          "description": "As for the Project. null if git failed",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/remote"
+          }
+        },
+        "commits_on_no_remote": {
+          "description": "As for the Project. null if git failed",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "history_form": {
+          "$ref": "#/$defs/history_form"
+        },
+        "history_size": {
+          "description": "The estimated size of what is saved of its history, in bytes",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "is_all_on_a_remote": {
+          "description": "Whether its history has nothing that is on no remote. It may still have unsaved files",
+          "type": "boolean"
+        }
+      }
+    },
     "checkout": {
       "description": "The main checkout or a linked worktree",
       "type": "object",
@@ -1371,7 +1505,7 @@
         },
         {
           "const": "nested",
-          "description": "In a nested repository or submodule, whose own git state isn't read"
+          "description": "In a submodule that has lost its `.git`, beside a nested bare repository, or in a repository that a Rule leaves out"
         }
       ]
     },
@@ -1871,10 +2005,6 @@
           "description": "The path is in no Checkout of the Project given with `--project`"
         },
         {
-          "const": "nested-git-data",
-          "description": "The path is in the git directory of a nested repository, which isn't looked at"
-        },
-        {
           "const": "rules-invalid",
           "description": "A line of the Rules is wrong. The message names each such line"
         },
@@ -1901,7 +2031,7 @@
       "anyOf": [
         {
           "const": "git-failed",
-          "description": "git failed for the Project or a Checkout. The files of that Checkout are treated like those of a plain directory, so unsaved work in it may be in a later Layer than `unsaved`"
+          "description": "git failed for the Project, a Checkout or a nested repository. The files there are treated like those of a plain directory, so unsaved work may be in a later Layer than `unsaved`"
         },
         {
           "const": "git-state-not-saved",
@@ -1914,10 +2044,6 @@
         {
           "const": "missing-worktree",
           "description": "git knows of a linked worktree whose files can't be found. It may have been deleted or moved, or its drive isn't mounted"
-        },
-        {
-          "const": "nested-repository",
-          "description": "There is a git repository inside the Checkout. Its files are counted, and its history isn't saved"
         },
         {
           "const": "unlisted-checkout",
@@ -1937,8 +2063,16 @@
           "description": "The user's config file can't be used, so its settings for this Project have no effect"
         },
         {
+          "const": "ignored-bare-repository",
+          "description": "A bare repository in a directory with a built-in ignore isn't saved"
+        },
+        {
           "const": "moved-worktree",
           "description": "A linked worktree was moved without telling git"
+        },
+        {
+          "const": "nested-checkout-outside",
+          "description": "A nested repository has another checkout outside of the Project, whose files aren't saved. Its commits are"
         },
         {
           "const": "only-unpushed-commits",
@@ -2064,7 +2198,7 @@
         },
         {
           "const": "holds-nested-repository",
-          "description": "A nested repository in or around it may hold unsaved work"
+          "description": "A nested repository in it has history that is on no remote, which the line would leave out as well"
         },
         {
           "const": "holds-unreadable",

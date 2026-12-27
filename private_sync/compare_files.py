@@ -16,7 +16,7 @@ from private_sync.blob_contents import blob_checksums
 from private_sync.checked_archive import CheckedArchive
 from private_sync.git_settings import read_settings
 from private_sync.git_status import GitError, check_checkout, run_git
-from private_sync.project import Checkout, Project
+from private_sync.project import Project
 from private_sync.restored_links import moved
 from private_sync.saved_state import CONFIG, GIT_DIRECTORY
 
@@ -63,39 +63,40 @@ class FileComparison:
     absent: list[str] = field(default_factory=list)
     unreadable: dict[Path, str] = field(default_factory=dict)
 
+    def add(self, other: FileComparison) -> None:
+        self.differences += other.differences
+        self.absent += other.absent
+        self.unreadable |= other.unreadable
 
-def compare_files(archive: CheckedArchive, project: Project) -> FileComparison:
-    """Compare the files of every Checkout in the Archive with the same one here.
 
-    That is the main checkout, or the worktree with the same name in git. A file is the
-    same if its content and executable bit are, or if git has it like that in the
-    current commit here. Raises GitError if git can't read the config of the Project.
+def compare_files(
+    archive: CheckedArchive,
+    project: Project,
+    places: Mapping[str, Path],
+    moves: Mapping[str, Path],
+) -> FileComparison:
+    """Compare the files of a repository's Checkouts in the Archive with those here.
+
+    `places` has their paths here by their directories in the Archive, without those
+    that aren't here. `moves` maps old directories to those here, for symlinks. A file
+    is the same if its content and executable bit are, or if git has it like that in the
+    current commit here. Raises GitError if git can't read the config of `project`.
     """
     manifest = archive.manifest
-    here = {checkout.worktree: checkout for checkout in project.checkouts}
-    moves = {manifest.path: project.root}
-    for saved in manifest.checkouts:
-        if saved.path is not None and saved.worktree in here:
-            moves[saved.path] = here[saved.worktree].path
-    files: dict[str, dict[str, SavedFile]] = {}
-    for path, file in manifest.files.items():
-        parts = path.split("/", 2)
-        directory = parts[0] if parts[0] == "main" else "/".join(parts[:2])
-        files.setdefault(directory, {})[path.removeprefix(f"{directory}/")] = file
-
     result = FileComparison()
     compares_modes = _records_modes(archive, project)
     for saved in manifest.checkouts:
-        if saved.directory not in files:
+        files = manifest.files_of(saved)
+        root = places.get(saved.directory)
+        if not files:
             continue
-        checkout = here.get(saved.worktree)
-        if checkout is None:
+        if root is None:
             result.absent.append(saved.directory)
         comparer = _CheckoutComparer(
             archive,
             saved.directory,
-            files[saved.directory],
-            checkout,
+            files,
+            root,
             moves,
             compares_modes=compares_modes,
             has_git=project.is_repository,
@@ -138,7 +139,7 @@ class _CheckoutComparer:
         archive: CheckedArchive,
         directory: str,
         files: Mapping[str, SavedFile],
-        checkout: Checkout | None,
+        root: Path | None,
         moves: Mapping[str, Path],
         *,
         compares_modes: bool,
@@ -146,10 +147,10 @@ class _CheckoutComparer:
     ) -> None:
         self.unreadable: dict[Path, str] = {}
         self._metadata: Mapping[str, Metadata] = archive.unpacked.metadata
-        self._layers = archive.manifest.file_layers
+        self._layers = archive.file_layers
         self._directory = directory
         self._files = files
-        self._root = checkout.path if checkout is not None else None
+        self._root = root
         self._moves = moves
         self._compares_modes = compares_modes
         self._has_git = has_git

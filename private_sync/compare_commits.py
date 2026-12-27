@@ -19,16 +19,23 @@ from private_sync.git_history import (
     read_refs,
 )
 from private_sync.git_status import GitError, index_entries, run_git
-from private_sync.object_files import borrow_objects, object_directories
+from private_sync.object_files import (
+    OBJECTS,
+    SHALLOW,
+    borrow_objects,
+    object_directories,
+)
 from private_sync.project import Project
 from private_sync.rebuild import BaseMissing, rebuild_repository
 from private_sync.saved_state import (
     GIT_COPY,
+    GIT_DIRECTORY,
     INDEX_CHANGES,
     INTENT_TO_ADD,
     git_files_directory,
 )
 from private_sync.state_restorer import TreeMissing, load_index, staged_entries
+from private_sync.unpushed_objects import commits_of_remotes
 
 # How many refs are described, and how many of those with the subjects of commits.
 MAX_REFS = 200
@@ -118,13 +125,24 @@ def compare_history(
     if not archive.manifest.includes_history:
         return _compare_names(record, project)
     try:
-        base = project.git_directory
-        rebuilt = rebuild_repository(archive, directory, base, temporary=True)
+        bases = [project.git_directory] if project.git_directory else []
+        pushed = _starts_on_remotes(archive, record)
+        rebuilt = rebuild_repository(archive, directory, bases, temporary=True)
     except BaseMissing as exc:
         return HistoryComparison(base_missing=exc.commits)
-    result = _HistoryComparer(archive, rebuilt.record, project, directory).run()
+    comparer = _HistoryComparer(archive, rebuilt.record, project, directory, pushed)
+    result = comparer.run()
     result.on_remote = rebuilt.lacking
     return result
+
+
+def _starts_on_remotes(archive: CheckedArchive, record: GitRecord) -> set[str]:
+    """The commits of a remote that those of a nested repository build on."""
+    if not record.leaves_out_pushed:
+        return set()
+    files = archive.root / GIT_DIRECTORY
+    starts = (files / SHALLOW).read_text().split()
+    return commits_of_remotes(files / OBJECTS, starts)
 
 
 def _compare_damaged(
@@ -170,11 +188,14 @@ class _HistoryComparer:
         record: GitRecord,
         project: Project,
         directory: Path,
+        pushed: Collection[str] = (),
     ) -> None:
         self._archive = archive
         self._record = record
         self._project = project
         self._repository = directory
+        # Commits that were on a remote, besides those of remote-tracking branches.
+        self._pushed = pushed
         self._here = b""  # What leads to the commits here, as input for `rev-list`.
 
     def run(self) -> HistoryComparison:
@@ -189,12 +210,16 @@ class _HistoryComparer:
         remotes = self._commits_of(
             {name: of for name, of in record.refs.items() if name.startswith(_REMOTES)}
         )
+        on_remotes = {*remotes.values(), *self._pushed}
+        if record.leaves_out_pushed and not self._project.is_repository:
+            # There is no clone here at all, so these say nothing.
+            self._here += "".join(f"^{commit}\n" for commit in on_remotes).encode()
         stashes = {number: stash.commit for number, stash in enumerate(record.stashes)}
         state = self._commits_of(_state_refs(record))
         named = {*refs.values(), *remotes.values(), *stashes.values()}
         # The newest first, as `rev-list` prints them.
         missing = dict(self._missing({*named, *state.values()}))
-        pushed = set(dict(self._missing(remotes.values())))
+        pushed = set(dict(self._missing(on_remotes)))
 
         found = {name: tip for name, tip in refs.items() if tip in missing}
         ordered = sorted(found, key=lambda name: (-missing[found[name]], name))
@@ -304,7 +329,7 @@ class _HistoryComparer:
         """The Checkout, path and object id of staged files, by path in the Archive."""
         found = {}
         for checkout in self._archive.manifest.checkouts:
-            files = self._archive.root / git_files_directory(checkout.directory)
+            files = self._archive.root / git_files_directory(checkout.worktree)
             changes = files / INDEX_CHANGES
             if checkout.head is None or not changes.exists():
                 continue
@@ -335,9 +360,15 @@ class _HistoryComparer:
         if not staged:
             return []
         places = {item.worktree: item.path for item in self._project.checkouts}
+        manifest = self._archive.manifest
+        saved_files = {
+            f"{checkout.directory}/{path}": file
+            for checkout in manifest.checkouts
+            for path, file in manifest.files_of(checkout).items()
+        }
         files = {}
         for name, (worktree, path, _) in staged.items():
-            saved = self._archive.manifest.files.get(name)
+            saved = saved_files.get(name)
             files[name] = {saved_content(saved)} if saved is not None else set()
             if worktree in places:
                 here = content_here(places[worktree], path)

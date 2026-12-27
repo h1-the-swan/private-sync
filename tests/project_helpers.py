@@ -125,6 +125,33 @@ class Preview:
         return found
 
 
+class Explanation:
+    """What `private-sync explain` printed and returned."""
+
+    def __init__(self, code: int, out: str) -> None:
+        self.code = code
+        self.out = out
+        fields = (line.split(": ", 1) for line in out.splitlines() if ": " in line)
+        self.fields = {field[0]: field[1] for field in fields}
+
+    @property
+    def layer(self) -> str:
+        return self.fields["Layer"]
+
+    @property
+    def reason(self) -> str:
+        return self.fields["Reason"]
+
+    @property
+    def cut_offs(self) -> str:
+        return self.fields["Cut-offs that include it"]
+
+    def row(self, layer: str) -> list[str]:
+        """The files, size and reason in the only table row for a Layer."""
+        (row,) = (line for line in self.out.splitlines() if line.startswith(layer))
+        return row.split(maxsplit=4)[1:]
+
+
 def stand_in_program(
     name: str, code: str, directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

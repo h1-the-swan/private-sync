@@ -39,6 +39,19 @@ def not_on(remotes: Iterable[str]) -> list[str]:
     return ["--not", *(f"--remotes={name}" for name in remotes)]
 
 
+def find_pushed(
+    directory: Path, tips: Iterable[str], but: Iterable[str]
+) -> tuple[set[str], set[str]]:
+    """The commits that `tips` lead to and that are on no remote, and those on one that
+    they build on. `but` is from `not_on`."""
+    listed = run_git(
+        directory, "--no-replace-objects", "rev-list", "--boundary", "--stdin", *but,
+        stdin="".join(f"{name}\n" for name in tips).encode(),
+    ).split()  # fmt: skip
+    pushed = {name[1:] for name in listed if name.startswith("-")}
+    return {name for name in listed if not name.startswith("-")}, pushed
+
+
 @dataclass
 class BundleHeader:
     """What a bundle says about itself: the refs in it with their object ids, and the

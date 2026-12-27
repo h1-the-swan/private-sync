@@ -108,7 +108,10 @@ def run_git(
     command = ["git", "--no-optional-locks"]
     for setting in _SETTINGS + (_ISOLATED_SETTINGS if isolated else ()):
         command += ["-c", setting]
-    command += ["-C", str(repo_path), *args]
+    command += ["-C", str(repo_path)]
+    if _has_lost_its_checkout(repo_path):
+        command.append("--work-tree=.")
+    command += args
     env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
     # Without these, git may fetch objects that a partial clone doesn't have. The first
     # is enough for every version of git, and the second has clearer messages.
@@ -138,6 +141,20 @@ def run_git(
         output = hide_credentials(reason)
         raise GitError(hide_credentials(message), exit_code, output)
     return os.fsdecode(stdout)
+
+
+def _has_lost_its_checkout(git_directory: Path) -> bool:
+    """Whether this is a git directory whose Checkout is gone, as that of a submodule
+    that was removed. git refuses to do anything in it unless it gets another one."""
+    try:
+        config = os.fsdecode((git_directory / "config").read_bytes())
+    except OSError:
+        return False
+    match = re.search(r"^\s*worktree\s*=\s*(.*?)\s*$", config, re.M | re.I)
+    if match is None or not (git_directory / "HEAD").exists():
+        return False
+    value = re.sub(r"\\(.)", r"\1", match[1].strip('"'))
+    return not (git_directory / value).is_dir()
 
 
 def _add_settings(env: dict[str, str], settings: Mapping[str, str]) -> None:

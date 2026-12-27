@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 # Raise this whenever `assign`, or how its facts are found, changes a file's Layer.
-ASSIGNMENT_RULES_VERSION = 2
+ASSIGNMENT_RULES_VERSION = 3
 
 # Files below these sizes, in bytes, are small enough for `small-private`.
 SMALL_FILE_LIMIT = 16 * 1024
@@ -62,7 +62,8 @@ class GitState(StrEnum):
     REMOTE_ONLY = "tracked and unchanged, but only a remote has it"
     GITIGNORED = "gitignored"
     NO_GIT = "no git state"
-    # The outer repository reports a nested repository or submodule as one entry.
+    # In a submodule that has lost its `.git`, beside a nested bare repository, or in a
+    # repository that a Rule leaves out.
     NESTED = "in a nested repository"
 
 

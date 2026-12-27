@@ -8,11 +8,11 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from private_sync.archive import SavedFile
 from private_sync.archive_reader import ArchiveError, is_git_name
-from private_sync.backup_record import checkout_directory
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
 from private_sync.layers import HISTORY, LAYERS
@@ -31,10 +31,12 @@ from private_sync.saved_state import (
     GIT_COPY,
     GIT_DIRECTORY,
     HOOKS,
+    NESTED,
     REFS_OF_CHECKOUT,
     STATE,
     STATE_DIRECTORIES,
     STATE_FILES,
+    checkout_directory,
     git_files_directory,
 )
 
@@ -50,8 +52,9 @@ _BAD_REF_PART = re.compile(r"\.|.*\.lock$|$", re.DOTALL)
 class SavedCheckout:
     """A Checkout as it was. `path` is None if git had no record of it.
 
-    `state` is "included", "left-out" for a linked worktree that wasn't asked for, or
-    "missing". Only the files of an included one are in the Archive.
+    `state` is "included", "left-out" for a linked worktree that wasn't asked for or
+    that is outside of the Project, or "missing". Only the files of an included one are
+    in the Archive. `directory` is empty for others of a nested repository.
     """
 
     directory: str
@@ -86,6 +89,10 @@ class Manifest:
     `files` holds what was copied from Checkouts, by path in the Archive, and
     `file_layers` the name of the Layer of each. `git_files` holds the other files of
     git, as `saved_state` describes them.
+
+    `nested` are the repositories in the Checkouts. Each has a manifest like that of an
+    Archive, whose `directory` is the place of its files of git. `files` is empty there,
+    because the Project has all of them. `files_of` tells which are whose.
     """
 
     created: str
@@ -106,6 +113,14 @@ class Manifest:
     git_copy: GitDirectoryCopy | None = None
     problems: list[SavedNotice] = field(default_factory=list)
     notes: list[SavedNotice] = field(default_factory=list)
+    directory: str = ""
+    nested: list[Manifest] = field(default_factory=list)
+    files_by_checkout: dict[str, dict[str, SavedFile]] = field(default_factory=dict)
+
+    def files_of(self, checkout: SavedCheckout) -> dict[str, SavedFile]:
+        """The files of a Checkout by their paths in it, without those in nested
+        repositories."""
+        return self.files_by_checkout.get(checkout.directory, {})
 
     @property
     def is_repository(self) -> bool:
@@ -114,6 +129,13 @@ class Manifest:
     @property
     def is_bare(self) -> bool:
         return self.kind == "bare-repository"
+
+    @property
+    def has_content(self) -> bool:
+        """False if there is nothing to restore of a nested repository, because the
+        Cut-off leaves out its history and it has no Checkout in the Project."""
+        is_saved = self.includes_history or self.git_copy is not None
+        return is_saved or any(item.is_included for item in self.checkouts)
 
     @property
     def includes_history(self) -> bool:
@@ -154,38 +176,60 @@ def _check_version(data: dict) -> None:
 
 
 def _manifest(data: dict) -> Manifest:
-    project, git = data["project"], data["git"]
-    kind = _one_of(project["kind"], _KINDS)
-    length = 0
-    if git is not None:
-        length = _OBJECT_ID_LENGTHS[_one_of(git["object_format"], _OBJECT_ID_LENGTHS)]
-    checkouts = [_checkout(item, length) for item in _list(data["checkouts"])]
     names = [layer.name for layer in LAYERS]
-    bundle = git["bundle"] if git is not None else None
-    return Manifest(
+    outer = Manifest(
         created=_text(data["created"]),
         machine=_text(data["machine"]),
-        name=_name(project["name"]),
-        path=_absolute_path(project["path"]),
-        kind=kind,
-        git_directory=_optional(_absolute_path, project["git_directory"]),
         layers=[_one_of(name, names) for name in _list(data["layers"])],
         rules=_text(data["rules"]),
-        checkouts=checkouts,
-        git=None if git is None else _git(git, checkouts, length),
-        bundle=None if bundle is None else _text(bundle["path"]),
-        saved_bundle=None if bundle is None else _saved_file(bundle),
         files=_files(data["files"]),
         file_layers={
             _text(item["path"]): _one_of(item["layer"], names)
             for item in _list(data["files"])
         },
-        git_files={} if git is None else _files(git["files"]),
-        # The first Archives don't have it.
-        git_copy=_optional(_git_copy, data.get("git_directory_copy")),
         problems=[_notice(item) for item in _list(data["problems"])],
         notes=[_notice(item) for item in _list(data["notes"])],
+        **_repository(data, _checkout),
     )
+    # The first Archives have none.
+    for item in _list(data.get("nested_repositories", [])):
+        nested = Manifest(
+            created=outer.created,
+            machine=outer.machine,
+            layers=outer.layers,
+            rules="",
+            files={},
+            file_layers={},
+            directory=_text(item["directory"]),
+            **_repository(item, _nested_checkout),
+        )
+        outer.nested.append(nested)
+    return outer
+
+
+def _repository(
+    data: dict, read_checkout: Callable[[dict, int], SavedCheckout]
+) -> dict:
+    """What a manifest says in the same way about the Project and a nested one."""
+    project, git = data["project"], data["git"]
+    length = 0
+    if git is not None:
+        length = _OBJECT_ID_LENGTHS[_one_of(git["object_format"], _OBJECT_ID_LENGTHS)]
+    checkouts = [read_checkout(item, length) for item in _list(data["checkouts"])]
+    bundle = git["bundle"] if git is not None else None
+    return {
+        "name": _name(project["name"]),
+        "path": _absolute_path(project["path"]),
+        "kind": _one_of(project["kind"], _KINDS),
+        "git_directory": _optional(_absolute_path, project["git_directory"]),
+        "checkouts": checkouts,
+        "git": None if git is None else _git(git, checkouts, length),
+        "bundle": None if bundle is None else _text(bundle["path"]),
+        "saved_bundle": None if bundle is None else _saved_file(bundle),
+        "git_files": {} if git is None else _files(git["files"]),
+        # The first Archives don't have it.
+        "git_copy": _optional(_git_copy, data.get("git_directory_copy")),
+    }
 
 
 def _git_copy(data: dict) -> GitDirectoryCopy:
@@ -239,6 +283,8 @@ def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
         is_shallow=_flag(data.get("is_shallow", False)),
         is_partial=_flag(data.get("is_partial", False)),
         only_unpushed=_flag(data.get("only_unpushed", False)),
+        leaves_out_pushed=_flag(data.get("leaves_out_pushed", False)),
+        promisors=list(map(_text, _list(data.get("promisors", [])))),
     )
 
 
@@ -278,10 +324,21 @@ def _head(data: dict, length: int) -> Head:
 
 
 def _checkout(data: dict, length: int) -> SavedCheckout:
-    worktree = _optional(_name, data["worktree"])
     directory = _text(data["directory"])
-    if directory != checkout_directory(worktree):
+    if directory != checkout_directory(data["worktree"]):
         raise _Invalid("a Checkout has the wrong directory")
+    return _any_checkout(data, directory, length)
+
+
+def _nested_checkout(data: dict, length: int) -> SavedCheckout:
+    directory = _optional(_text, data["directory"])
+    if (directory is None) is (data["state"] == "included"):
+        raise _Invalid("a Checkout has the wrong directory")
+    return _any_checkout(data, directory or "", length)
+
+
+def _any_checkout(data: dict, directory: str, length: int) -> SavedCheckout:
+    worktree = _optional(_name, data["worktree"])
     return SavedCheckout(
         directory,
         worktree,
@@ -293,6 +350,40 @@ def _checkout(data: dict, length: int) -> SavedCheckout:
 
 
 def _check_consistency(manifest: Manifest) -> None:
+    _check_repository(manifest)
+    directories = {it.directory for it in manifest.checkouts if it.is_included}
+    if any(_checkout_of(path) not in directories for path in manifest.files):
+        raise _Invalid("a file belongs to no Checkout")
+    numbers = {nested.directory for nested in manifest.nested}
+    if len(numbers) != len(manifest.nested) or not all(
+        re.fullmatch(rf"{NESTED}/[1-9][0-9]*", number) for number in numbers
+    ):
+        raise _Invalid("a nested repository has the wrong directory")
+    for nested in manifest.nested:
+        if not nested.is_repository:
+            raise _Invalid("a nested repository isn't one")
+        _check_repository(nested)
+        for checkout in filter(lambda it: it.is_included, nested.checkouts):
+            directory = checkout.directory
+            outer = _checkout_of(directory)
+            inside = directory.removeprefix(f"{outer}/")
+            if outer not in directories or directory in (outer, *directories):
+                raise _Invalid("a nested repository is in no Checkout, or in two")
+            for part in inside.split("/"):
+                _name(part)
+            directories.add(directory)
+    by_checkout = manifest.files_by_checkout
+    for path, saved in manifest.files.items():
+        directory = path
+        while directory not in directories:
+            directory = directory.rpartition("/")[0]
+        of_checkout = by_checkout.setdefault(directory, {})
+        of_checkout[path.removeprefix(f"{directory}/")] = saved
+    for nested in manifest.nested:
+        nested.files_by_checkout = by_checkout
+
+
+def _check_repository(manifest: Manifest) -> None:
     names = [item.worktree for item in manifest.checkouts]
     if len(set(names)) != len(names):
         raise _Invalid("it lists a Checkout twice")
@@ -319,6 +410,8 @@ def _check_consistency(manifest: Manifest) -> None:
         raise _Invalid("it has a history that the Cut-off leaves out")
     if manifest.git is not None:
         _check_extra_refs(manifest.git)
+        if manifest.git.leaves_out_pushed and not manifest.git.is_incomplete:
+            raise _Invalid("its refs and its history don't agree")
         if manifest.git_files and HISTORY.name not in manifest.layers:
             raise _Invalid("it has files of git that the Cut-off leaves out")
         for path, saved in manifest.git_files.items():
@@ -327,9 +420,6 @@ def _check_consistency(manifest: Manifest) -> None:
                 is_object = saved.target is None
             if not is_object and not _is_git_file(path, saved, manifest.checkouts):
                 raise _Invalid("a file of git has the wrong name")
-    directories = tuple(f"{item.directory}/" for item in included)
-    if any(_checkout_of(path) not in directories for path in manifest.files):
-        raise _Invalid("a file belongs to no Checkout")
 
 
 def _check_extra_refs(git: GitRecord) -> None:
@@ -365,7 +455,7 @@ def _is_git_file(path: str, saved: SavedFile, checkouts: list[SavedCheckout]) ->
     if path in (f"{GIT_DIRECTORY}/{name}" for name in (CONFIG, EXCLUDE, ATTRIBUTES)):
         return True
     for checkout in checkouts:
-        directory = f"{git_files_directory(checkout.directory)}/"
+        directory = f"{git_files_directory(checkout.worktree)}/"
         if path.startswith(directory):
             name = path.removeprefix(directory)
             if name in FILES_OF_CHECKOUT:
@@ -379,9 +469,9 @@ def _is_git_file(path: str, saved: SavedFile, checkouts: list[SavedCheckout]) ->
 
 
 def _checkout_of(path: str) -> str:
-    """The directory of the Checkout that a path in an Archive is in."""
+    """The directory of the outer Checkout that a path in an Archive is in."""
     parts = path.split("/", 2)
-    return "/".join(parts[: 1 if parts[0] == "main" else 2]) + "/"
+    return "/".join(parts[: 1 if parts[0] == "main" else 2])
 
 
 def _saved_file(data: dict) -> SavedFile:

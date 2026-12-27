@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from private_sync.archive_reader import ArchiveError, check_space
 from private_sync.checked_archive import CheckedArchive
+from private_sync.discovery import is_git_directory, is_repo, search_below
 from private_sync.git_history import GitRecord, Head, packed_refs, read_refs
 from private_sync.git_status import GitError, run_git
+from private_sync.nested import submodule_git_directories
 from private_sync.object_files import (
     OBJECTS,
     PACKED_REFS,
@@ -65,7 +67,7 @@ class BaseMissing(Exception):
 def rebuild_repository(
     archive: CheckedArchive,
     directory: Path,
-    base: Path | None = None,
+    bases: Sequence[Path] = (),
     *,
     temporary: bool = False,
 ) -> RebuiltRepository:
@@ -75,10 +77,11 @@ def rebuild_repository(
     `GitRecord.extra_refs` stay. Removes the bundle from the unpacked Archive
     to save space. Raises GitError, also if the refs aren't those in the manifest.
 
-    `base` is a repository that has the commits of the remote, for an Archive with only
-    those that were on no remote. Raises BaseMissing if it lacks some of them, and
-    ArchiveError if it isn't a repository. Their
-    objects are copied, unless the result is `temporary`. It then borrows them.
+    `bases` are git directories from `find_bases`. One of them must have the commits of
+    the remote, for an Archive with only those that were on no remote. Raises
+    BaseMissing if none does. A nested repository that leaves out the same is made
+    without them too, and `record` says whether it still lacks them. The objects of the
+    base are copied, unless the result is `temporary`. It then borrows them.
     """
     manifest = archive.manifest
     record = manifest.git
@@ -86,7 +89,7 @@ def rebuild_repository(
     lacking: dict[str, str] = {}
     if record.only_unpushed:
         try:
-            lacking = _join(archive, record, directory, base, temporary=temporary)
+            lacking = _join(archive, record, directory, bases, temporary=temporary)
         except BaseMissing:
             shutil.rmtree(directory, ignore_errors=True)
             raise
@@ -118,53 +121,74 @@ def rebuild_repository(
     for name, target in sorted(record.symbolic_refs.items()):
         run_git(directory, "symbolic-ref", name, target, isolated=True)
     _check_refs(directory, record)
+    if record.leaves_out_pushed and any(
+        _complete(directory, base, record, temporary=temporary) for base in bases
+    ):
+        record = replace(record, is_shallow=False, is_partial=False)
+        record.leaves_out_pushed = False
     restore_stashes(directory, record.stashes)
     set_aside, problems = restore_settings(
         archive.root / GIT_DIRECTORY, record, directory
     )
+    if record.leaves_out_pushed:
+        known = run_git(directory, "remote", isolated=True).split("\n")
+        for name in record.promisors:
+            if name in known:
+                key = f"remote.{name}.promisor"
+                run_git(directory, "config", key, "true", isolated=True)
     return RebuiltRepository(directory, record, set_aside, problems, lacking)
+
+
+def find_bases(paths: Iterable[Path]) -> list[Path]:
+    """The git directories of the repositories that a user named to supply commits.
+
+    A path can also be a directory with repositories below it. The submodules of each
+    repository count as well. Raises ArchiveError if there is none.
+    """
+    found: dict[Path, None] = {}
+    for path in paths:
+        repositories = [path]
+        if path.is_dir() and not (is_repo(path) or is_git_directory(path)):
+            repositories = search_below(path).repos or [path]
+        for repository in repositories:
+            try:
+                common = run_git(repository, "rev-parse", "--git-common-dir")
+            except GitError as exc:
+                if repository != path:
+                    continue  # Another one may do.
+                where = display_path(str(path))
+                message = f"can't read a repository in {where}: {exc}"
+                raise ArchiveError(message) from exc
+            directory = (repository / common.removesuffix("\n")).resolve()
+            found[directory] = None
+            found |= dict.fromkeys(submodule_git_directories(directory))
+    return list(found)
 
 
 def _join(
     archive: CheckedArchive,
     record: GitRecord,
     directory: Path,
-    base: Path | None,
+    bases: Sequence[Path],
     *,
     temporary: bool,
 ) -> dict[str, str]:
-    """Make a repository from the unpushed commits in an Archive and those in `base`.
+    """Make a repository from the unpushed commits in an Archive and those in a base.
 
-    Returns the refs that `base` has no commits for, which are left out.
+    Returns the refs that the base has no commits for, which are left out.
     """
     manifest = archive.manifest
     bundle = archive.root / manifest.bundle if manifest.bundle is not None else None
     header = read_bundle_header(bundle) if bundle is not None else BundleHeader()
     all_refs = record.refs | record.extra_refs
     needed = needed_commits(all_refs, record.required_refs, header)
-    if base is None:
-        raise BaseMissing(needed.required)
-    try:
-        common = run_git(base, "rev-parse", "--git-common-dir").removesuffix("\n")
-        found = run_git(base, "rev-parse", "--show-object-format").strip()
-    except GitError as exc:
-        where = display_path(str(base))
-        raise ArchiveError(f"can't read a repository in {where}: {exc}") from exc
-    if found != record.object_format:
-        message = f"{display_path(str(base))} has another object format"
-        raise BaseMissing(needed.required, message)
-
     directory.mkdir()
     options = ("--quiet", "--bare", "--template=")
     object_format = f"--object-format={record.object_format}"
     run_git(directory, "init", *options, object_format, isolated=True)
-    borrow_objects(directory, object_directories(base / common))
-    missing = missing_objects(directory, {*needed.required, *needed.optional.values()})
-    if missing & needed.required:
-        raise BaseMissing(
-            missing & needed.required,
-            f"{display_path(str(base))} doesn't have all the commits it needs",
-        )
+    base = _find_base(directory, record, needed.required, bases)
+    borrow_objects(directory, object_directories(base))
+    missing = missing_objects(directory, needed.optional.values())
     if bundle is not None:
         run_git(directory, "bundle", "unbundle", str(bundle), isolated=True)
         bundle.unlink()
@@ -182,6 +206,66 @@ def _join(
             raise BaseMissing(needed.required, message) from exc
         (directory / OBJECTS / "info" / "alternates").unlink()
     return lacking
+
+
+def _find_base(
+    directory: Path, record: GitRecord, commits: Collection[str], bases: Sequence[Path]
+) -> Path:
+    """The first base that has all of the commits. Raises BaseMissing."""
+    if not bases:
+        raise BaseMissing(commits)
+    lacking = set(commits)
+    reason = "none of the repositories has all the commits it needs"
+    for base in bases:
+        where = display_path(str(base))
+        if _object_format(base) != record.object_format:
+            message = f"{where} has another object format"
+        else:
+            borrow_objects(directory, object_directories(base))
+            lacking = missing_objects(directory, commits)
+            if not lacking:
+                return base
+            message = f"{where} doesn't have all the commits it needs"
+    raise BaseMissing(lacking, message if len(bases) == 1 else reason)
+
+
+def _object_format(base: Path) -> str | None:
+    try:
+        return run_git(base, "rev-parse", "--show-object-format").strip()
+    except GitError:
+        return None
+
+
+def _complete(
+    directory: Path, base: Path, record: GitRecord, *, temporary: bool
+) -> bool:
+    """Add what a nested repository lacks from a base. False if the base lacks some."""
+    if _object_format(base) != record.object_format:
+        return False
+    shallow = directory / SHALLOW
+    starts = shallow.read_text().split()
+    if missing_objects(base, starts):
+        return False
+    alternates = directory / OBJECTS / "info" / "alternates"
+    promises = list((directory / OBJECTS / "pack").glob("*.promisor"))
+    borrow_objects(directory, object_directories(base))
+    shallow.unlink()
+    for file in promises:
+        file.unlink()
+    try:
+        options = ("rev-list", "--objects", "--quiet", "--all")
+        run_git(directory, "--no-replace-objects", *options, isolated=True)
+    except GitError:
+        # The base is a shallow or partial clone itself, or damaged.
+        alternates.unlink()
+        shallow.write_text("".join(f"{name}\n" for name in starts))
+        for file in promises:
+            file.touch()
+        return False
+    if not temporary:
+        run_git(directory, "repack", "-a", "-d", "--quiet", isolated=True)
+        alternates.unlink()
+    return True
 
 
 def _place_objects(files: Path, record: GitRecord, directory: Path) -> None:

@@ -10,7 +10,7 @@ from functools import cached_property
 from pathlib import Path
 
 from private_sync.built_in_ignores import ignored_directory, ignored_file
-from private_sync.discovery import is_repo
+from private_sync.discovery import is_git_directory, is_repo
 from private_sync.git_status import (
     GitError,
     IndexEntry,
@@ -79,9 +79,22 @@ class Notice:
 
 
 GIT_FAILED = "git-failed"
-NESTED_REPOSITORY = "nested-repository"
+IGNORED_REPOSITORY = "ignored-bare-repository"
 SPECIAL_FILE = "special-file"
 UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True, slots=True)
+class NestedPlace:
+    """Where a scan found another repository, whose files it leaves to another scan.
+
+    `rule` is the Rule that applies to the directory. `is_bare` means that the directory
+    is a git directory itself.
+    """
+
+    path: str
+    rule: Rule | None = None
+    is_bare: bool = False
 
 
 @dataclass
@@ -89,8 +102,12 @@ class CheckoutScan:
     """What a Checkout holds. A backup of it is incomplete if there are `problems`.
 
     `worktree` is git's name for a linked worktree, and None for the main checkout.
-    `filters` are the git filters in the config that change what git stores. With
-    `git_failed`, nothing is known about unsaved content.
+    `directory` is where an Archive has the files. `filters` are the git filters in the
+    config that change what git stores. With `git_failed`, nothing is known about
+    unsaved content.
+
+    `nested` are the repositories in it, and `left_out` those that a Rule leaves out.
+    `empty_submodules` are the paths of submodules without any files.
     """
 
     root: Path
@@ -102,6 +119,10 @@ class CheckoutScan:
     notes: list[Notice] = field(default_factory=list)
     filters: list[str] = field(default_factory=list)
     git_failed: bool = False
+    directory: str = "main"
+    nested: list[NestedPlace] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
+    empty_submodules: list[str] = field(default_factory=list)
 
 
 def scan_checkout(
@@ -111,34 +132,43 @@ def scan_checkout(
     worktree: str | None = None,
     leave_out: Collection[Path] = (),
     within: str = "",
-    asks_git: bool = True,
+    without_git: GitState | None = None,
+    inside: str = "",
+    rule: Rule | None = None,
+    in_linked_worktree: bool = False,
 ) -> CheckoutScan:
     """Assign every file below `root`, a resolved path. The result is sorted by path.
 
     `worktree` is git's name for a linked worktree. Directories in `leave_out`, such as
-    other Checkouts, aren't searched.
+    other Checkouts, aren't searched. Other repositories aren't either, but are listed.
 
     With `within`, a path relative to `root`, only that file or directory is looked at.
     It is listed in the result even if a directory above it is Ignored.
 
     If git fails, that is a problem in the result, and the files are assigned like those
-    of a plain directory. Without `asks_git` they are too, because git can't use the
-    repository as a whole.
+    of a plain directory. `without_git` is the state that files get in place of asking
+    git. GitState.NO_GIT stands for a repository that git can't use as a whole.
+
+    `inside` is the path of a Checkout in the one that the Rules are for, and `rule` the
+    Rule that applies to it there. `in_linked_worktree` says that the outer one is a
+    linked worktree.
     """
     # A linked worktree that has lost its `.git` file is one where git fails.
     scan = CheckoutScan(root, worktree, worktree is not None or is_repo(root))
-    inside = {str(path.relative_to(root)) for path in leave_out if root in path.parents}
+    others = {str(path.relative_to(root)) for path in leave_out if root in path.parents}
     git_view: _GitView | None = None
-    scan.git_failed = scan.is_repository and not asks_git
-    if scan.is_repository and asks_git:
+    scan.git_failed = scan.is_repository and without_git is GitState.NO_GIT
+    if scan.is_repository and without_git is None:
         try:
             git_view = _GitView(root)
             scan.filters = git_view.filters
         except GitError as exc:
             scan.git_failed = True
             scan.problems.append(git_failure(exc))
-    _Walk(scan, git_view, rules, inside, within).run()
-    for found in (scan.files, scan.ignored, scan.problems, scan.notes):
+    in_linked_worktree = in_linked_worktree or worktree is not None
+    walk = _Walk(scan, git_view, rules, others, within, inside, in_linked_worktree)
+    walk.run(without_git or GitState.NO_GIT, rule)
+    for found in (scan.files, scan.ignored, scan.problems, scan.notes, scan.nested):
         found.sort(key=lambda item: item.path)
     return scan
 
@@ -272,6 +302,8 @@ class _Walk:
         rules: Rules,
         leave_out: set[str],
         within: str,
+        inside: str,
+        in_linked_worktree: bool,
     ) -> None:
         self._scan = scan
         self._git = git_view
@@ -279,13 +311,31 @@ class _Walk:
         self._leave_out = leave_out
         self._within = within
         self._root = str(scan.root)
+        # What comes before a path for the Rules.
+        self._prefix = f"{inside}/" if inside else ""
+        self._in_linked_worktree = in_linked_worktree
 
-    def run(self) -> None:
+    def run(self, without_git: GitState, rule: Rule | None) -> None:
         # A file that git doesn't mention, such as one created since, is untracked.
-        state = GitState.NO_GIT if self._git is None else GitState.UNTRACKED
-        to_visit = [_Directory("", state)]
+        state = without_git if self._git is None else GitState.UNTRACKED
+        to_visit = [_Directory("", state, rule=rule)]
         while to_visit:
             to_visit.extend(self._visit(to_visit.pop()))
+        if self._git is not None:
+            self._scan.empty_submodules = sorted(
+                filter(self._is_empty, self._git.submodules)
+            )
+
+    def _is_empty(self, submodule: str) -> bool:
+        rule = self._rules.match(self._prefix + submodule, is_directory=True)
+        if rule is not None and rule.layer is None:
+            return False
+        try:
+            return not os.listdir(self._absolute(submodule))
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            return False
 
     def _absolute(self, path: str) -> str:
         return os.path.join(self._root, path)
@@ -296,7 +346,10 @@ class _Walk:
         directory = self._look_up(directory)
         if directory.is_ignored and (not was_ignored or directory.path == self._within):
             self._ignore(directory)
-        if directory.is_ignored and not self._may_hold_files_to_list(directory):
+        lists_files = self._lists_files(directory)
+        if not lists_files and directory.rule is not None:
+            if is_repo(Path(self._absolute(directory.path))):
+                self._scan.left_out.append(directory.path)
             return []
 
         try:
@@ -305,16 +358,24 @@ class _Walk:
         except FileNotFoundError:
             return []
         except OSError as exc:
-            self._unreadable(f"{directory.path}/", exc)
+            if lists_files:
+                self._unreadable(f"{directory.path}/", exc)
             return []
 
-        if directory.path and not directory.is_ignored:
-            has_git = any(entry.name == ".git" for entry in entries)
-            directory = self._look_inside(directory, has_git)
-            if directory.is_ignored:
-                self._ignore(directory)
-                if not self._may_hold_files_to_list(directory):
+        if directory.path:
+            names = {entry.name for entry in entries}
+            is_bare = self._is_bare_repository(directory.path, names)
+            if is_bare or ".git" in names:
+                if not self._add_nested(directory, is_bare=is_bare):
                     return []
+                directory = replace(
+                    directory, git_state=GitState.NESTED, built_in_ignore=None
+                )
+            elif not directory.is_ignored:
+                directory = self._look_inside(directory)
+                if directory.is_ignored:
+                    self._ignore(directory)
+                    lists_files = self._lists_files(directory)
 
         subdirectories: list[_Directory] = []
         for entry in entries:
@@ -326,9 +387,40 @@ class _Walk:
             if entry.is_dir(follow_symlinks=False):
                 if path not in self._leave_out:
                     subdirectories.append(replace(directory, path=path))
-            else:
+            elif lists_files:
                 self._add_file(entry, path, directory)
         return subdirectories
+
+    def _lists_files(self, directory: _Directory) -> bool:
+        """Whether files are looked at. In a directory with a built-in ignore, a scan
+        may look for nothing but other repositories."""
+        return not directory.is_ignored or self._may_hold_files_to_list(directory)
+
+    def _is_bare_repository(self, path: str, names: set[str]) -> bool:
+        """Files that git tracks belong to the Checkout, whatever they look like."""
+        return (
+            {"HEAD", "objects", "refs"} <= names
+            and ".git" not in names
+            and is_git_directory(Path(self._absolute(path)))
+            and not (self._git and self._git.holds_clean_files(path))
+        )
+
+    def _add_nested(self, directory: _Directory, *, is_bare: bool) -> bool:
+        """Record another repository. Returns whether to go on with its files here. That
+        is so if a Rule leaves it out, but another one may keep some of them."""
+        path = directory.path
+        if directory.is_ignored and directory.rule is not None:
+            self._scan.left_out.append(path)
+            return True
+        if directory.is_ignored and is_bare:
+            message = (
+                "a bare repository in an Ignored directory, which isn't saved, because "
+                "tools keep such repositories as a cache"
+            )
+            self._scan.notes.append(Notice(IGNORED_REPOSITORY, path, message))
+        else:
+            self._scan.nested.append(NestedPlace(path, directory.rule, is_bare))
+        return False
 
     def _look_up(self, directory: _Directory) -> _Directory:
         """Apply what git and the Rules say about a directory by its path."""
@@ -337,7 +429,7 @@ class _Walk:
         if self._git and directory.path in self._git.gitignored_directories:
             directory = replace(directory, git_state=GitState.GITIGNORED)
         rule = self._rules.match_entry(
-            directory.path, is_directory=True, above=directory.rule
+            self._prefix + directory.path, is_directory=True, above=directory.rule
         )
         if rule is directory.rule:
             return directory
@@ -349,26 +441,13 @@ class _Walk:
             return True
         if ignored.rule and self._git and self._git.holds_clean_files(ignored.path):
             return True
-        return self._rules.may_include_below(ignored.path, ignored.rule)
+        return self._rules.may_include_below(self._prefix + ignored.path, ignored.rule)
 
-    def _look_inside(self, directory: _Directory, has_git: bool) -> _Directory:
+    def _look_inside(self, directory: _Directory) -> _Directory:
         path = directory.path
-        state = directory.git_state
-        is_submodule = self._git is not None and path in self._git.submodules
-        if is_submodule or (has_git and state is GitState.UNTRACKED):
-            state = GitState.NESTED
-        if has_git:
-            self._scan.problems.append(
-                Notice(
-                    NESTED_REPOSITORY,
-                    path,
-                    "nested repository: its files are counted, but its git history, "
-                    "and which of its files are tracked, aren't looked at yet",
-                )
-            )
-        if has_git or is_submodule:
-            # Its name, or that of a directory above it, says nothing about its files.
-            return replace(directory, git_state=state, built_in_ignore=None)
+        if self._git is not None and path in self._git.submodules:
+            # It has lost its `.git`. The name says nothing about the files.
+            return replace(directory, git_state=GitState.NESTED, built_in_ignore=None)
         ignored_by = directory.built_in_ignore or ignored_directory(
             self._absolute(path)
         )
@@ -377,18 +456,15 @@ class _Walk:
             and directory.rule is None
             and not (self._git and self._git.keeps(path))
         )
-        return replace(
-            directory,
-            git_state=state,
-            built_in_ignore=ignored_by,
-            is_ignored=is_ignored,
-        )
+        return replace(directory, built_in_ignore=ignored_by, is_ignored=is_ignored)
 
     def _add_file(
         self, entry: os.DirEntry[str], path: str, directory: _Directory
     ) -> None:
         state = self._git.state(path) if self._git else None
-        rule = self._rules.match_entry(path, is_directory=False, above=directory.rule)
+        rule = self._rules.match_entry(
+            self._prefix + path, is_directory=False, above=directory.rule
+        )
         if (
             directory.is_ignored
             and path != self._within
@@ -409,7 +485,7 @@ class _Walk:
             git_state=state or directory.git_state,
             size=info.st_size,
             built_in_ignore=directory.built_in_ignore or ignored_file(entry.name),
-            in_linked_worktree=self._scan.worktree is not None,
+            in_linked_worktree=self._in_linked_worktree,
             rule=rule,
         )
         if is_regular and depends_on_text(facts):

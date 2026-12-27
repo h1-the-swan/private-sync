@@ -98,8 +98,11 @@ def save_git_directory(
     copy: GitDirectoryCopy,
     writer: ArchiveWriter,
     temporary: Path,
+    into: str = "",
 ) -> list[Notice]:
     """Write the files of a git directory to an Archive, and return the problems.
+
+    `into` is the directory of a nested repository in the Archive.
 
     `leave_out` are directories in it that belong to something else, such as Checkouts.
     `temporary` is a new directory for files that are changed before they are saved.
@@ -119,7 +122,7 @@ def save_git_directory(
                 reason = "it has a name that only a git directory may have"
                 problems[item.name] = _not_saved(item.name, reason)
                 continue
-            result, has_secrets = _save(item, writer, temporary)
+            result, has_secrets = _save(item, writer, temporary, into)
             if has_secrets:
                 secrets.add(item.name)
             if result.saved is not None:
@@ -216,7 +219,7 @@ class _Search:
 
 
 def _save(
-    item: _Item, writer: ArchiveWriter, temporary: Path
+    item: _Item, writer: ArchiveWriter, temporary: Path, top: str
 ) -> tuple[CopyResult, bool]:
     """Copy one file, and return whether passwords or tokens were taken out of it."""
     clean = _without_credentials(item, temporary)
@@ -233,7 +236,7 @@ def _save(
             if clean is not None:
                 source.chmod(0o600)
                 source.write_bytes(clean)
-    into = "/".join(filter(None, (GIT_COPY, item.name.rpartition("/")[0])))
+    into = "/".join(filter(None, (top, GIT_COPY, item.name.rpartition("/")[0])))
     return writer.copy(source.parent, source.name, into), clean is not None
 
 

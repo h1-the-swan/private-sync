@@ -325,22 +325,6 @@ def test_damaged_repository_is_copied_as_it_is(
     assert set(unpacked.files) == {"main/a.txt"}
 
 
-def test_nested_repository_is_a_problem(
-    home: Path, tmp_path: Path, backups: Backups
-) -> None:
-    repo = make_repo(home / "repo", {"a.txt": "a"})
-    make_repo(repo / "vendor" / "lib", {"b.txt": "b"})
-
-    run = backups.run(repo)
-
-    assert run.code == 1
-    assert "vendor/lib: nested repository" in run.out
-    unpacked = run.unpack(tmp_path / "unpacked")
-    assert ("nested-repository", "main", "vendor/lib") in unpacked.problems
-    assert "main/vendor/lib: nested repository" in unpacked.not_included
-    assert set(unpacked.files) == {"main/vendor/lib/b.txt"}
-
-
 def test_filtered_file_is_saved_beside_the_history(
     home: Path, tmp_path: Path, backups: Backups
 ) -> None:

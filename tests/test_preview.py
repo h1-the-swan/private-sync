@@ -314,66 +314,6 @@ def test_output_that_cannot_hold_a_name_does_not_crash(tmp_path: Path) -> None:
 # Nested repositories.
 
 
-def test_nested_repository_is_included_and_reported(tmp_path: Path, preview) -> None:
-    repo = make_repo(tmp_path / "repo", {"a.txt": 1})
-    nested = make_repo(repo / "build", {"code.py": 10, "sub/more.py": 10})
-    write(nested / "node_modules" / "x.js", 1000)
-
-    result = preview(repo)
-
-    assert result.code == 1
-    assert result.layer("unsaved") == ("2", "20 B")
-    assert "build" in result.section("Problems")
-    assert "build/node_modules/" in result.section("Ignored")
-
-
-def test_nested_repository_in_a_gitignored_directory(tmp_path: Path, preview) -> None:
-    repo = make_repo(tmp_path / "repo", {".gitignore": "vendor/\n"})
-    make_repo(repo / "vendor" / "lib", {"code.py": 10})
-
-    result = preview(repo)
-
-    assert result.code == 1
-    assert result.layer("small-private") == ("1", "10 B")
-    assert "vendor/lib" in result.section("Problems")
-
-
-def _add_submodule(tmp_path: Path, repo: Path) -> Path:
-    library = make_repo(tmp_path / "library", {"lib.py": 10})
-    git(
-        repo,
-        *("-c", "protocol.file.allow=always"),
-        *("submodule", "add", "-q", str(library), "sub"),
-    )
-    git(repo, "commit", "-q", "-m", "add submodule")
-    return repo / "sub"
-
-
-def test_submodule_is_included_and_reported(tmp_path: Path, preview) -> None:
-    repo = make_repo(tmp_path / "repo", {"a.txt": 1})
-    _add_submodule(tmp_path, repo)
-
-    result = preview(repo)
-
-    assert result.code == 1
-    assert result.layer("unsaved") == ("1", "10 B")
-    assert "sub" in result.section("Problems")
-
-
-def test_broken_submodule_does_not_affect_the_outer_repository(
-    tmp_path: Path, preview
-) -> None:
-    repo = make_repo(tmp_path / "repo", {"a.txt": 1})
-    submodule = _add_submodule(tmp_path, repo)
-    shutil.rmtree(repo / ".git" / "modules")
-    write(submodule / "new.py", 10)
-
-    result = preview(repo)
-
-    assert result.layer("unsaved") == ("2", "20 B")
-    assert "git failed" not in result.out
-
-
 # History.
 
 

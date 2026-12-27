@@ -19,13 +19,15 @@ def walk_ignored(
     Yields paths relative to the Checkout, with None for what can't be read. A directory
     comes before its entries, those before anything deeper, and names are in order. A
     `.git` is yielded and not entered. `separate_directories` are absolute paths that
-    aren't part of a Checkout around them, and are left out.
+    aren't part of a Checkout around them, and are left out. So are nested repositories,
+    where the scan has looked at everything.
     """
+    nested = {place.path for place in scan.nested}
     to_visit = deque([ignored_path.removesuffix("/")])
     while to_visit:
         path = to_visit.popleft()
         absolute = os.path.join(scan.root, path)
-        if _is_listed(scan, path) or absolute in separate_directories:
+        if path in nested or absolute in separate_directories or _is_listed(scan, path):
             continue
         try:
             info = os.lstat(absolute)

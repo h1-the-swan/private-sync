@@ -59,7 +59,7 @@ class Preview:
         """
         # What git stores is compressed already.
         by_layer = dict.fromkeys((layer.name for layer in LAYERS), 0)
-        by_layer[HISTORY.name] = self.plan.history_size or 0
+        by_layer[HISTORY.name] = self.plan.size_of_all_history
         for checkout in self.contents:
             for content in checkout.contents:
                 by_layer[content.layer] += content.compressed_size
@@ -80,7 +80,7 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
     items = find_large_items(contents)
     separate = {str(path) for path in plan.project.separate_directories}
     for item in items[:top]:
-        add_suggestions(item, contents, plan.rules, separate)
+        add_suggestions(item, contents, plan.rules, separate, plan.nested)
     preview = Preview(
         plan,
         contents,
@@ -96,17 +96,17 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
 
 
 def _history_saving(plan: Plan) -> HistorySaving | None:
-    git_directory = plan.project.git_directory
+    git_directory, record = plan.project.git_directory, plan.record
     lines = project_settings_lines(plan.project.root)
-    if git_directory is None or lines is None:
+    if git_directory is None or record is None or lines is None:
         return None
     if plan.history_form is not HistoryForm.BUNDLE:
         return None
     try:
-        form = history_form(git_directory, only_unpushed=True)
+        form = history_form(record, only_unpushed=True)
         if form is not HistoryForm.UNPUSHED_COMMITS:
             return None
-        size, _ = estimate_history_size(git_directory, form)
+        size, _ = estimate_history_size(git_directory, record, form)
     except GitError:
         return None
     return HistorySaving(lines, size) if size < (plan.history_size or 0) else None

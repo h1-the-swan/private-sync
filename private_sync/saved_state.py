@@ -7,6 +7,9 @@ it end each path with a NUL.
 The history is in `history.bundle`. For a shallow or partial clone, `objects/`,
 `shallow` and `packed-refs` take its place, with the same names and content as in a git
 directory.
+
+A nested repository has the same in `nested/<number>/`, in place of the top of the
+Archive. The files of its Checkouts are where they were in the Checkout around them.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ GIT_STATE = "git-state-not-saved"
 
 GIT_DIRECTORY = "git"
 BUNDLE = f"{GIT_DIRECTORY}/history.bundle"
+NESTED = "nested"
 # In place of all others, a copy of a git directory that git can't use.
 GIT_COPY = f"{GIT_DIRECTORY}/directory"
 # Stands in that copy for a `.git` that is a file or symlink and leads nowhere.
@@ -71,9 +75,15 @@ TODO_LISTS = (
 _BUILT_IN_STRATEGIES = {"octopus", "ort", "ours", "recursive", "resolve", "subtree"}
 
 
-def git_files_directory(checkout_directory: str) -> str:
-    """The directory in an Archive with the git files of a Checkout."""
-    return f"{GIT_DIRECTORY}/{checkout_directory}"
+def checkout_directory(worktree: str | None) -> str:
+    """The directory in an Archive that stands for a Checkout, from git's name."""
+    return "main" if worktree is None else f"worktrees/{worktree}"
+
+
+def git_files_directory(worktree: str | None) -> str:
+    """The directory in an Archive with the git files of a Checkout. For one of a nested
+    repository, it is below that of the repository."""
+    return f"{GIT_DIRECTORY}/{checkout_directory(worktree)}"
 
 
 @dataclass(frozen=True)

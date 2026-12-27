@@ -18,6 +18,7 @@
     "checkouts",
     "git",
     "git_directory_copy",
+    "nested_repositories",
     "files",
     "problems",
     "notes"
@@ -42,38 +43,7 @@
       "type": "string"
     },
     "project": {
-      "title": "The Project",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "path",
-        "kind",
-        "git_directory"
-      ],
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "path": {
-          "title": "Absolute path on the Machine",
-          "type": "string"
-        },
-        "kind": {
-          "enum": [
-            "repository",
-            "bare-repository",
-            "directory"
-          ]
-        },
-        "git_directory": {
-          "title": "Absolute path of the git directory that all Checkouts share, or null",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      }
+      "$ref": "#/$defs/project"
     },
     "cut_off": {
       "$ref": "#/$defs/layer"
@@ -104,6 +74,13 @@
     },
     "git_directory_copy": {
       "$ref": "#/$defs/git_directory_copy"
+    },
+    "nested_repositories": {
+      "title": "Submodules and other git repositories inside the Checkouts, without those that a Rule leaves out. Their files are listed in `files`, with those of the Checkout around them",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/nested_repository"
+      }
     },
     "files": {
       "title": "Every file and symlink copied from a Checkout",
@@ -186,8 +163,11 @@
       ],
       "properties": {
         "directory": {
-          "title": "Where the Archive has its files",
-          "type": "string"
+          "title": "Where the Archive has its files. null for a Checkout of a nested repository whose files it doesn't have",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "worktree": {
           "title": "git's name for a linked worktree, or null for the main checkout",
@@ -240,6 +220,8 @@
         "is_shallow",
         "is_partial",
         "only_unpushed",
+        "leaves_out_pushed",
+        "promisors",
         "bundle",
         "files"
       ],
@@ -300,6 +282,17 @@
         "only_unpushed": {
           "title": "Whether the bundle has only the commits that were on no remote, as the user can choose. It leaves out refs that lead to nothing else, and is null if there are no such commits",
           "type": "boolean"
+        },
+        "leaves_out_pushed": {
+          "title": "Whether the Archive has only the commits of a nested repository that were on no remote, with git's own files like those of a shallow and partial clone. A restore needs the remote for the commits before them, and for files that didn't change since",
+          "type": "boolean"
+        },
+        "promisors": {
+          "title": "The names of the remotes that have what such a clone lacks",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "files": {
           "title": "The other files of git in the Archive. Empty if the Cut-off leaves the history out",
@@ -550,7 +543,7 @@
       ],
       "properties": {
         "path": {
-          "title": "Path in the Archive",
+          "title": "Path in the Archive, or below the directory of a nested repository",
           "type": "string"
         },
         "size": {
@@ -604,6 +597,74 @@
         },
         "message": {
           "type": "string"
+        }
+      }
+    },
+    "project": {
+      "title": "The Project, or a nested repository",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "path",
+        "kind",
+        "git_directory"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "title": "Absolute path on the Machine",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repository",
+            "bare-repository",
+            "directory"
+          ]
+        },
+        "git_directory": {
+          "title": "Absolute path of the git directory that all Checkouts share, or null",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "nested_repository": {
+      "title": "A nested repository, with the same description as the Project has",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directory",
+        "project",
+        "checkouts",
+        "git",
+        "git_directory_copy"
+      ],
+      "properties": {
+        "directory": {
+          "title": "Where the Archive has its git files. Their paths in `git` and `git_directory_copy` are below it",
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/project"
+        },
+        "checkouts": {
+          "title": "Every Checkout that git knows of. One that isn't inside the Project is `left-out`",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/checkout"
+          }
+        },
+        "git": {
+          "$ref": "#/$defs/git"
+        },
+        "git_directory_copy": {
+          "$ref": "#/$defs/git_directory_copy"
         }
       }
     }

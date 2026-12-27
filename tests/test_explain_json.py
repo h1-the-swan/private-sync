@@ -136,7 +136,7 @@ def test_checkout_and_git_data(repo: Path, explain) -> None:
 
 def test_problems_and_notes(repo: Path, explain) -> None:
     os.mkfifo(repo / "pipe")
-    make_repo(repo / "nested", {"file": 1})
+    write(repo / "nested" / ".git", "gitdir: nowhere")
 
     pipe = explain(repo / "pipe")
     nested = explain(repo / "nested", "--project", repo)
@@ -146,7 +146,7 @@ def test_problems_and_notes(repo: Path, explain) -> None:
     assert not pipe.explanation["ignored"]
     assert nested.code == 1
     (problem,) = nested.explanation["problems"]["items"]
-    assert (problem["code"], problem["path"]) == ("nested-repository", "nested")
+    assert (problem["code"], problem["path"]) == ("git-failed", "nested")
 
 
 def test_plain_directory_and_name_that_is_not_utf8(tmp_path: Path, explain) -> None:

@@ -7,15 +7,14 @@ from collections.abc import Collection
 from enum import StrEnum
 from pathlib import Path
 
-from private_sync.git_status import GitError, index_entries, remote_urls, run_git
+from private_sync.git_history import GitRecord
+from private_sync.git_status import GitError, index_entries, run_git
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     find_object_files,
-    is_partial_clone,
-    is_shallow_clone,
     object_directories,
 )
-from private_sync.unpushed_history import not_on, tracked_remotes
+from private_sync.unpushed_history import find_pushed, not_on, tracked_remotes
 
 
 class HistoryForm(StrEnum):
@@ -26,24 +25,29 @@ class HistoryForm(StrEnum):
     OBJECT_FILES = "object-files"
     # With only the commits that are on no remote, because the user asked for that.
     UNPUSHED_COMMITS = "unpushed-commits"
+    # The same for a nested repository, with what a restore needs to make a repository
+    # of them without the remote.
+    UNPUSHED_OBJECTS = "unpushed-objects"
     # Of a repository that git can't use, with everything else in it.
     GIT_DIRECTORY = "git-directory"
 
 
-def history_form(git_directory: Path, *, only_unpushed: bool = False) -> HistoryForm:
-    """`only_unpushed` has an effect only if the rest can be had from a remote."""
-    if is_shallow_clone(git_directory) or is_partial_clone(
-        object_directories(git_directory)
-    ):
+_ONLY_UNPUSHED = (HistoryForm.UNPUSHED_COMMITS, HistoryForm.UNPUSHED_OBJECTS)
+
+
+def history_form(
+    record: GitRecord, *, only_unpushed: bool = False, is_nested: bool = False
+) -> HistoryForm:
+    """`only_unpushed` has an effect only if the rest can be had from a remote. For a
+    nested repository that is always asked for."""
+    has_remote = bool(tracked_remotes(record.refs, record.remotes))
+    if is_nested and has_remote:
+        return HistoryForm.UNPUSHED_OBJECTS
+    if record.is_incomplete:
         return HistoryForm.OBJECT_FILES
-    if only_unpushed and _tracked_remotes(git_directory):
+    if only_unpushed and has_remote:
         return HistoryForm.UNPUSHED_COMMITS
     return HistoryForm.BUNDLE
-
-
-def _tracked_remotes(git_directory: Path) -> list[str]:
-    refs = run_git(git_directory, "for-each-ref", "--format=%(refname)", "refs/remotes")
-    return tracked_remotes(refs.splitlines(), remote_urls(git_directory))
 
 
 def count_unpushed_commits(git_directory: Path) -> int:
@@ -68,7 +72,7 @@ def count_unpushed_commits(git_directory: Path) -> int:
 
 
 def estimate_history_size(
-    git_directory: Path, form: HistoryForm
+    git_directory: Path, record: GitRecord, form: HistoryForm
 ) -> tuple[int, GitError | None]:
     """Estimated bytes for all refs and stashes, and the HEAD and staged content of
     every Checkout.
@@ -78,10 +82,10 @@ def estimate_history_size(
     """
     error = None
     try:
-        size = _size_of_objects(git_directory, form, with_index=True)
+        size = _size_of_objects(git_directory, record, form, with_index=True)
     except GitError as exc:
         error = exc
-        size = _size_of_objects(git_directory, form, with_index=False)
+        size = _size_of_objects(git_directory, record, form, with_index=False)
     if form is HistoryForm.OBJECT_FILES:
         directories = object_directories(git_directory)
         size = sum(file.size for file in find_object_files(directories))
@@ -89,7 +93,7 @@ def estimate_history_size(
 
 
 def _size_of_objects(
-    git_directory: Path, form: HistoryForm, *, with_index: bool
+    git_directory: Path, record: GitRecord, form: HistoryForm, *, with_index: bool
 ) -> int:
     """The size that git needs for each object that is saved, once for each."""
     stashes = run_git(git_directory, "rev-list", "-g", "--ignore-missing", "refs/stash")
@@ -108,23 +112,34 @@ def _size_of_objects(
         }
         indexed, staged = [], "".join(f"{name}\n" for name in sorted(names))
     options, settings = ["--use-bitmap-index"], {}
-    if form is HistoryForm.OBJECT_FILES:
+    if form is HistoryForm.OBJECT_FILES or (
+        form is HistoryForm.UNPUSHED_OBJECTS and record.is_partial
+    ):
         options, settings = ["--missing=allow-promisor"], MAY_LACK_OBJECTS
-    but = []
-    if form is HistoryForm.UNPUSHED_COMMITS:
-        but = not_on(_tracked_remotes(git_directory))
-    # --all and --indexed-objects cover the HEAD and index of every Checkout.
+    everything, but, of_nested = ["--all"], [], ""
+    if form in _ONLY_UNPUSHED:
+        but = not_on(tracked_remotes(record.refs, record.remotes))
+    if form is HistoryForm.UNPUSHED_OBJECTS:
+        tips = {*record.refs.values(), *record.heads, *stashes.split()}
+        unpushed, pushed = find_pushed(git_directory, tips, but)
+        pushed |= record.heads - unpushed
+        # Not the tags themselves, of which any clone has many. Staged content is mostly
+        # the same as that of the commits that are checked out.
+        everything = []
+        names = [*unpushed, *(f"^{commit}^{{tree}}" for commit in pushed)]
+        of_nested = "".join(f"{name}\n" for name in sorted(names))
+    # These cover the HEAD and index of every Checkout.
     size = run_git(
         git_directory,
         "rev-list",
         "--disk-usage",
         "--objects",
         *options,
-        "--all",
+        *everything,
         *indexed,
         "--stdin",
         *but,
-        stdin=(stashes + staged).encode(),
+        stdin=(stashes + staged + of_nested).encode(),
         settings=settings,
     )
     return int(size)

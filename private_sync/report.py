@@ -24,7 +24,7 @@ from private_sync.layers import (
 )
 from private_sync.old_archives import OldArchives
 from private_sync.paths import display_path, printable
-from private_sync.plan import Plan
+from private_sync.plan import NestedPlan, Plan
 from private_sync.preview import Preview
 from private_sync.project import Project
 from private_sync.user_directories import config_file
@@ -63,19 +63,18 @@ def parse_size(text: str) -> int:
 def render_preview(preview: Preview) -> str:
     plan = preview.plan
     project = plan.project
-    lines = [_project_line(project)]
-    if project.is_repository:
-        lines += _project_facts(plan)
+    lines = [_project_line(project), *_project_facts(plan)]
     lines += ["", *_layer_table(preview), "", *_table_explanation(plan)]
     lines += _warnings(preview)
     lines += _large_content(preview)
+    lines += _nested(plan, preview.top)
     lines += _databases(preview.databases, preview.top)
     lines += _ignored([path for scan in plan.checkouts for path in scan.ignored])
-    notes = [(scan, note) for scan in plan.checkouts for note in scan.notes]
-    lines += _notices("Notes", project.notes, notes)
-    problems = [(scan, problem) for scan in plan.checkouts for problem in scan.problems]
+    lines += _notices("Notes", project.notes, plan.checkout_notes)
     lines += _notices(
-        "Problems, which leave a backup incomplete", plan.problems, problems
+        "Problems, which leave a backup incomplete",
+        plan.problems,
+        plan.checkout_problems,
     )
     return "\n".join(lines) + "\n"
 
@@ -83,9 +82,7 @@ def render_preview(preview: Preview) -> str:
 def render_short_preview(preview: Preview) -> str:
     """The preview of one of several Projects, without what can wait for its own."""
     plan = preview.plan
-    lines = [_project_line(plan.project)]
-    if plan.project.is_repository:
-        lines += _project_facts(plan)
+    lines = [_project_line(plan.project), *_project_facts(plan)]
     lines += _layer_table(preview)
     large, more = preview.large_items, len(preview.more_large_items)
     if large:
@@ -95,14 +92,15 @@ def render_short_preview(preview: Preview) -> str:
     others = [
         (len(preview.rule_warnings) + preview.has_very_large_history, "warning"),
         (len(preview.databases.found), "SQLite database"),
-        (len(plan.project.notes) + sum(len(it.notes) for it in plan.checkouts), "note"),
+        (len(plan.project.notes) + len(plan.checkout_notes), "note"),
     ]
     counts = [_count(number, noun) for number, noun in others if number]
     if counts:
         lines.append(f"Not shown here: {', '.join(counts)}")
-    problems = [(scan, problem) for scan in plan.checkouts for problem in scan.problems]
     lines += _notices(
-        "Problems, which leave a backup incomplete", plan.problems, problems
+        "Problems, which leave a backup incomplete",
+        plan.problems,
+        plan.checkout_problems,
     )[1:]
     return "\n".join(lines) + "\n"
 
@@ -116,11 +114,21 @@ def _project_line(project: Project) -> str:
 
 
 def _project_facts(plan: Plan) -> list[str]:
-    unpushed = plan.unpushed_commits
-    return [
-        _checkouts_line(plan),
-        f"Commits on no remote: {'unknown' if unpushed is None else f'{unpushed:,}'}",
-    ]
+    lines = []
+    if plan.project.is_repository:
+        unpushed = plan.unpushed_commits
+        lines = [
+            _checkouts_line(plan),
+            f"Commits on no remote: "
+            f"{'unknown' if unpushed is None else f'{unpushed:,}'}",
+        ]
+    if plan.nested:
+        commits = sum(nested.unpushed_commits or 0 for nested in plan.nested)
+        lines.append(
+            f"Nested repositories: {len(plan.nested):,}, with "
+            f"{_count(commits, 'commit')} on no remote"
+        )
+    return lines
 
 
 def _checkouts_line(plan: Plan) -> str:
@@ -147,7 +155,7 @@ def _layer_table(preview: Preview) -> list[str]:
     for total in plan.layer_totals():
         files, size = str(total.files), format_size(total.size)
         if total.layer == HISTORY:
-            estimated = plan.history_size is not None
+            estimated = plan.history_size is not None or bool(plan.nested)
             files, size = "-", f"~{size}" if estimated else "-"
         through = ("~" if estimated else "") + format_size(total.size_through)
         archive = f"~{format_size(archive_sizes[total.layer.name])}"
@@ -198,6 +206,63 @@ def _warnings(preview: Preview) -> list[str]:
         rule = display_path(str(warning.rule))
         lines.append(f"  line {warning.rule.line}: {rule} {warning.message}")
     return ["", "Warnings:", *lines] if lines else []
+
+
+def _nested(plan: Plan, top: int) -> list[str]:
+    """What is saved of nested repositories, those with the most to lose first."""
+    left_out = sum(len(scan.left_out) for scan in plan.checkouts)
+    if not (plan.nested or left_out):
+        return []
+    rows: dict[tuple[str, str], list[NestedPlan]] = {}
+    for nested in plan.nested:
+        rows.setdefault((nested.path, _nested_history(nested)), []).append(nested)
+    ordered = sorted(
+        rows.items(),
+        key=lambda row: (
+            row[1][0].git_error is None,
+            row[1][0].has_remote,
+            not row[1][0].may_be_only_here,
+            -sum(nested.history_size or 0 for nested in row[1]),
+            row[0],
+        ),
+    )
+    lines = ["", "Nested repositories, whose files are counted above:"]
+    for (path, history), found in ordered[:top]:
+        where = display_path(path) + _in_checkouts(len(found))
+        worktree = found[0].outer.worktree
+        if len(found) == 1 and worktree is not None:
+            where = f"worktree {display_path(worktree)}, {where}"
+        lines.append(f"  {where}: {history}")
+    if len(ordered) > top:
+        pushed = sum(not found[0].may_be_only_here for _, found in ordered[top:])
+        lines.append(
+            f"  and {len(ordered) - top:,} more, {pushed:,} of them with all commits "
+            "on a remote"
+        )
+    if left_out:
+        what = "repository" if left_out == 1 else "repositories"
+        lines.append(f"  {left_out:,} nested {what} left out by a Rule")
+    if any(nested.has_remote for nested in plan.nested):
+        lines += [
+            "Their commits and unchanged files that are on a remote aren't saved. A "
+            "restore gets",
+            "them from there.",
+        ]
+    return lines
+
+
+def _nested_history(nested: NestedPlan) -> str:
+    """What a backup saves of the history of a nested repository."""
+    size = f" (~{format_size(nested.history_size or 0)})"
+    if nested.git_error is not None:
+        return f"git can't use it, so all of its git directory{size}"
+    if not nested.has_remote:
+        return f"no remote, so all of its history{size}"
+    if nested.unpushed_commits:
+        return f"{_count(nested.unpushed_commits, 'commit')} on no remote{size}"
+    if nested.history_size:
+        return f"stashes or staged content on no remote{size}"
+    return "all commits are on a remote"
 
 
 def _large_content(preview: Preview) -> list[str]:

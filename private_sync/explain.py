@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from private_sync.checkout import (
@@ -13,11 +13,9 @@ from private_sync.checkout import (
     Notice,
     ScannedFile,
     git_failure,
-    scan_checkout,
 )
 from private_sync.discovery import is_repo
 from private_sync.errors import (
-    NESTED_GIT_DATA,
     PATH_NOT_FOUND,
     PATH_OUTSIDE_PROJECT,
     PATH_UNREADABLE,
@@ -25,11 +23,14 @@ from private_sync.errors import (
     CodedError,
     path_error_code,
 )
-from private_sync.layers import HISTORY, Assignment
+from private_sync.git_history import try_git_record
+from private_sync.layers import HISTORY, Assignment, GitState, assign_by_rule
+from private_sync.nested import scan_with_nested
 from private_sync.paths import display_path
-from private_sync.plan import find_git_error, unused_ignore_file
+from private_sync.plan import unused_ignore_file
 from private_sync.project import Checkout, Project, resolve_project
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
+from private_sync.saved_state import checkout_directory
 
 
 class ExplainError(CodedError):
@@ -84,34 +85,42 @@ def explain_path(path: Path, project_path: Path | None = None) -> Explanation:
     explanation = Explanation(project, checkout, rules, "/".join(parts), is_directory)
     explanation.notes.extend(unused_ignore_file(project.root))
     if ".git" in parts:
-        if parts[0] != ".git" or not is_repo(checkout.path):
-            raise ExplainError(
-                f"{display_path(str(absolute))} is git data of a nested repository, "
-                "which isn't looked at yet",
-                NESTED_GIT_DATA,
-            )
-        explanation.assignment = Assignment(
-            HISTORY.name, "git's own data, saved as part of the history"
+        around = "/".join(parts[: parts.index(".git")])
+        explanation.assignment = _reason_to_leave_out(explanation, around) or (
+            Assignment(HISTORY.name, "git's own data, saved as part of the history")
         )
     else:
         _scan(explanation)
     return explanation
 
 
+def _reason_to_leave_out(explanation: Explanation, nested: str) -> Assignment | None:
+    """The Rule that leaves out a nested repository with its history, if one does."""
+    rule = explanation.rules.match(nested, is_directory=True) if nested else None
+    return assign_by_rule(rule) if rule is not None and rule.layer is None else None
+
+
 def _scan(explanation: Explanation) -> None:
     """Fill in an explanation with what a scan of its path finds."""
     path = explanation.path
-    git_error = find_git_error(explanation.project)
-    scan = scan_checkout(
+    try_git_record(explanation.project)
+    git_error = explanation.project.git_error
+    full = scan_with_nested(
         explanation.checkout.path,
         explanation.rules,
+        directory=checkout_directory(explanation.checkout.worktree),
         worktree=explanation.checkout.worktree,
         leave_out=explanation.project.separate_directories,
         within=path,
-        asks_git=git_error is None,
+        without_git=None if git_error is None else GitState.NO_GIT,
     )
+    scan = full.scan
     if git_error is not None:
         scan.problems.append(git_failure(git_error))
+    for nested in full.nested:
+        if nested.project.git_error is not None:
+            problem = git_failure(nested.project.git_error)
+            scan.problems.append(replace(problem, path=nested.path))
     explanation.problems = scan.problems
     if explanation.is_directory:
         inside = f"{path}/" if path else ""

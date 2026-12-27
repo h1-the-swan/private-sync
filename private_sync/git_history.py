@@ -98,6 +98,8 @@ class GitRecord:
     the history, so that an Archive has copies of git's own files in place of a bundle.
     `only_unpushed` means that an Archive has only the commits that are on no remote,
     and `builds_on` names those that a restore then needs from one.
+    `leaves_out_pushed` says the same about a nested repository, which an Archive has
+    like a shallow and partial clone.
     `promisors` are the remotes that have the rest of a partial clone.
 
     `stashes` starts with the newest. `checkout_refs` is by git's name for the worktree,
@@ -119,8 +121,15 @@ class GitRecord:
     is_shallow: bool = False
     is_partial: bool = False
     only_unpushed: bool = False
+    leaves_out_pushed: bool = False
     promisors: list[str] = field(default_factory=list)
     builds_on: list[str] = field(default_factory=list)
+
+    @property
+    def heads(self) -> set[str]:
+        """The commits that the Checkouts are at."""
+        heads = (self.head, *self.worktree_heads.values())
+        return {head.commit for head in heads if head.commit is not None}
 
     @property
     def required_refs(self) -> dict[str, str]:
@@ -202,6 +211,20 @@ def read_git_record(project: Project) -> GitRecord:
         is_partial=is_partial_clone(object_directories(directory)),
         promisors=promisor_remotes(directory),
     )
+
+
+def try_git_record(project: Project) -> GitRecord | None:
+    """The record, or None for a plain directory and if git can't use the repository.
+
+    `project.git_error` then says why. This doesn't search for lost objects.
+    """
+    if project.git_directory is None or project.git_error is not None:
+        return None
+    try:
+        return read_git_record(project)
+    except GitError as exc:
+        project.git_error = exc
+        return None
 
 
 def _read_worktree_heads(
@@ -289,7 +312,7 @@ def create_bundle(repository: Path, record: GitRecord, bundle: Path) -> bool:
     refs = record.refs | record.extra_refs
     if not refs:
         return False
-    _write_refs(repository, record)
+    write_refs(repository, record)
     but = []
     if record.only_unpushed:
         but = not_on(tracked_remotes(record.refs, record.remotes))
@@ -361,7 +384,8 @@ def packed_refs(record: GitRecord) -> bytes:
     return os.fsencode("".join(lines))
 
 
-def _write_refs(repository: Path, record: GitRecord) -> None:
+def write_refs(repository: Path, record: GitRecord) -> None:
+    """Give a repository of private-sync the refs and the HEAD of a record."""
     (repository / PACKED_REFS).write_bytes(packed_refs(record))
     head = record.head
     content = f"ref: {head.branch}\n" if head.branch else f"{head.commit}\n"
@@ -387,7 +411,7 @@ def save_object_files(
     copy_object_files(directories, into / OBJECTS)
     (into / PACKED_REFS).write_bytes(packed_refs(record))
     borrow_objects(repository, [into / OBJECTS])
-    _write_refs(repository, record)
+    write_refs(repository, record)
     check_objects(repository, record)
 
 

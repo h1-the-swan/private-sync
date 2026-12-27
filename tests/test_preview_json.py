@@ -135,26 +135,27 @@ def test_layers_and_cut_offs(tmp_path: Path, preview) -> None:
     ]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
 def test_problems_and_checkouts_that_are_not_looked_at(tmp_path: Path, preview) -> None:
     repo = make_repo(tmp_path / "repo", {"file": 1})
     for name in ("gone", "one", "two"):
         git(repo, "worktree", "add", "-q", str(tmp_path / name))
     shutil.rmtree(tmp_path / "gone")
     for name in ("one", "two"):
-        make_repo(tmp_path / name / "nested", {"file": 1})
+        (tmp_path / name / "locked").mkdir(mode=0)
 
     result = preview(repo, "--top", "0")
 
     assert result.code == 1
     data = result.preview
     assert data["has_problems"]
-    missing, nested = data["problems"]["items"]
+    missing, locked = data["problems"]["items"]
     assert (missing["code"], missing["checkouts"]) == ("missing-worktree", None)
     assert missing["path"] is None
     assert str(tmp_path / "gone") in missing["message"]
-    assert (nested["code"], nested["path"]) == ("nested-repository", "nested")
+    assert (locked["code"], locked["path"]) == ("unreadable", "locked/")
     # `--top` never hides a problem, and here it cuts the names in one.
-    assert nested["checkouts"]["omitted"]["count"] == 2
+    assert locked["checkouts"]["omitted"]["count"] == 2
     named = preview(repo).preview["problems"]["items"][1]
     assert named["checkouts"]["items"] == ["worktrees/one", "worktrees/two"]
     states = {entry["checkout"]: entry["state"] for entry in data["checkouts"]}
@@ -176,7 +177,9 @@ def test_problems_and_checkouts_that_are_not_looked_at(tmp_path: Path, preview) 
 def test_many_problems_are_cut(tmp_path: Path, preview) -> None:
     project = tmp_path / "plain"
     for number in range(30):
-        make_repo(project / f"{number:02}", {})
+        nested = project / f"{number:02}"
+        nested.mkdir(parents=True)
+        (nested / ".git").write_text("gitdir: nowhere")
 
     data = preview(project, "--top", "3").preview
 
