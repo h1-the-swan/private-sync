@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from private_sync.git_status import GitError, promisor_remotes, remote_urls, run_git
+from private_sync.git_status import GitError, remotes_and_promisors, run_git
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     OBJECTS,
@@ -199,17 +200,18 @@ def read_git_record(project: Project) -> GitRecord:
     extra = _EXTRA_REFS
     while any(name.startswith(f"{extra}/") for name in refs):
         extra += "-more"
+    remotes, promisors = remotes_and_promisors(directory)
     return GitRecord(
         object_format=run_git(directory, "rev-parse", "--show-object-format").strip(),
         refs=refs,
         symbolic_refs=symbolic_refs,
-        head=_read_head(directory, "HEAD", f"{extra}/head"),
-        worktree_heads=_read_worktree_heads(project, directory, extra),
-        remotes=remote_urls(directory),
+        head=_read_head(directory, "HEAD", f"{extra}/head", refs),
+        worktree_heads=_read_worktree_heads(project, directory, extra, refs),
+        remotes=remotes,
         extra=extra,
         is_shallow=is_shallow_clone(directory),
         is_partial=is_partial_clone(object_directories(directory)),
-        promisors=promisor_remotes(directory),
+        promisors=promisors,
     )
 
 
@@ -228,7 +230,7 @@ def try_git_record(project: Project) -> GitRecord | None:
 
 
 def _read_worktree_heads(
-    project: Project, directory: Path, extra: str
+    project: Project, directory: Path, extra: str, refs: Mapping[str, str]
 ) -> dict[str, Head]:
     names = {item.worktree for item in project.worktrees}
     missing = {item.worktree for item in project.missing}
@@ -237,15 +239,20 @@ def _read_worktree_heads(
         # The name itself may hold characters that a ref can't.
         saved_as = f"{extra}/worktrees/{number}"
         try:
-            heads[name] = _read_head(directory, f"worktrees/{name}/HEAD", saved_as)
+            place = f"worktrees/{name}/HEAD"
+            heads[name] = _read_head(directory, place, saved_as, refs)
         except GitError:
             if name in names:
                 raise
     return heads
 
 
-def _read_head(directory: Path, name: str, saved_as: str) -> Head:
+def _read_head(
+    directory: Path, name: str, saved_as: str, refs: Mapping[str, str]
+) -> Head:
     branch = _answer(directory, "symbolic-ref", "--quiet", name)
+    if branch in refs:
+        return Head(branch, refs[branch], None)
     commit = _answer(directory, "rev-parse", "--quiet", "--verify", name)
     if branch is None and commit is None:
         raise GitError(f"can't read {name}")

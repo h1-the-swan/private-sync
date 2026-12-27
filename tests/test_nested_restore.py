@@ -2,13 +2,16 @@
 
 import os
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
 import pytest
+from archive_forgery import Forgery
 from backup_helpers import Backups
 from nested_helpers import add_submodule, clone, commit, make_library, with_work
 from project_helpers import git, make_repo, tree_state, write
+from recording_remote import Remote
 
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("age") is None,
@@ -74,6 +77,7 @@ def test_clone_without_and_with_its_remote(
     assert git(restored, "log", "-2", "-p") == git(nested, "log", "-2", "-p")
     script = tmp_path / "new" / "repo-get-from-remotes.sh"
     assert str(script) in outcome.out
+    assert "shows these files as deleted and can't commit" in outcome.out
     write(restored / "code.py", "edited after the restore")
     subprocess.run(["sh", "-eu", str(script)], check=True)
 
@@ -387,3 +391,117 @@ def test_cut_off_without_the_history(
     unpacked = run.unpack(tmp_path / "unpacked")
     assert f"- main/lib/: branch main, at commit {head}" in unpacked.restore
     assert "- main/lib\n" in unpacked.not_included
+
+
+def test_no_command_uses_the_network_or_changes_the_source(
+    repo: Path, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    remote = Remote(tmp_path)
+    for number, options in enumerate(
+        [(), ("--depth=2",), ("--filter=blob:none",), ("--filter=tree:0",)]
+    ):
+        nested = remote.clone(repo / f"lib{number}", *options)
+        commit(nested, "local.txt", "mine")
+        write(nested / "changing.txt", "edited")
+    remote.trace.unlink(missing_ok=True)
+    before = tree_state(repo)
+
+    archive = backups.run(repo).archive
+    key = ("--key", str(backups.key_file))
+    for command in (
+        ("preview", str(repo)),
+        ("preview", str(repo), "--json"),
+        ("explain", str(repo / "lib0" / "changing.txt")),
+        ("verify", str(archive), *key),
+        ("compare", str(archive), str(repo), *key),
+    ):
+        backups.outcome(*command)
+    outcome = backups.restore(archive, tmp_path / "new")
+
+    assert not remote.was_contacted
+    assert tree_state(repo) == before
+    assert outcome.code == 1
+    for number in range(4):
+        restored = tmp_path / "new" / "repo" / f"lib{number}"
+        assert (restored / "changing.txt").read_text() == "edited"
+        assert (restored / "local.txt").read_text() == "mine"
+
+
+def test_verify_says_which_need_a_remote(
+    repo: Path, library: Path, backups: Backups
+) -> None:
+    clone(library, repo / "lib")
+    make_repo(repo / "own", {"a.txt": "a"})
+    archive = backups.run(repo).archive
+
+    outcome = backups.verify(archive)
+
+    assert outcome.code == 0
+    listed = outcome.section("Nested repositories that a restore can't complete")
+    assert listed == [f"{repo / 'lib'}: origin ({library})"]
+
+
+def test_damaged_objects_of_a_nested_repository_fail_the_check(
+    repo: Path, tmp_path: Path, backups: Backups, library: Path
+) -> None:
+    commit(clone(library, repo / "lib"), "local.txt", "mine")
+    backups.configure(f'path = "{backups.target}"\nencrypt = false', public_key="")
+    forgery = Forgery(backups.run(repo).archive)
+    names = [entry.name for entry, _ in forgery.entries]
+    assert any(name.startswith("nested/1/git/objects/pack/") for name in names)
+    forgery.entries = [
+        (entry, data[:-30] + b"\0" * 30 if entry.name.endswith(".pack") else data)
+        for entry, data in forgery.entries
+    ]
+    archive = forgery.write(tmp_path / "forged.tar.gz")
+
+    assert backups.verify(archive).code == 2
+    assert backups.restore(archive, tmp_path / "new").code == 2
+
+
+def test_database_that_is_left_out(
+    repo: Path, library: Path, tmp_path: Path, backups: Backups
+) -> None:
+    nested = clone(library, repo / "lib")
+    write(nested / ".git" / "info" / "exclude", "*.sqlite\n")
+    connection = sqlite3.connect(nested / "data.sqlite")
+    connection.execute("CREATE TABLE t (x)")
+    connection.commit()
+    connection.close()
+
+    unpacked = backups.run(repo, "--through", "history").unpack(tmp_path / "unpacked")
+
+    assert "main/lib/data.sqlite" in unpacked.not_included
+
+
+def test_merge_in_progress(
+    repo: Path, library: Path, tmp_path: Path, backups: Backups
+) -> None:
+    nested = clone(library, repo / "lib")
+    git(nested, "switch", "-q", "-c", "topic")
+    commit(nested, "code.py", "topic")
+    git(nested, "switch", "-q", "main")
+    commit(nested, "code.py", "other")
+    subprocess.run(["git", "-C", str(nested), "merge", "-q", "topic"], check=False)
+    assert (nested / ".git" / "MERGE_HEAD").exists()
+
+    outcome = backups.restore(backups.run(repo).archive, tmp_path / "new")
+
+    restored = tmp_path / "new" / "repo" / "lib"
+    assert str(restored) in outcome.out.partition("In progress")[2]
+    same = ("diff", "--name-only", "--diff-filter=U")
+    assert git(restored, *same) == "code.py\n"
+    assert (restored / ".git" / "MERGE_HEAD").exists()
+
+
+def test_size_limit_counts_nested_repositories(repo: Path, backups: Backups) -> None:
+    nested = make_repo(repo / "own", {"a.txt": "a"})
+    (nested / "big.bin").write_bytes(os.urandom(300_000))
+    git(nested, "add", "big.bin")
+    git(nested, "commit", "-q", "-m", "big")
+    git(nested, "rm", "-q", "big.bin")
+    git(nested, "commit", "-q", "-m", "gone")
+
+    error = backups.fail(repo, "--max-size", "200KB")
+
+    assert "--max-size, which is 200.0 KB" in error

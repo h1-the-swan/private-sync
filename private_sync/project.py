@@ -174,7 +174,15 @@ def _unlisted(path: Path) -> Notice:
 
 
 def _resolve_repository(start: Path) -> Project:
-    own_git_directory = _git_directory(start, "--git-dir")
+    # One command for both, unless there is a line break in a path.
+    options = ("--git-dir", "--git-common-dir")
+    lines = run_git(start, "rev-parse", *options).split("\n")
+    if len(lines) == 3:
+        own_git_directory, git_directory = (_real(start / it) for it in lines[:2])
+    else:
+        own_git_directory, git_directory = (
+            _git_directory(start, option) for option in options
+        )
     dot_git = start / ".git"
     if dot_git.is_dir():
         expected = _real(dot_git)
@@ -184,7 +192,6 @@ def _resolve_repository(start: Path) -> Project:
     if own_git_directory != expected:
         # git skipped a damaged one and found that of a parent directory.
         raise GitError("git doesn't accept its `.git` as the repository of this path")
-    git_directory = _git_directory(start, "--git-common-dir")
 
     is_main = dot_git.exists() and own_git_directory == git_directory
     main = _find_main(git_directory, start if is_main else None)

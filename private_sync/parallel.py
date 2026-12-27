@@ -1,4 +1,9 @@
-"""Do the same for many repositories at once, as git runs many times for each."""
+"""Do the same for many repositories at once.
+
+This saves time where git works on the content of each. Python runs only one thread at a
+time, also while it starts git, so scanning files or asking git short questions takes as
+long or longer this way.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import TypeVar
 
-_THREADS = 12
+_THREADS = 4
 
 _Item = TypeVar("_Item")
 _Result = TypeVar("_Result")

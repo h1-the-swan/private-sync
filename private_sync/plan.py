@@ -23,6 +23,7 @@ from private_sync.history import (
     HistoryForm,
     count_unpushed_commits,
     estimate_history_size,
+    has_only_pushed_content,
     history_form,
 )
 from private_sync.layers import HISTORY, LAYERS, GitState, Layer
@@ -32,7 +33,6 @@ from private_sync.nested import (
     submodule_git_directories,
 )
 from private_sync.old_ignore_file import unused_file_message
-from private_sync.parallel import in_parallel
 from private_sync.paths import display_path
 from private_sync.project import (
     OUTSIDE_CHECKOUTS,
@@ -267,8 +267,8 @@ def _plan_nested(
         known |= {item.project.root for item in absent}
         plans += absent
         to_search = absent
-    in_parallel(lambda nested: _add_history(nested, git_errors), plans)
     for nested in plans:
+        _add_history(nested, git_errors)
         if nested.index_error is not None and not any(
             scan.git_failed for scan in nested.checkouts
         ):
@@ -309,10 +309,16 @@ def _nested_plan(
         assert project.git_directory is not None
         project = _without_main(project, project.git_directory)
     project.notes = notes
-    plan = NestedPlan(
-        project, rules, scans, problems=problems, outer=outer, path=place.path
+    # With more than one, a record may lack the worktrees that the others know of.
+    return NestedPlan(
+        project,
+        rules,
+        scans,
+        problems=problems,
+        record=place.record if len(group) == 1 else None,
+        outer=outer,
+        path=place.path,
     )
-    return plan
 
 
 def _outside(path: Path, what: str) -> Notice:
@@ -429,6 +435,14 @@ def _add_note(project: Project, note: Notice) -> None:
         project.notes.append(note)
 
 
+def _may_have_staged_content(plan: Plan) -> bool:
+    """False only if a scan of every Checkout found none."""
+    scans = plan.checkouts
+    return plan.checkouts_not_looked_at > 0 or any(
+        scan.has_staged_content or scan.git_failed for scan in scans
+    )
+
+
 def _add_history(plan: Plan, git_errors: Mapping[Path, GitError]) -> None:
     project = plan.project
     git_directory = project.git_directory
@@ -443,9 +457,13 @@ def _add_history(plan: Plan, git_errors: Mapping[Path, GitError]) -> None:
                 only_unpushed=plan.only_unpushed,
                 is_nested=isinstance(plan, NestedPlan),
             )
-            size, index_error = estimate_history_size(git_directory, record, form)
-            plan.record = record
-            plan.unpushed_commits = count_unpushed_commits(git_directory)
+            size, index_error, unpushed = 0, None, 0
+            if _may_have_staged_content(plan) or not has_only_pushed_content(
+                git_directory, record, form
+            ):
+                size, index_error = estimate_history_size(git_directory, record, form)
+                unpushed = count_unpushed_commits(git_directory)
+            plan.record, plan.unpushed_commits = record, unpushed
             plan.history_form, plan.history_size = form, size
             plan.index_error = index_error
             return

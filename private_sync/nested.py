@@ -26,7 +26,6 @@ from private_sync.checkout import (
 from private_sync.discovery import is_git_directory
 from private_sync.git_history import GitRecord, try_git_record
 from private_sync.layers import GitState
-from private_sync.parallel import in_parallel
 from private_sync.project import Checkout, Project, ProjectError, resolve_project
 from private_sync.rules import Rules
 
@@ -77,20 +76,16 @@ def scan_with_nested(
     )
     scan.directory = directory
     result = FullScan(scan)
-    places = scan.nested
+    places = list(scan.nested)
     if not places:
         return result
-
-    def look(place: NestedPlace) -> tuple[NestedCheckout | None, CheckoutScan]:
-        return _look_at(scan, place, rules, leave_out, _within(within, place.path))
-
     while places:
-        found = in_parallel(look, places)
-        places = []
-        for nested, own in found:
-            if nested is not None:
-                result.nested.append(nested)
-            places += _merge(scan, own)
+        place = places.pop()
+        inside = _within(within, place.path)
+        nested, own = _look_at(scan, place, rules, leave_out, inside)
+        if nested is not None:
+            result.nested.append(nested)
+        places += _merge(scan, own)
     result.nested.sort(key=lambda item: item.path)
     for items in (scan.files, scan.ignored, scan.problems, scan.notes, scan.nested):
         items.sort(key=lambda item: item.path)

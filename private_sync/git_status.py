@@ -210,8 +210,8 @@ def git_status(repo_path: Path, filters: Collection[str] = ()) -> dict[str, str]
     deletion and an addition, because git may need missing objects to detect one. A file
     removed only from the index has the status of an untracked or gitignored file.
 
-    `filters` are those of `filter_names`, which aren't run. A file that needs one for a
-    comparison then counts as modified.
+    `filters` are those of `filters_and_promisors`, which aren't run. A file that needs
+    one for a comparison then counts as modified.
     """
     output = run_git(
         repo_path,
@@ -353,15 +353,22 @@ def _blob_id(content: bytes, like: IndexEntry) -> str:
     return algorithm(b"blob %d\0" % len(content) + content).hexdigest()
 
 
-def filter_names(repo_path: Path) -> list[str]:
-    """The filters in git's config that change what git stores of a file.
+def filters_and_promisors(repo_path: Path) -> tuple[list[str], list[str]]:
+    """The filters in git's config that change what git stores of a file, and the
+    remotes that a partial clone can get missing objects from. Both are names.
 
-    git runs them to compare a file with its index, and one such as that of Git LFS can
-    then write into the repository. So every command that may do this needs
+    git runs filters to compare a file with its index, and one such as that of Git LFS
+    can then write into the repository. So every command that may do this needs
     `without_filters`.
     """
-    values = _config_values(repo_path, r"^filter\..*\.(clean|process)$")
-    return sorted({key.split(".", 1)[1].rpartition(".")[0] for key in values})
+    pattern = rf"^filter\..*\.(clean|process)$|{_PROMISOR}"
+    values = _config_values(repo_path, pattern)
+    names = (
+        key.split(".", 1)[1].rpartition(".")[0]
+        for key in values
+        if key.startswith("filter.")
+    )
+    return sorted(set(names)), _promisors(values)
 
 
 def without_filters(names: Iterable[str]) -> dict[str, str]:
@@ -527,19 +534,31 @@ def gitignore_rules(
 
 def remote_urls(repo_path: Path) -> dict[str, str]:
     """The URL of each remote, by name, without any credentials."""
-    return {
-        key.removeprefix("remote.").removesuffix(".url"): without_credentials(values[0])
-        for key, values in _config_values(repo_path, r"^remote\..*\.url$").items()
+    return remotes_and_promisors(repo_path)[0]
+
+
+def remotes_and_promisors(repo_path: Path) -> tuple[dict[str, str], list[str]]:
+    """What `remote_urls` returns, and the names of the remotes that a partial clone can
+    get missing objects from."""
+    values = _config_values(repo_path, rf"^remote\..*\.url$|{_PROMISOR}")
+    urls = {
+        key.removeprefix("remote.").removesuffix(".url"): without_credentials(found[0])
+        for key, found in values.items()
+        if key.endswith(".url")
     }
+    return urls, _promisors(values)
 
 
-def promisor_remotes(repo_path: Path) -> list[str]:
-    """The remotes that a partial clone can get missing objects from, by name."""
-    values = _config_values(repo_path, r"^remote\..*\.promisor$")
+_PROMISOR = r"^remote\..*\.promisor$"
+
+
+def _promisors(values: Mapping[str, list[str]]) -> list[str]:
     return sorted(
         key.removeprefix("remote.").removesuffix(".promisor")
         for key, found in values.items()
-        if found[-1].lower() not in ("false", "no", "off", "0")
+        if key.startswith("remote.")
+        and key.endswith(".promisor")
+        and found[-1].lower() not in ("false", "no", "off", "0")
     )
 
 

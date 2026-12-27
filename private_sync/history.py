@@ -71,6 +71,29 @@ def count_unpushed_commits(git_directory: Path) -> int:
     return int(count)
 
 
+def has_only_pushed_content(
+    git_directory: Path, record: GitRecord, form: HistoryForm
+) -> bool:
+    """Whether all refs of a nested repository are on a remote, and it has no stashes.
+
+    This takes much less time than the other functions, and most clones are like this.
+    Raises GitError.
+    """
+    if form is not HistoryForm.UNPUSHED_OBJECTS or _may_have_stashes(git_directory):
+        return False
+    remotes = tracked_remotes(record.refs, record.remotes)
+    prefixes = tuple(f"refs/remotes/{name}/" for name in remotes)
+    pushed = {of for name, of in record.refs.items() if name.startswith(prefixes)}
+    tips = {*record.refs.values(), *record.heads} - pushed
+    return not tips or not find_pushed(git_directory, tips, not_on(remotes))[0]
+
+
+def _may_have_stashes(git_directory: Path) -> bool:
+    # Only with "reftable" are the logs of refs elsewhere.
+    places = ("logs/refs/stash", "refs/stash", "reftable")
+    return any((git_directory / name).exists() for name in places)
+
+
 def estimate_history_size(
     git_directory: Path, record: GitRecord, form: HistoryForm
 ) -> tuple[int, GitError | None]:

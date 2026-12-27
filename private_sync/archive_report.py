@@ -165,6 +165,7 @@ def _incomplete(restoration: Restoration) -> list[str]:
         "needs git 2.36",
         "or later:",
         f"  {for_people(['sh', str(restoration.script)])}",
+        "Until then, git shows these files as deleted and can't commit.",
         "For the first of them, it runs:",
         *(f"  {for_people(command)}" for command in first.commands),
         "Without the remotes, run this again with --history-from and the path of "

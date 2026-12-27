@@ -16,13 +16,12 @@ from private_sync.git_status import (
     IndexEntry,
     all_objects,
     check_checkout,
-    filter_names,
     filtered_files,
+    filters_and_promisors,
     git_status,
     hidden_edits,
     index_entries,
     lfs_files_without_changes,
-    promisor_remotes,
 )
 from private_sync.layers import (
     HISTORY,
@@ -106,6 +105,8 @@ class CheckoutScan:
     config that change what git stores. With `git_failed`, nothing is known about
     unsaved content.
 
+    `has_staged_content` is only right without `git_failed`.
+
     `nested` are the repositories in it, and `left_out` those that a Rule leaves out.
     `empty_submodules` are the paths of submodules without any files.
     """
@@ -119,6 +120,7 @@ class CheckoutScan:
     notes: list[Notice] = field(default_factory=list)
     filters: list[str] = field(default_factory=list)
     git_failed: bool = False
+    has_staged_content: bool = False
     directory: str = "main"
     nested: list[NestedPlace] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
@@ -162,6 +164,7 @@ def scan_checkout(
         try:
             git_view = _GitView(root)
             scan.filters = git_view.filters
+            scan.has_staged_content = git_view.has_staged_content
         except GitError as exc:
             scan.git_failed = True
             scan.problems.append(git_failure(exc))
@@ -183,7 +186,8 @@ class _GitView:
     def __init__(self, root: Path) -> None:
         check_checkout(root)
         entries = index_entries(root)
-        self.filters = filter_names(root)
+        self.filters, promisors = filters_and_promisors(root)
+        self.has_staged_content = False
         self.submodules = {entry.path for entry in entries if entry.is_submodule}
         self.gitignored_directories: set[str] = set()
         self._states = {
@@ -192,6 +196,8 @@ class _GitView:
         kept = set(self.submodules)
         differing: set[str] = set()
         for path, status in git_status(root, self.filters).items():
+            if status[0] not in " ?!":
+                self.has_staged_content = True
             if status == "!!" and path.endswith("/"):
                 self.gitignored_directories.add(path.removesuffix("/"))
             elif path.endswith("/"):
@@ -208,7 +214,7 @@ class _GitView:
             self._states[path] = GitState.HIDDEN_EDIT
             differing.add(path)
         self._look_at_filtered(root, entries, differing)
-        if promisor_remotes(root):
+        if promisors:
             here = all_objects(root)
             for entry in entries:
                 is_clean = self._states.get(entry.path) is GitState.CLEAN
