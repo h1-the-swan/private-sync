@@ -6,12 +6,17 @@ import os
 import shutil
 import stat
 import unicodedata
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from private_sync.archive_reader import ArchiveError, is_git_name, plain_name
+from private_sync.archive_reader import (
+    ArchiveError,
+    UnpackedArchive,
+    is_git_name,
+    plain_name,
+)
 from private_sync.checked_archive import CheckedArchive, open_archive
 from private_sync.git_history import INDEX
 from private_sync.git_status import GitError, run_git
@@ -89,22 +94,47 @@ def restore_archive(
     After a failure, `destination` is as it was before. `before_finishing` is called
     when everything is in its place. Raises ArchiveError or EncryptionError.
     """
+    with restoring_into(destination, before_finishing) as new:
+        checked = open_archive(archive, private_key_file, new.unfinished)
+        return _Restorer(checked, new.destination, new.created).run()
+
+
+@dataclass
+class NewDirectory:
+    """A destination that is being filled. `unfinished` is an empty private directory in
+    it, and `created` lists everything else that is to be removed after a failure."""
+
+    destination: Path
+    unfinished: Path
+    created: list[Path] = field(default_factory=list)
+
+
+@contextmanager
+def restoring_into(
+    destination: Path, before_finishing: Callable[[], None]
+) -> Iterator[NewDirectory]:
+    """Leave `destination` as it was before if anything fails.
+
+    Raises ArchiveError unless it is empty or can be created, and in place of a GitError
+    or OSError.
+    """
     was_created = _prepare(destination)
     destination = destination.resolve()
-    unfinished = destination / UNFINISHED
-    created: list[Path] = []
+    new = NewDirectory(destination, destination / UNFINISHED)
     try:
-        unfinished.mkdir(mode=0o700)
-        checked = open_archive(archive, private_key_file, unfinished)
-        result = _Restorer(checked, destination, created).run()
+        new.unfinished.mkdir(mode=0o700)
+        yield new
         before_finishing()
-        shutil.rmtree(unfinished)
-        return result
+        shutil.rmtree(new.unfinished)
     except BaseException as exc:
-        for path in created:
-            shutil.rmtree(path, ignore_errors=True)
-        if not any(map(os.path.lexists, created)):
-            shutil.rmtree(unfinished, ignore_errors=True)
+        for path in new.created:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
+        if not any(map(os.path.lexists, new.created)):
+            shutil.rmtree(new.unfinished, ignore_errors=True)
         if was_created:
             with suppress(OSError):
                 destination.rmdir()
@@ -168,13 +198,12 @@ class _Restorer:
         worktrees = [item for item in included if item.worktree is not None]
         for checkout in sorted(worktrees, key=lambda item: item.path or ""):
             self._restore_worktree(checkout)
-        self._report_lost_modes()
         self._remove_extra_refs()
         self._restore_rules()
         result.links = restore_links(
             manifest, result.places, self._moves, has_index=manifest.includes_history
         )
-        self._restore_directories()
+        result.problems += finish_files(self._archive.unpacked, self._new_path)
         if result.set_aside:
             assert self._git_directory is not None
             directory = self._new_sibling([f"{result.root.name}-not-in-effect"])
@@ -311,18 +340,6 @@ class _Restorer:
                 # This replaces a symlink, and doesn't write to where it leads.
                 os.replace(entry.path, new)
 
-    def _report_lost_modes(self) -> None:
-        names = self._archive.unpacked.lost_modes
-        lost = [str(self._new_path(name) or name) for name in names]
-        if lost:
-            names = ", ".join(map(display_path, lost[:_MAX_NAMES]))
-            if len(lost) > _MAX_NAMES:
-                names += f" and {len(lost) - _MAX_NAMES:,} more"
-            self._result.problems.append(
-                "files without their mode, because the file system refused it or "
-                f"others could have acted as you: {names}"
-            )
-
     def _remove_extra_refs(self) -> None:
         """Remove the refs that only the bundle had, but keep those for worktrees that
         aren't restored."""
@@ -358,31 +375,47 @@ class _Restorer:
             with open(root / RULES_FILE_NAME, "xb") as file:
                 file.write(self._manifest.rules.encode(errors="surrogateescape"))
 
-    def _restore_directories(self) -> None:
-        """Set modes and times, from the inside out, once nothing more is added."""
-        directories = self._archive.unpacked.directories
-        failed = 0
-        for name in sorted(directories, key=lambda name: -name.count("/")):
-            path = self._new_path(name)
-            if path is None or not _is_directory(path):
-                continue
-            metadata = directories[name]
-            mode = metadata.mode & ~stat.S_ISUID | stat.S_IRWXU
-            try:
-                os.chmod(path, mode)
-                os.utime(path, ns=(metadata.mtime_ns, metadata.mtime_ns))
-            except (OSError, OverflowError):
-                failed += 1
-        if failed:
-            self._result.problems.append(
-                f"the mode or time of {failed:,} directories couldn't be set"
-            )
-
     def _new_path(self, name: str) -> Path | None:
         for directory, place in self._result.places.items():
             if name == directory or name.startswith(f"{directory}/"):
                 return place / name[len(directory) + 1 :]
         return None
+
+
+def finish_files(
+    unpacked: UnpackedArchive, new_path: Callable[[str], Path | None]
+) -> list[str]:
+    """Set the modes and times of directories, once nothing more is added to them.
+
+    `new_path` gives the place of a path in the Archive, if it has one. Returns problems
+    with metadata.
+    """
+    problems = []
+    lost = [str(new_path(name) or name) for name in unpacked.lost_modes]
+    if lost:
+        names = ", ".join(map(display_path, lost[:_MAX_NAMES]))
+        if len(lost) > _MAX_NAMES:
+            names += f" and {len(lost) - _MAX_NAMES:,} more"
+        problems.append(
+            "files without their mode, because the file system refused it or "
+            f"others could have acted as you: {names}"
+        )
+    failed = 0
+    directories = unpacked.directories
+    for name in sorted(directories, key=lambda name: -name.count("/")):
+        path = new_path(name)
+        if path is None or not _is_directory(path):
+            continue
+        metadata = directories[name]
+        mode = metadata.mode & ~stat.S_ISUID | stat.S_IRWXU
+        try:
+            os.chmod(path, mode)
+            os.utime(path, ns=(metadata.mtime_ns, metadata.mtime_ns))
+        except (OSError, OverflowError):
+            failed += 1
+    if failed:
+        problems.append(f"the mode or time of {failed:,} directories couldn't be set")
+    return problems
 
 
 def _is_directory(path: Path) -> bool:

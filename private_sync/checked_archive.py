@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,13 +28,20 @@ class CheckedArchive:
 
 
 def open_archive(
-    archive: Path, private_key_file: Path | None, root: Path
+    archive: Path,
+    private_key_file: Path | None,
+    root: Path,
+    is_wanted: Callable[[str], bool] | None = None,
 ) -> CheckedArchive:
     """Unpack an Archive into `root`, an empty private directory, and check it.
 
+    With `is_wanted`, only the files whose path in the Archive it accepts are written.
+    All of them are still checked.
+
     Raises ArchiveError, EncryptionError or OSError.
     """
-    unpacked = unpack_archive(archive, private_key_file, root)
+    is_needed = is_wanted and (lambda name: name == MANIFEST or is_wanted(name))
+    unpacked = unpack_archive(archive, private_key_file, root, is_needed)
     if not _is_plain_file(unpacked.files.get(MANIFEST)):
         raise ArchiveError(
             f"{display_path(str(archive))} isn't a complete Archive: it has no "

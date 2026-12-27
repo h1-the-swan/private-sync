@@ -50,7 +50,7 @@ def restore_links(
             target = os.readlink(new)
             old_directory = os.path.dirname(os.path.join(old_root, path))
             led_to = os.path.normpath(os.path.join(old_directory, target))
-            now = _moved(led_to, moves)
+            now = moved(led_to, moves)
             if now is None:
                 links.outside[new] = target
             elif not os.path.isabs(target):
@@ -83,7 +83,7 @@ def _symlinks(
             yield path, True
 
 
-def _moved(path: str, moves: Mapping[str, Path]) -> str | None:
+def moved(path: str, moves: Mapping[str, Path]) -> str | None:
     """The new path for an old one, or None if it isn't in the restored Project."""
     for old in (path, *map(str, PurePosixPath(path).parents)):
         if old in moves:

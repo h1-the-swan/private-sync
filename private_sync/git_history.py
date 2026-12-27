@@ -288,12 +288,21 @@ def create_borrowing_repository(
             "--template=",
             f"--object-format={record.object_format}",
         )
+    borrow_objects(repository, source, quote_path(str(written / "objects")))
+
+
+def borrow_objects(repository: Path, source: Path, *others: str) -> None:
+    """Let a repository use all objects of the git directory `source`.
+
+    `others` are more directories of objects, quoted like git does. Nothing may be
+    written to `repository` from then on, because git sets the time of an object that it
+    finds in `source` when it is about to write the same one. Raises GitError.
+    """
     # git ignores relative paths in the alternates of alternates, and stops after a few
     # levels, so list everything that the source uses. git prints and reads the paths
     # in the same quoted form.
     objects = run_git(source, "rev-parse", "--git-path", "objects").removesuffix("\n")
-    used = (os.path.realpath(source / objects), str(written / "objects"))
-    lines = [quote_path(path) for path in used]
+    lines = [quote_path(os.path.realpath(source / objects)), *others]
     for line in run_git(source, "count-objects", "-v").split("\n"):
         if line.startswith("alternate: "):
             lines.append(line.removeprefix("alternate: "))

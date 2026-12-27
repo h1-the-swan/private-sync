@@ -97,12 +97,13 @@ def exclusive_run(root: Path, outside_of: Collection[Path]) -> Iterator[Exclusiv
 
 
 @contextmanager
-def private_directory() -> Iterator[Path]:
+def private_directory(outside_of: Collection[Path] = ()) -> Iterator[Path]:
     """An empty directory only the user can read, removed afterwards.
 
-    Also removes those of runs that were killed. Raises OSError.
+    Also removes those of runs that were killed. Raises OSError, also if the cache is
+    inside one of the directories in `outside_of`.
     """
-    cache = cache_directory()
+    cache = cache_directory(outside_of)
     _remove_private_leftovers(cache)
     while True:
         name = f"{_PRIVATE}{secrets.token_hex(8)}"
