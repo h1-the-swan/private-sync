@@ -8,6 +8,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from private_sync.git_status import GitError, run_git
+from private_sync.object_lookup import blob_sizes
 
 # How much content to hold in memory at once.
 _BATCH_BYTES = 32 * 1024 * 1024
@@ -24,20 +25,9 @@ def blob_checksums(
     """
     if not wanted:
         return {}
-    names = "".join(f"{name}\n" for name in wanted)
     try:
-        answers = run_git(
-            repository,
-            "cat-file",
-            "--batch-check=%(objectname) %(objecttype) %(objectsize)",
-            stdin=names.encode(),
-            isolated=isolated,
-        )
-        sizes = {}
-        for line in answers.splitlines():
-            name, kind, *size = line.split(" ")
-            if kind == "blob" and int(size[0]) in wanted[name]:
-                sizes[name] = int(size[0])
+        found = blob_sizes(repository, wanted, isolated=isolated)
+        sizes = {name: size for name, size in found.items() if size in wanted[name]}
         return {
             name: (len(content), hashlib.sha256(content).hexdigest())
             for name, content in read_blobs(repository, sizes, isolated=isolated)

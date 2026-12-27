@@ -11,12 +11,12 @@ from private_sync.conversions import CHECKOUT_SETTINGS
 from private_sync.damaged_repository import object_format
 from private_sync.git_crypt import saved_keys
 from private_sync.git_directory_copy import GitDirectoryCopy
-from private_sync.git_history import INDEX, GitRecord, Head
+from private_sync.git_history import INDEX, GitRecord, Head, KeptRef
 from private_sync.layers import HISTORY, Assignment, Layer
 from private_sync.missing_content import WHOLE_HISTORY
 from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW
 from private_sync.paths import display_path, printable, script_lines, script_word
-from private_sync.report import format_size
+from private_sync.quantities import format_size
 from private_sync.saved_state import (
     ASSUME_UNCHANGED,
     ATTRIBUTES,
@@ -322,8 +322,8 @@ def _repository(place: _Place, git: GitRecord) -> list[str]:
         update = ["update-ref", "--create-reflog", *message, "refs/stash", stash.commit]
         date = script_word(f"@{stash.date}")
         commands.append(f"GIT_COMMITTER_DATE={date} {_command('git', *update)}")
-    kept = _kept_refs(saved, git)
-    unused = sorted(git.extra_refs.keys() - kept.keys())
+    kept = {ref.name for ref in git.refs_to_keep(saved.plan.checkouts_by_name)}
+    unused = sorted(git.extra_refs.keys() - kept)
     if unused:
         commands += [
             "# These only made git save what they lead to.",
@@ -461,18 +461,18 @@ def _describe_history(place: _Place, git: GitRecord) -> str:
 
 
 def _fill_checkout(
-    repository: _Place, worktree: str | None, head: Head, place: str
+    place: _Place, worktree: str | None, head: Head, checkout: str
 ) -> list[str]:
     """Commands that restore the index of a Checkout, and its files from the history."""
-    record = repository.saved.git
+    record = place.saved.git
     is_partial = record is not None and record.is_partial
-    keeps_files = worktree is None and repository.has_files
-    files = repository.files_of(worktree)
-    git = f"git -C {script_word(place)}"
+    keeps_files = worktree is None and place.has_files
+    files = place.files_of(worktree)
+    git = f"git -C {script_word(checkout)}"
     commands = []
 
     def saved(name: str) -> str | None:
-        is_there = repository.has(f"{checkout_directory(worktree)}/{name}")
+        is_there = place.has(f"{checkout_directory(worktree)}/{name}")
         return script_word(f"{files}/{name}") if is_there else None
 
     if head.commit is not None:
@@ -484,7 +484,7 @@ def _fill_checkout(
         commands.append(f"{git} hash-object -w /dev/null >/dev/null")
     if commands:
         without_filters = ""
-        if _filters(repository, worktree):
+        if _filters(place, worktree):
             commands.append("# Some files go through a git filter, which isn't run.")
             without_filters = f"{_WITHOUT_FILTERS} "
         settings = "".join(
@@ -509,17 +509,17 @@ def _fill_checkout(
             "--pathspec-from-file=- --pathspec-file-nul "
             f"$({git} hash-object -t tree /dev/null) <{path}"
         )
-    commands += _remove_deleted(repository, worktree, place)
+    commands += _remove_deleted(place, worktree, checkout)
     if path := saved(MODES):
         commands += [
             "# Modes that git doesn't record.",
-            f"(cd {script_word(place)} && xargs -0 -n 2 chmod --) <{path}",
+            f"(cd {script_word(checkout)} && xargs -0 -n 2 chmod --) <{path}",
         ]
     for name in (SKIP_WORKTREE, ASSUME_UNCHANGED):
         if path := saved(name):
             commands.append(f"{git} update-index -z --{name} --stdin <{path}")
     state = f"{git_files_directory(worktree)}/{STATE}/"
-    if any(name.startswith(state) for name in repository.saved.git_files):
+    if any(name.startswith(state) for name in place.saved.git_files):
         commands += [
             "# A merge, rebase or similar that was in progress.",
             f"cp -R {script_word(f'{files}/{STATE}')}/. "
@@ -545,15 +545,15 @@ def _filters(place: _Place, worktree: str | None) -> list[str]:
     return scans[0].filters if scans else []
 
 
-def _accept_filtered(repository: _Place, worktree: str | None, place: str) -> list[str]:
+def _accept_filtered(place: _Place, worktree: str | None, checkout: str) -> list[str]:
     """Commands that tell git that the files behind a filter are unchanged."""
-    if not repository.has(f"{checkout_directory(worktree)}/{FILTERED}"):
+    if not place.has(f"{checkout_directory(worktree)}/{FILTERED}"):
         return []
-    path = f"{repository.files_of(worktree)}/{FILTERED}"
+    path = f"{place.files_of(worktree)}/{FILTERED}"
     stand_ins = ["-c", "core.autocrlf=input"]
     stand_ins += [
         word
-        for name in _filters(repository, worktree)
+        for name in _filters(place, worktree)
         if "=" not in name  # `-c` can't have it.
         for word in ("-c", f"filter.{name}.clean={STORED_CONTENT}")
     ]
@@ -562,7 +562,7 @@ def _accept_filtered(repository: _Place, worktree: str | None, place: str) -> li
     return [
         "# These files didn't differ from what git has of them in another form. Until",
         "# their filter or your settings are set up, git may say that they do.",
-        f"{_WITHOUT_FILTERS} {_command('git', '-C', place, *stand_ins, *refresh)} "
+        f"{_WITHOUT_FILTERS} {_command('git', '-C', checkout, *stand_ins, *refresh)} "
         f"<{script_word(path)} || true",
     ]
 
@@ -607,23 +607,6 @@ def _left_to_do(place: _Place) -> list[str]:
     ]
 
 
-def _kept_refs(saved: SavedRepository, git: GitRecord) -> dict[str, str]:
-    """The refs for worktrees that aren't in the Archive, with what they are."""
-    included = {scan.worktree for scan in saved.plan.checkouts}
-    kept = {
-        head.saved_as: display_path(name)
-        for name, head in git.worktree_heads.items()
-        if head.saved_as is not None and name not in included
-    }
-    for worktree, refs in git.checkout_refs.items():
-        name = display_path(worktree or "main checkout")
-        if worktree not in included:
-            for ref in refs:
-                what = "staged content" if ref.stands_for == INDEX else "in progress"
-                kept[ref.saved_as] = f"{name}, {what}"
-    return kept
-
-
 def _worktrees(place: _Place, git: GitRecord, title: str) -> list[str]:
     scans = [scan for scan in place.saved.plan.checkouts if scan.worktree is not None]
     commands: list[str] = []
@@ -661,7 +644,7 @@ def _worktrees(place: _Place, git: GitRecord, title: str) -> list[str]:
         ]
         lines += ["", f"This makes them in `{_RESTORED_WORKTREES}/`:", ""]
         lines += [*_commands(commands), ""]
-    kept = _kept_refs(place.saved, git)
+    kept = git.refs_to_keep(place.saved.plan.checkouts_by_name)
     if kept:
         is_nested = bool(place.saved.directory)
         heading = "" if is_nested else "## "
@@ -670,8 +653,13 @@ def _worktrees(place: _Place, git: GitRecord, title: str) -> list[str]:
             "The history has these refs for commits without a branch, for staged "
             "content as a tree, and for what an operation in progress needs:"
         ]
-        lines += ["", *(f"- {ref}: {what}" for ref, what in sorted(kept.items()))]
+        lines += ["", *(f"- {ref.name}: {_kept_for(ref)}" for ref in kept)]
     return lines
+
+
+def _kept_for(ref: KeptRef) -> str:
+    name = display_path(ref.worktree or "main checkout")
+    return f"{name}, {ref.what}" if ref.what else name
 
 
 def _copy_files(source: str, destination: str) -> list[str]:

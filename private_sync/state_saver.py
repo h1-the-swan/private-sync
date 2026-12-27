@@ -28,6 +28,7 @@ from private_sync.git_settings import (
     write_settings,
 )
 from private_sync.git_status import (
+    GITLINK,
     GitError,
     IndexEntry,
     index_entries,
@@ -35,6 +36,7 @@ from private_sync.git_status import (
     without_filters,
 )
 from private_sync.layers import HISTORY, GitState
+from private_sync.object_lookup import OBJECT_IDS, GitObject, look_up
 from private_sync.paths import display_path
 from private_sync.plan import NestedPlan, Plan
 from private_sync.saved_state import (
@@ -58,13 +60,11 @@ from private_sync.saved_state import (
     STATUS,
     TODO_LISTS,
     WORKTREE_CONFIG,
+    checkout_directory,
 )
 
-_SUBMODULE = "160000"
 # Not a real mode. git takes it to mean that the path isn't in the index.
 _REMOVED = "0"
-# A whole object id, of either length.
-_OBJECT_ID = re.compile(rb"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
 _STORED_DIFFERENTLY = (GitState.FILTERED, GitState.CONVERTED)
 _SHORT_ID = re.compile(rb"[0-9a-f]{4,64}")
 
@@ -111,11 +111,11 @@ class _StateSaver:
         self._try("info/attributes", self._copy, source / ATTRIBUTES, ATTRIBUTES)
         self._save_hooks(source / HOOKS)
 
-        scans = {scan.worktree: scan for scan in self._plan.checkouts}
+        scans = self._plan.checkouts_by_name
         if not self._plan.project.is_bare:
             self._save_checkout(None, self.record.head, source, scans.get(None))
         for name, head in sorted(self.record.worktree_heads.items()):
-            directory = source / "worktrees" / name
+            directory = source / checkout_directory(name)
             self._save_checkout(name, head, directory, scans.get(name))
         self.record.without_secrets = sorted(self._secrets)
 
@@ -186,10 +186,9 @@ class _StateSaver:
     ) -> None:
         """Save the state of one Checkout. `scan` is None if its files aren't saved."""
         what = "the main checkout"
-        directory = "main"
+        directory = checkout_directory(worktree)
         if worktree is not None:
             what = f"worktree {display_path(worktree)}"
-            directory = f"worktrees/{worktree}"
         saver = _CheckoutSaver(self, worktree, head, source, scan, directory)
         self._try(f"staged content of {what}", saver.save_index)
         self._try(f"an operation in progress in {what}", saver.save_state)
@@ -216,6 +215,9 @@ class _StateSaver:
     def in_repository(self, *args: str, stdin: bytes = b"") -> str:
         """Run git where the objects of the Project are."""
         return run_git(self._repository, "--no-replace-objects", *args, stdin=stdin)
+
+    def look_up(self, names: Iterable[str]) -> list[GitObject | None]:
+        return look_up(self._repository, names, follow_replacements=False)
 
     def write_object(self, *args: str, stdin: bytes = b"") -> str:
         """Run git where new objects can be written, and those of the Project aren't."""
@@ -285,7 +287,7 @@ class _CheckoutSaver:
             (
                 path
                 for path, mode in modes.items()
-                if path not in saved and not is_on_disk(path, mode == _SUBMODULE)
+                if path not in saved and not is_on_disk(path, mode == GITLINK)
             ),
         )
         if not self._scan.git_failed:
@@ -363,7 +365,7 @@ class _CheckoutSaver:
         added = {
             entry.object_id
             for entry in changes
-            if entry.mode not in (_REMOVED, _SUBMODULE) and entry.path not in intended
+            if entry.mode not in (_REMOVED, GITLINK) and entry.path not in intended
         }
         is_partial = self._saver.record.is_partial  # The remote has the rest.
         found = self._existing({name.encode() for name in added})
@@ -424,15 +426,8 @@ class _CheckoutSaver:
 
     def _existing(self, names: set[bytes]) -> list[str]:
         """The ids of those objects that exist, for ids that may be shortened."""
-        if not names:
-            return []
-        answers = self._saver.in_repository(
-            "cat-file", "--batch-check=%(objectname) %(objecttype)",
-            stdin=b"".join(name + b"\n" for name in sorted(names)),
-        )  # fmt: skip
-        kinds = ("blob", "commit", "tag", "tree")
-        found = [line.split(" ") for line in answers.splitlines()]
-        return sorted({words[0] for words in found if words[1] in kinds})
+        found = self._saver.look_up(os.fsdecode(name) for name in sorted(names))
+        return sorted({item.name for item in found if item is not None})
 
 
 def _changes(
@@ -466,7 +461,7 @@ def _index_line(entry: IndexEntry) -> str:
 
 def _object_names(name: str, content: bytes) -> set[bytes]:
     """What may be an id of an object in a state file. Todo lists shorten them."""
-    names = set(_OBJECT_ID.findall(content))
+    names = set(OBJECT_IDS.findall(content))
     if name in TODO_LISTS:
         for line in content.splitlines():
             words = line.split()[:3]

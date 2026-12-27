@@ -36,6 +36,7 @@ from private_sync.git_status import (
     index_entries,
     run_git,
 )
+from private_sync.object_lookup import blob_sizes
 from private_sync.paths import display_path, name_some, shell_word
 from private_sync.saved_state import (
     ASSUME_UNCHANGED,
@@ -251,7 +252,7 @@ def load_index(
     if is_partial:
         missing = blobs - all_objects(directory, isolated=True)
     else:
-        missing = _without_blob(directory, sorted(blobs))
+        missing = blobs - blob_sizes(directory, blobs, isolated=True).keys()
     if missing and not is_partial:
         raise GitError("the history lacks some of the staged content")
     paths = {entry.path for entry in entries if entry.object_id in missing}
@@ -310,18 +311,6 @@ def refused_files(paths: list[str]) -> str:
         f"path for `.git`: {name_some(paths)}. They are in the history, and the next "
         "commit would delete them"
     )
-
-
-def _without_blob(directory: Path, ids: list[str]) -> set[str]:
-    answers = run_git(
-        directory,
-        "cat-file",
-        "--batch-check=%(objecttype)",
-        stdin="".join(f"{name}\n" for name in ids).encode(),
-        isolated=True,
-    )
-    found = zip(ids, answers.splitlines(), strict=True)
-    return {name for name, answer in found if answer != "blob"}
 
 
 def staged_entries(changes: bytes) -> Iterator[tuple[str, str, int, str]]:

@@ -31,10 +31,10 @@ from private_sync.object_files import (
     SHALLOW,
     borrow_objects,
 )
+from private_sync.object_lookup import GitObject, look_up
 from private_sync.project import Project
-from private_sync.unpushed_history import find_pushed, not_on, tracked_remotes
+from private_sync.unpushed_history import REMOTES, find_pushed, not_on, tracked_remotes
 
-_REMOTES = "refs/remotes/"
 _READ_BY_GIT = (".gitattributes", ".gitmodules")
 
 
@@ -61,7 +61,7 @@ def save_unpushed_objects(
     source = project.git_directory
     assert source is not None
     remotes = tracked_remotes(record.refs, record.remotes)
-    prefixes = tuple(f"{_REMOTES}{name}/" for name in remotes)
+    prefixes = tuple(f"{REMOTES}{name}/" for name in remotes)
     if record.is_shallow:
         shutil.copyfile(source / SHALLOW, repository / SHALLOW)
     write_refs(repository, record)
@@ -141,13 +141,8 @@ def _sort_commits(
 ) -> _Commits:
     """Find the commits that `tips` lead to, which can also be tags or trees."""
     unpushed, boundary = find_pushed(repository, sorted(tips), but)
-    names = sorted(tips)
-    answers = _git(
-        repository, "cat-file", "--batch-check=%(objectname) %(objecttype)",
-        lines=(f"{name}^{{commit}}" for name in names),
-    )  # fmt: skip
-    found = (line.split(" ") for line in answers.splitlines())
-    named = {words[0] for words in found if words[1] == "commit"}
+    found = _look_up(repository, (f"{name}^{{commit}}" for name in sorted(tips)))
+    named = {item.name for item in found if item and item.kind == "commit"}
     return _Commits(
         unpushed,
         boundary | ((named | record.heads) - unpushed),
@@ -169,9 +164,8 @@ def _settings_for_git(repository: Path, checked_out: Collection[str]) -> set[str
             described, _, path = entry.partition("\t")
             if path.rpartition("/")[2] in _READ_BY_GIT:
                 found.add(described.split(" ")[2])
-    answers = _git(repository, "cat-file", "--batch-check", lines=sorted(found))
-    lines = (line.split(" ") for line in answers.splitlines())
-    return {words[0] for words in lines if words[1] == "blob"}
+    items = _look_up(repository, sorted(found))
+    return {item.name for item in items if item and item.kind == "blob"}
 
 
 def _pack(repository: Path, objects: Collection[str], into: Path) -> Path | None:
@@ -187,6 +181,12 @@ def _pack(repository: Path, objects: Collection[str], into: Path) -> Path | None
     # A cache that only newer versions of git know.
     pack.with_suffix(".rev").unlink(missing_ok=True)
     return pack
+
+
+def _look_up(repository: Path, names: Iterable[str]) -> list[GitObject | None]:
+    return look_up(
+        repository, names, follow_replacements=False, settings=MAY_LACK_OBJECTS
+    )
 
 
 def _git(repository: Path, *args: str, lines: Iterable[str]) -> str:

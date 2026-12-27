@@ -14,7 +14,8 @@ from private_sync.object_files import (
     find_object_files,
     object_directories,
 )
-from private_sync.unpushed_history import find_pushed, not_on, tracked_remotes
+from private_sync.saved_state import git_directories
+from private_sync.unpushed_history import REMOTES, find_pushed, not_on, tracked_remotes
 
 
 class HistoryForm(StrEnum):
@@ -82,7 +83,7 @@ def has_only_pushed_content(
     if form is not HistoryForm.UNPUSHED_OBJECTS or _may_have_stashes(git_directory):
         return False
     remotes = tracked_remotes(record.refs, record.remotes)
-    prefixes = tuple(f"refs/remotes/{name}/" for name in remotes)
+    prefixes = tuple(f"{REMOTES}{name}/" for name in remotes)
     pushed = {of for name, of in record.refs.items() if name.startswith(prefixes)}
     tips = {*record.refs.values(), *record.heads} - pushed
     return not tips or not find_pushed(git_directory, tips, not_on(remotes))[0]
@@ -121,7 +122,7 @@ def _size_of_objects(
     """The size that git needs for each object that is saved, once for each."""
     stashes = run_git(git_directory, "rev-list", "-g", "--ignore-missing", "refs/stash")
     indexed, staged = ["--indexed-objects"], ""
-    directories = [git_directory, *(git_directory / "worktrees").glob("*")]
+    directories = git_directories(git_directory).values()
     if not with_index:
         indexed = []
     elif any(map(_has_sparse_index, directories)):

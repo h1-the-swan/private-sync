@@ -9,7 +9,7 @@ from private_sync.backup_record import Backup
 from private_sync.layers import LAYERS
 from private_sync.paths import display_path
 from private_sync.preview import Preview
-from private_sync.report import format_size
+from private_sync.quantities import count, format_size
 from private_sync.several_projects import FoundProjects, Result
 
 _MAX_NOTICES = 20
@@ -72,7 +72,7 @@ def render_preview_summary(
             lines.append(_sizes_row(["-"] * len(names), f"{path}: {state}"))
     done = [result.done for result in results if result.done is not None]
     totals = [sum(sizes) for sizes in zip(*(it.sizes for it in done), strict=True)]
-    label = f"total of {_count(len(done), 'Project')}"
+    label = f"total of {count(len(done), 'Project')}"
     lines += [
         _sizes_row(map(format_size, totals or [0] * len(names)), label),
         "",
@@ -98,7 +98,7 @@ def render_backup_summary(
             size = format_size(done.size)
             path += _problems(done.problems)
             if done.deleted:
-                path += f", deleted {_count(done.deleted, 'older Archive')}"
+                path += f", deleted {count(done.deleted, 'older Archive')}"
             if done.not_deleted:
                 path += ", couldn't delete older Archives"
         else:
@@ -110,7 +110,7 @@ def render_backup_summary(
     failed = sum(result.error is not None for result in results)
     unfinished = len(results) - len(done) - failed
     size = format_size(sum(it.size for it in done))
-    total = f"Saved {_count(len(done), 'Archive')} with {size}"
+    total = f"Saved {count(len(done), 'Archive')} with {size}"
     total += f", {incomplete:,} of them incomplete" if incomplete else ""
     total += f". Failed: {failed:,}" if failed else ""
     total += f". Not done: {unfinished:,}" if unfinished else ""
@@ -159,14 +159,10 @@ def _state(result: Result, describe: Callable[[Exception], str]) -> str:
 
 
 def _problems(number: int) -> str:
-    return f": {_count(number, 'problem')}" if number else ""
+    return f": {count(number, 'problem')}" if number else ""
 
 
 def _sizes_row(sizes: Iterable[str], label: str) -> str:
     columns = zip(LAYERS, sizes, strict=True)
     cells = "".join(f"{size:>{max(9, len(it.name)) + 2}}" for it, size in columns)
     return f"{cells}  {label}".rstrip()
-
-
-def _count(number: int, noun: str) -> str:
-    return f"{number:,} {noun}{'' if number == 1 else 's'}"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from private_sync.object_files import (
 )
 from private_sync.project import Project
 from private_sync.unpushed_history import (
+    REMOTES,
     not_on,
     read_bundle_header,
     tracked_remotes,
@@ -33,7 +34,8 @@ _EXTRA_REFS = "refs/private-sync"
 _STASH = "refs/stash"
 # What an ExtraRef stands for if it holds staged content.
 INDEX = "index"
-_BROKEN_REF = "ignoring broken ref"
+# What `for-each-ref` and others print about a damaged ref, before they go on.
+BROKEN_REF = "ignoring broken ref"
 _EMPTY_BUNDLE = "empty bundle"
 
 # What `git fsck` prints about an object that is all there, but breaks a rule of git's
@@ -87,6 +89,18 @@ class ExtraRef:
     stands_for: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class KeptRef:
+    """A ref that a restore keeps, because the Checkout it is for isn't there.
+
+    `what` it is for is empty for the commit of a detached HEAD.
+    """
+
+    name: str
+    worktree: str | None
+    what: str = ""
+
+
 @dataclass
 class GitRecord:
     """What git knows about a Project as a whole.
@@ -125,6 +139,20 @@ class GitRecord:
     leaves_out_pushed: bool = False
     promisors: list[str] = field(default_factory=list)
     builds_on: list[str] = field(default_factory=list)
+
+    def refs_to_keep(self, restored: Collection[str | None]) -> list[KeptRef]:
+        """The refs in the bundle for work in Checkouts other than these. The others are
+        only of use during a restore."""
+        kept = [
+            KeptRef(head.saved_as, worktree)
+            for worktree, head in sorted(self.worktree_heads.items())
+            if head.saved_as is not None and worktree not in restored
+        ]
+        for worktree, refs in self.checkout_refs.items():
+            for ref in [] if worktree in restored else refs:
+                what = "staged content" if ref.stands_for == INDEX else "in progress"
+                kept.append(KeptRef(ref.saved_as, worktree, what))
+        return kept
 
     @property
     def heads(self) -> set[str]:
@@ -180,7 +208,7 @@ def read_refs(
         directory,
         "for-each-ref",
         "--format=%(objectname) %(refname) %(symref)",
-        fatal_warning=_BROKEN_REF,
+        fatal_warning=BROKEN_REF,
         isolated=isolated,
     )
     for line in filter(None, output.split("\n")):
@@ -372,7 +400,7 @@ def check_bundle(
             f"^{record.refs[name]}\n"
             for remote in tracked_remotes(record.refs, record.remotes)
             for name in record.refs
-            if name.startswith(f"refs/remotes/{remote}/")
+            if name.startswith(f"{REMOTES}{remote}/")
         ]
     run_git(
         scratch, "rev-list", "--objects", "--quiet", "--stdin",

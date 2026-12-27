@@ -25,6 +25,7 @@ from private_sync.object_files import (
     borrow_objects,
     object_directories,
 )
+from private_sync.object_lookup import look_up
 from private_sync.paths import display_path, name_some
 from private_sync.saved_state import GIT_DIRECTORY
 from private_sync.state_restorer import SetAside, restore_settings, restore_stashes
@@ -333,15 +334,9 @@ def _check_refs(directory: Path, record: GitRecord) -> None:
     heads = [record.head, *record.worktree_heads.values()]
     needed = {head.commit for head in heads if head.commit is not None}
     commits = sorted(needed | {stash.commit for stash in record.stashes})
-    answers = run_git(
-        directory,
-        "cat-file",
-        "--batch-check=%(objecttype)",
-        stdin="".join(f"{commit}\n" for commit in commits).encode(),
-        isolated=True,
-    )
-    for commit, answer in zip(commits, answers.splitlines(), strict=True):
-        if answer != "commit":
+    found = look_up(directory, commits, isolated=True)
+    for commit, item in zip(commits, found, strict=True):
+        if item is None or item.kind != "commit":
             raise GitError(
                 f"the history lacks {commit}, which was checked out or stashed"
             )

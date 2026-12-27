@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Iterable
-from decimal import Decimal
 from pathlib import Path
 
 from private_sync.backup_record import NOT_INCLUDED, Backup
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
-from private_sync.databases import SEARCH_LIMIT, Database, Databases
+from private_sync.databases import SEARCH_LIMIT, Databases
 from private_sync.explain import Explanation
 from private_sync.large_items import LEAVE_OUT, LargeItem, Saving, Suggestion
 from private_sync.layers import (
@@ -27,6 +25,7 @@ from private_sync.paths import display_path, printable
 from private_sync.plan import NestedPlan, Plan
 from private_sync.preview import Preview
 from private_sync.project import Project
+from private_sync.quantities import count, format_size
 from private_sync.user_directories import config_file
 
 _MAX_DATABASES = 10
@@ -34,30 +33,6 @@ _MAX_IGNORED = 10
 _MAX_NOTICES = 20
 # With more paths than this, only the first is named.
 _MAX_NOTICES_ALIKE = 5
-
-
-def format_size(size: int) -> str:
-    """Bytes in binary units, so 1 KB is 1,024 bytes."""
-    if size < 1024:
-        return f"{size} B"
-    amount = float(size)
-    for unit in ("KB", "MB", "GB"):
-        amount /= 1024
-        if amount < 1024:
-            return f"{amount:.1f} {unit}"
-    return f"{amount / 1024:.1f} TB"
-
-
-def parse_size(text: str) -> int:
-    """Bytes from a size as `format_size` writes it, such as "1.5 GB" or "500MB".
-
-    The unit is required. Raises ValueError.
-    """
-    match = re.fullmatch(r"(\d+(?:\.\d+)?) ?([KMGT]?)B", text.strip(), re.I | re.A)
-    if match is None:
-        raise ValueError(f"{text!r} isn't a size with a unit, such as 500MB or 1.5GB")
-    amount, unit = match.groups()
-    return int(Decimal(amount) * 1024 ** " KMGT".index(unit.upper() or " "))
 
 
 def render_preview(preview: Preview) -> str:
@@ -94,7 +69,7 @@ def render_short_preview(preview: Preview) -> str:
         (len(preview.databases.found), "SQLite database"),
         (len(plan.project.notes) + len(plan.checkout_notes), "note"),
     ]
-    counts = [_count(number, noun) for number, noun in others if number]
+    counts = [count(number, noun) for number, noun in others if number]
     if counts:
         lines.append(f"Not shown here: {', '.join(counts)}")
     lines += _notices(
@@ -126,7 +101,7 @@ def _project_facts(plan: Plan) -> list[str]:
         commits = sum(nested.unpushed_commits or 0 for nested in plan.nested)
         lines.append(
             f"Nested repositories: {len(plan.nested):,}, with "
-            f"{_count(commits, 'commit')} on no remote"
+            f"{count(commits, 'commit')} on no remote"
         )
     return lines
 
@@ -136,15 +111,11 @@ def _checkouts_line(plan: Plan) -> str:
     left_out = len(plan.project.worktrees) - linked
     parts = ["main checkout"] if plan.project.main else []
     if linked or not (parts or left_out):
-        parts.append(_count(linked, "linked worktree"))
+        parts.append(count(linked, "linked worktree"))
     checkouts = " and ".join(parts) or "none"
     if left_out:
-        checkouts += f" ({_count(left_out, 'linked worktree')} left out)"
+        checkouts += f" ({count(left_out, 'linked worktree')} left out)"
     return f"Checkouts: {checkouts}"
-
-
-def _count(number: int, noun: str) -> str:
-    return f"{number:,} {noun}{'' if number == 1 else 's'}"
 
 
 def _layer_table(preview: Preview) -> list[str]:
@@ -173,19 +144,14 @@ def _table_explanation(plan: Plan) -> list[str]:
     ]
     if not plan.project.is_repository:
         return lines
-    unchanged = sum(
-        file.assignment.layer == HISTORY.name
-        for scan in plan.checkouts
-        for file in scan.files
-    )
-    files = _count(unchanged, "tracked and unchanged file")
+    files = count(plan.unchanged_files, "tracked and unchanged file")
     lines += [
         "The size of history is what git's objects take on disk.",
         f"history also covers {files}.",
     ]
     objects = plan.lfs_objects()
     if objects:
-        number = _count(len(objects), "Git LFS object")
+        number = count(len(objects), "Git LFS object")
         lines.append(f"history includes {number} ({format_size(plan.lfs_size())}).")
         if plan.lfs_size(EXTRAS) != plan.lfs_size():
             lines.append(
@@ -227,9 +193,7 @@ def _nested(plan: Plan, top: int) -> list[str]:
     ordered = sorted(
         rows.items(),
         key=lambda row: (
-            row[1][0].git_error is None,
-            row[1][0].has_remote,
-            not row[1][0].may_be_only_here,
+            row[1][0].urgency,
             -sum(nested.history_size or 0 for nested in row[1]),
             row[0],
         ),
@@ -265,7 +229,7 @@ def _nested_history(nested: NestedPlan) -> str:
     if not nested.has_remote:
         return f"no remote, so all of its history{size}"
     if nested.unpushed_commits:
-        return f"{_count(nested.unpushed_commits, 'commit')} on no remote{size}"
+        return f"{count(nested.unpushed_commits, 'commit')} on no remote{size}"
     if nested.history_size:
         return f"stashes or staged content on no remote{size}"
     return "all commits are on a remote"
@@ -292,7 +256,7 @@ def _large_content(preview: Preview) -> list[str]:
         unseen = preview.plan.checkouts_not_looked_at
         if unseen:
             lines.append(
-                f"Rules also apply to {_count(unseen, 'Checkout')} not looked at here, "
+                f"Rules also apply to {count(unseen, 'Checkout')} not looked at here, "
                 "which may hold unsaved content."
             )
     return lines
@@ -304,7 +268,7 @@ def _large_item_line(item: LargeItem) -> str:
     layers = ", ".join(
         f"{layer} {format_size(size)}" for layer, size in item.sizes_by_layer().items()
     )
-    files = _count(len(item.all_contents), "file")
+    files = count(len(item.all_contents), "file")
     return f"  {name}: {size} in {files}. {layers}"
 
 
@@ -312,10 +276,10 @@ def _large_item(item: LargeItem) -> list[str]:
     lines = [_large_item_line(item)]
     large = item.large_files
     if large:
-        count = _count(len(large), "file")
+        files = count(len(large), "file")
         _, largest = large[0]
         path, size = display_path(largest.path), format_size(largest.size)
-        lines.append(f"    holds {count} over 100 MB, the largest {path} ({size})")
+        lines.append(f"    holds {files} over 100 MB, the largest {path} ({size})")
     for suggestion in item.suggestions:
         lines += [f"    {suggestion.rule}", f"      {_savings(suggestion)}"]
         if suggestion.code == LEAVE_OUT and _is_also_in_main(item):
@@ -364,9 +328,7 @@ def _savings(suggestion: Suggestion) -> str:
 
 def _databases(databases: Databases, top: int) -> list[str]:
     """SQLite files, grouped by the Cut-offs that leave them out."""
-    groups: dict[str | None, list[Database]] = {}
-    for database in databases.found:
-        groups.setdefault(database.layer, []).append(database)
+    groups = databases.by_layer()
     if not groups:
         return []
     lines = ["", "SQLite databases that a Cut-off leaves out:"]
@@ -558,7 +520,7 @@ def render_backup(backup: Backup) -> str:
     totals = {total.layer: total for total in plan.layer_totals()}
     for layer in backup.layers_left_out:
         total = totals[layer]
-        files = "" if layer == HISTORY else f"{_count(total.files, 'file')}, "
+        files = "" if layer == HISTORY else f"{count(total.files, 'file')}, "
         lines.append(f"Left out: {layer.name} ({files}{format_size(total.size)})")
     lines += _saved_nested(backup)
     ignored = [path for scan in plan.checkouts for path in scan.ignored]
@@ -622,13 +584,13 @@ def old_archives_lines(old: OldArchives | None) -> list[str]:
     if old.waiting:
         lines += [
             "",
-            f"Stopped before deleting {_count(old.waiting, 'older Archive')}. The next "
+            f"Stopped before deleting {count(old.waiting, 'older Archive')}. The next "
             "run does that.",
         ]
     if old.not_older:
         lines += [
             "",
-            f"Kept {_count(old.not_older, 'other Archive')} of this kind without an "
+            f"Kept {count(old.not_older, 'other Archive')} of this kind without an "
             "earlier date than the new one.",
             "Unless another run made them just now, check this computer's clock.",
         ]

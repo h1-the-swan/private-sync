@@ -42,6 +42,8 @@ _SETTINGS = (
 
 # The exit code of git for an option it doesn't know.
 _USAGE = 129
+# The mode of an entry in an index that stands for the commit of a submodule.
+GITLINK = "160000"
 _DIRECTORY = "040000"
 
 # For repositories made from an Archive, whose content may come from anyone.
@@ -246,7 +248,7 @@ class IndexEntry:
 
     @property
     def is_submodule(self) -> bool:
-        return self.mode == "160000"
+        return self.mode == GITLINK
 
 
 def index_entries(repo_path: Path, *, isolated: bool = False) -> list[IndexEntry]:

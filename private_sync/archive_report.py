@@ -19,8 +19,8 @@ from private_sync.grouped_paths import group_paths
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
 from private_sync.missing_content import for_people
 from private_sync.paths import display_path, printable, shell_word
+from private_sync.quantities import count, format_size
 from private_sync.rebuild import BaseMissing
-from private_sync.report import format_size
 from private_sync.restore import Restoration, RestoredRepository
 from private_sync.restore_files import RestoredFiles
 from private_sync.saved_state import Operation
@@ -152,7 +152,7 @@ def _incomplete(restoration: Restoration) -> list[str]:
     for repository in found:
         assert repository.incomplete is not None
         lacking = [path for it in repository.incomplete.missing for path in it.paths]
-        files = f". Lacks {_count(len(lacking), 'file')}" if lacking else ""
+        files = f". Lacks {count(len(lacking), 'file')}" if lacking else ""
         items.append(f"{_remotes_of(repository.manifest, repository.root)}{files}")
     lines = _section(
         "Not complete: nested repositories without the commits and unchanged files "
@@ -195,7 +195,7 @@ def render_restored_files(restored: RestoredFiles) -> str:
         for path, target in restored.symlinks.items()
     ]
     lines = [
-        f"Restored: {_count(len(restored.paths), 'file')}, "
+        f"Restored: {count(len(restored.paths), 'file')}, "
         f"{format_size(restored.size)}, to {_path(restored.destination)}",
         *_origin(manifest),
         *_section("Symlinks, left as they are", links),
@@ -213,7 +213,7 @@ def _missing_base(
     lines = ["The Archive has only the commits that were on no remote."]
     if missing.reason is not None:
         lines.append(display_path(missing.reason))
-    lines.append(f"It builds on {_count(len(missing.commits), 'commit')} from a remote")
+    lines.append(f"It builds on {count(len(missing.commits), 'commit')} from a remote")
     lines += [f"  {commit}" for commit in missing.commits[:_MAX_ITEMS]]
     if len(missing.commits) > _MAX_ITEMS:
         lines.append(f"  and {len(missing.commits) - _MAX_ITEMS:,} more")
@@ -569,11 +569,10 @@ def _missing_history(comparison: RepositoryComparison) -> list[str]:
     title = f"{where}Commits that are missing here ({history.commits:,} in all)"
     lines = _section(title, refs, whole=True)
     if history.only_remote:
-        count = history.only_remote
         lines += [
             "",
             f"{where}Commits missing here that only remote-tracking branches had: "
-            f"{count:,}. `git fetch` may get them.",
+            f"{history.only_remote:,}. `git fetch` may get them.",
         ]
     lines += _section(
         f"{where}Stashes that are missing here",
@@ -596,21 +595,17 @@ def _missing_history(comparison: RepositoryComparison) -> list[str]:
 
 
 def _missing_ref(ref: MissingRef) -> str:
-    count = _count(ref.commits, "commit")
+    commits = count(ref.commits, "commit")
     pushed = ref.commits - ref.unpushed
     if not ref.unpushed:
-        count += ", on a remote when the Archive was made"
+        commits += ", on a remote when the Archive was made"
     elif pushed:
-        count += f", {pushed:,} of them on a remote when the Archive was made"
-    lines = [f"{display_path(ref.name)}: {count}"]
+        commits += f", {pushed:,} of them on a remote when the Archive was made"
+    lines = [f"{display_path(ref.name)}: {commits}"]
     lines += [f"{_date(it.time)} {_shortened(it.subject)}" for it in ref.newest]
     if ref.newest and ref.commits > len(ref.newest):
         lines.append(f"and {ref.commits - len(ref.newest):,} more")
     return "\n".join(lines)
-
-
-def _count(number: int, what: str) -> str:
-    return f"{number:,} {what}{'s' * (number != 1)}"
 
 
 def _shortened(text: str) -> str:
@@ -631,7 +626,7 @@ def _difference(name: str, items: Sequence[Difference]) -> str:
     examples = ", ".join(display_path(item.path.removeprefix(name)) for item in newest)
     size = format_size(sum(item.size for item in items))
     return (
-        f"{display_path(name)}: {_count(len(items), 'file')}, {size}: "
+        f"{display_path(name)}: {count(len(items), 'file')}, {size}: "
         f"{', '.join(parts)}\n"
         f"newest: {examples}"
     )
@@ -673,7 +668,7 @@ def _others(comparison: Comparison) -> list[str]:
         if len(sizes) > len(largest):
             names += f" and {len(sizes) - len(largest):,} more"
         size = format_size(sum(item.size for item in found))
-        items.append(f"{layer}: {_count(len(found), 'file')}, {size}, in {names}")
+        items.append(f"{layer}: {count(len(found), 'file')}, {size}, in {names}")
     title = "Also missing or different, in Layers that aren't listed"
     return _section(title, items)
 

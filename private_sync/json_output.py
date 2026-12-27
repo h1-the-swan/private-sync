@@ -16,7 +16,7 @@ from typing import TypeVar
 
 from private_sync import __version__
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
-from private_sync.databases import SQLITE_LEFT_OUT, Database, Databases
+from private_sync.databases import SQLITE_LEFT_OUT, Databases
 from private_sync.encryption import without_keys
 from private_sync.explain import Explanation
 from private_sync.file_facts import (
@@ -291,11 +291,7 @@ def _preview(preview: Preview) -> dict:
         "commits_on_no_remote": plan.unpushed_commits,
         "history_form": plan.history_form,
         "git_lfs": _git_lfs(plan),
-        "unchanged_tracked_files": sum(
-            file.assignment.layer == HISTORY.name
-            for scan in plan.checkouts
-            for file in scan.files
-        ),
+        "unchanged_tracked_files": plan.unchanged_files,
         "nested_repositories": _nested_repositories(plan, top),
         "rules": _rules(plan),
         **_totals(preview),
@@ -351,9 +347,7 @@ def _nested_repositories(plan: Plan, limit: int) -> dict:
     ordered = sorted(
         plan.nested,
         key=lambda nested: (
-            nested.git_error is None,
-            nested.has_remote,
-            not nested.may_be_only_here,
+            nested.urgency,
             -(nested.history_size or 0),
             nested.outer.worktree or "",
             nested.path,
@@ -578,9 +572,6 @@ def _withheld(withheld: Withheld) -> dict:
 
 
 def _databases(databases: Databases, top: int) -> list[dict]:
-    groups: dict[str | None, list[Database]] = {}
-    for database in databases.found:
-        groups.setdefault(database.layer, []).append(database)
     return [
         {
             "code": SQLITE_LEFT_OUT,
@@ -599,7 +590,7 @@ def _databases(databases: Databases, top: int) -> list[dict]:
                 lambda database: database.size,
             ),
         }
-        for layer, group in groups.items()
+        for layer, group in databases.by_layer().items()
     ]
 
 

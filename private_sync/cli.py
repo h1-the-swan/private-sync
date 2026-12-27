@@ -47,10 +47,10 @@ from private_sync.paths import display_path, printable
 from private_sync.plan import plan_project
 from private_sync.preview import preview_plan
 from private_sync.project import Project
+from private_sync.quantities import parse_size
 from private_sync.repo_folder import RepoFolders, default_machine
 from private_sync.report import (
     old_archives_lines,
-    parse_size,
     render_backup,
     render_explanation,
     render_key_pair,

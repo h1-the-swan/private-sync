@@ -17,8 +17,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.git_status import run_git
+from private_sync.object_lookup import look_up
 
-_REMOTES = "refs/remotes/"
+REMOTES = "refs/remotes/"
 
 
 def tracked_remotes(refs: Iterable[str], remotes: Mapping[str, str]) -> list[str]:
@@ -30,7 +31,7 @@ def tracked_remotes(refs: Iterable[str], remotes: Mapping[str, str]) -> list[str
     return [
         name
         for name, url in sorted(remotes.items())
-        if url and any(ref.startswith(f"{_REMOTES}{name}/") for ref in refs)
+        if url and any(ref.startswith(f"{REMOTES}{name}/") for ref in refs)
     ]
 
 
@@ -109,9 +110,5 @@ def needed_commits(
 def missing_objects(directory: Path, object_ids: Collection[str]) -> set[str]:
     """Which of these objects a repository doesn't have."""
     ids = sorted(object_ids)
-    answers = run_git(
-        directory, "cat-file", "--batch-check=%(objecttype)",
-        stdin="".join(f"{name}\n" for name in ids).encode(), isolated=True,
-    )  # fmt: skip
-    found = zip(ids, answers.splitlines(), strict=True)
-    return {name for name, answer in found if answer.endswith(" missing")}
+    found = zip(ids, look_up(directory, ids, isolated=True), strict=True)
+    return {name for name, item in found if item is None}

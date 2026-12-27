@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from private_sync.blob_contents import read_blobs
-from private_sync.git_status import IndexEntry, run_git
+from private_sync.git_status import IndexEntry
+from private_sync.object_lookup import blob_sizes
 
 _POINTER = re.compile(
     rb"version https?://[^\n]+\n(?:ext-[^\n]+\n)*"
@@ -35,20 +36,10 @@ class Pointer:
 
 def pointers_of(repository: Path, blobs: Collection[str]) -> dict[str, Pointer]:
     """The pointers among some objects, by object id. Raises GitError."""
-    if not blobs:
-        return {}
-    answers = run_git(
-        repository,
-        "--no-replace-objects",
-        "cat-file",
-        "--batch-check=%(objectname) %(objecttype) %(objectsize)",
-        stdin="".join(f"{name}\n" for name in sorted(blobs)).encode(),
-    )
-    sizes = {}
-    for line in answers.splitlines():
-        name, kind, *size = line.split(" ")
-        if kind == "blob" and _MIN_SIZE <= int(size[0]) < SIZE_LIMIT:
-            sizes[name] = int(size[0])
+    found = blob_sizes(repository, sorted(blobs), follow_replacements=False)
+    sizes = {
+        name: size for name, size in found.items() if _MIN_SIZE <= size < SIZE_LIMIT
+    }
     return {
         name: Pointer(match[1].decode(), int(match[2]))
         for name, content in read_blobs(repository, sizes)

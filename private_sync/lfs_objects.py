@@ -34,7 +34,9 @@ from private_sync.git_status import (
 from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.lfs_pointers import SIZE_LIMIT, Pointer, pointers_of
 from private_sync.object_files import MAY_LACK_OBJECTS, OBJECTS, borrowed_directories
+from private_sync.object_lookup import OBJECT_IDS
 from private_sync.paths import display_path
+from private_sync.quantities import count
 from private_sync.sampling import sample_files
 from private_sync.saved_state import (
     GIT_DIRECTORY,
@@ -42,6 +44,7 @@ from private_sync.saved_state import (
     LFS_OBJECTS,
     STATE_DIRECTORIES,
     STATE_FILES,
+    git_directories,
 )
 from private_sync.unpushed_history import not_on, tracked_remotes
 
@@ -49,7 +52,6 @@ LFS_NOT_SAVED = "lfs-object-not-saved"
 LFS_ON_REMOTE = "lfs-objects-on-remote"
 
 _NAME = re.compile(r"[0-9a-f]{64}")
-_OBJECT_ID = re.compile(rb"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
 _FILTER = "lfs"
 _MAX_NAMES = 3
 
@@ -140,7 +142,7 @@ class LfsObjects:
         if not lacking:
             return None
         message = (
-            f"{_count(len(lacking))} that commits on no remote, stashes or staged "
+            f"{_objects(len(lacking))} that commits on no remote, stashes or staged "
             f"content need can't be saved, because Git LFS doesn't have the content "
             f"here: {_examples(lacking)}"
         )
@@ -179,8 +181,8 @@ def _is_left_to_history(copies: Counter[str], cut_off: Layer) -> bool:
     return HISTORY in layers and not any(copies[layer.name] > 0 for layer in layers)
 
 
-def _count(number: int) -> str:
-    return f"{number:,} Git LFS object{'' if number == 1 else 's'}"
+def _objects(number: int) -> str:
+    return count(number, "Git LFS object")
 
 
 def _examples(objects: Mapping[str, str]) -> str:
@@ -269,7 +271,7 @@ def _tips(git_directory: Path) -> set[str]:
     files of an operation in progress name."""
     stashes = run_git(git_directory, "rev-list", "-g", "--ignore-missing", "refs/stash")
     found = {*stashes.split()}
-    for directory in (git_directory, *(git_directory / "worktrees").glob("*")):
+    for directory in git_directories(git_directory).values():
         if (directory / "index").exists():
             try:
                 found |= _staged(directory)
@@ -277,7 +279,7 @@ def _tips(git_directory: Path) -> set[str]:
                 pass  # The plan has a problem for an index that git can't read.
         for file in _state_files(directory):
             try:
-                found.update(map(os.fsdecode, _OBJECT_ID.findall(file.read_bytes())))
+                found.update(map(os.fsdecode, OBJECT_IDS.findall(file.read_bytes())))
             except OSError:
                 continue
     return found
@@ -342,7 +344,7 @@ class SavedLfsObjects:
         if not self.lost:
             return None
         message = (
-            f"{_count(len(self.lost))} that commits on no remote, stashes or staged "
+            f"{_objects(len(self.lost))} that commits on no remote, stashes or staged "
             "content need can't be saved, because the file that Git LFS has is "
             f"damaged, unreadable or gone: {_examples(self.lost)}"
         )
@@ -476,7 +478,7 @@ def _new_place(git_directory: Path, name: str) -> Path:
 def on_remote_notice(number: int) -> Notice:
     verb = "isn't" if number == 1 else "aren't"
     message = (
-        f"{_count(number)} that only commits on a remote need {verb} saved. "
+        f"{_objects(number)} that only commits on a remote need {verb} saved. "
         "`git lfs fetch --all` gets them from there"
     )
     return Notice(LFS_ON_REMOTE, "", message)

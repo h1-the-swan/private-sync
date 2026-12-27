@@ -56,6 +56,7 @@ from private_sync.saved_state import (
     STATE_DIRECTORIES,
     STATE_FILES,
     checkout_directory,
+    git_directories,
 )
 from private_sync.user_directories import config_file
 
@@ -175,6 +176,20 @@ class Plan:
     def lfs_size(self, cut_off: Layer = HISTORY) -> int:
         return sum(item.size for item in self.lfs_objects(cut_off))
 
+    @property
+    def checkouts_by_name(self) -> dict[str | None, CheckoutScan]:
+        """The Checkouts whose files the plan has, by git's name for the worktree."""
+        return {scan.worktree: scan for scan in self.checkouts}
+
+    @property
+    def unchanged_files(self) -> int:
+        """How many files need no copy, because the history has them."""
+        return sum(
+            file.assignment.layer == HISTORY.name
+            for scan in self.checkouts
+            for file in scan.files
+        )
+
     def layer_totals(self) -> list[LayerTotal]:
         files: Counter[str] = Counter()
         sizes: Counter[str] = Counter({HISTORY.name: self.size_of_all_history})
@@ -218,6 +233,11 @@ class NestedPlan(Plan):
     def has_remote(self) -> bool:
         """Whether an Archive leaves out what is on a remote."""
         return self.history_form is HistoryForm.UNPUSHED_OBJECTS
+
+    @property
+    def urgency(self) -> tuple[bool, bool, bool]:
+        """Sorts those with something that may be only here first."""
+        return (self.git_error is None, self.has_remote, not self.may_be_only_here)
 
     @property
     def may_be_only_here(self) -> bool:
@@ -483,7 +503,7 @@ def _find_lfs_objects(plan: Plan) -> bool:
 
 def _has_state_files(git_directory: Path) -> bool:
     """Whether an operation in progress may name commits that no ref leads to."""
-    directories = (git_directory, *(git_directory / "worktrees").glob("*"))
+    directories = git_directories(git_directory).values()
     names = (*STATE_FILES, *STATE_DIRECTORIES)
     return any((item / name).exists() for item in directories for name in names)
 

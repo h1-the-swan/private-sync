@@ -666,18 +666,17 @@ class _Restorer:
         git = self._manifest.git
         if self._git_directory is None or git is None:
             return
-        checkouts = self._manifest.checkouts
-        restored = {item.worktree for item in checkouts if item.is_included}
-        kept_refs, kept_work = self._result.kept_refs, self._result.kept_work
-        for worktree, head in sorted(git.worktree_heads.items()):
-            if head.saved_as is not None and worktree not in restored:
-                kept_refs[head.saved_as] = worktree
-        for item in checkouts:
-            for ref in [] if item.worktree in restored else item.extra_refs:
-                what = "staged content" if ref.stands_for == INDEX else "in progress"
-                name = display_path(item.worktree or "main checkout")
-                kept_work[ref.saved_as] = f"{name}, {what}"
-        unused = git.extra_refs.keys() - kept_refs.keys() - kept_work.keys()
+        restored = {
+            item.worktree for item in self._manifest.checkouts if item.is_included
+        }
+        kept = git.refs_to_keep(restored)
+        for ref in kept:
+            if ref.what:
+                name = display_path(ref.worktree or "main checkout")
+                self._result.kept_work[ref.name] = f"{name}, {ref.what}"
+            elif ref.worktree is not None:
+                self._result.kept_refs[ref.name] = ref.worktree
+        unused = git.extra_refs.keys() - {ref.name for ref in kept}
         commands = "".join(f"delete {name}\n" for name in sorted(unused))
         run_git(
             self._git_directory,

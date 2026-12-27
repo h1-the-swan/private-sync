@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import os
 import secrets
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 
 from private_sync.blob_contents import in_batches
 from private_sync.git_settings import may_name_programs
 from private_sync.git_status import GitError, IndexEntry, config_values, run_git
+from private_sync.object_lookup import blob_sizes
 from private_sync.saved_state import ATTRIBUTES
 
 # What a restore checks files out with, whatever the config of the repository or user
@@ -38,7 +39,7 @@ class Conversions:
     ) -> None:
         self._root = root
         self._ids = {entry.path: entry.object_id for entry in entries}
-        self._sizes = _blob_sizes(root, set(self._ids.values()))
+        self._sizes = blob_sizes(root, set(self._ids.values()))
         of_repository = _attributes_of_repository(root)
         converted: dict[str, bool] = {}
         has_other_attributes = any(map(_has_attributes, changed))
@@ -156,13 +157,3 @@ def _without_smudge(root: Path) -> dict[str, str]:
         settings |= {f"{name}.{kind}": "" for kind in ("smudge", "process")}
         settings[f"{name}.required"] = "false"
     return settings
-
-
-def _blob_sizes(root: Path, ids: Iterable[str]) -> dict[str, int]:
-    """The sizes of those objects that git can read."""
-    output = run_git(
-        root, "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)",
-        stdin="".join(f"{name}\n" for name in ids).encode(),
-    )  # fmt: skip
-    fields = (line.split(" ") for line in output.splitlines())
-    return {name: int(size[0]) for name, kind, *size in fields if kind == "blob"}

@@ -111,6 +111,11 @@ class Assignment:
     rule_line: int | None = None
 
 
+def layers_through(cut_off: Layer) -> tuple[Layer, ...]:
+    """The Layers that an Archive with this Cut-off includes."""
+    return LAYERS[: LAYERS.index(cut_off) + 1]
+
+
 def layers_from(name: str | None) -> tuple[Layer, ...]:
     """The Cut-offs that include a Layer: itself and every later one."""
     names = [layer.name for layer in LAYERS]

@@ -163,7 +163,7 @@ def _find_checkouts(manifest: Manifest, here: Project) -> dict[str, Path]:
         for saved in nested.checkouts:
             for directory, root in outer.items():
                 inside = saved.directory.removeprefix(f"{directory}/")
-                if inside != saved.directory and _is_directory(root / inside):
+                if inside != saved.directory and _is_real_directory(root / inside):
                     places[saved.directory] = root / inside
     return places
 
@@ -190,13 +190,13 @@ def _find_nested(
             return resolve_project(places[saved.directory])
     # A bare one, or one that a removed submodule left behind.
     place = moved(manifest.path, moves)
-    if place is not None and _is_directory(Path(place)):
+    if place is not None and _is_real_directory(Path(place)):
         found = resolve_project(Path(place))
         if found.is_repository:
             return found
     return Project(Path(manifest.path), None, None)
 
 
-def _is_directory(path: Path) -> bool:
+def _is_real_directory(path: Path) -> bool:
     """False behind a symlink, which leads to something else."""
     return path.is_dir() and os.path.realpath(path) == str(path)

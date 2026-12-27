@@ -22,7 +22,6 @@ from private_sync.backup_record import (
     SavedNested,
     SavedRepository,
     files_size,
-    layers_through,
 )
 from private_sync.checkout import UNREADABLE, CheckoutScan, Notice, git_failure
 from private_sync.config import Target, load_target
@@ -48,7 +47,7 @@ from private_sync.git_history import (
 )
 from private_sync.git_status import GitError
 from private_sync.history import HistoryForm, directory_size
-from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.layers import HISTORY, LAYERS, Layer, layers_through
 from private_sync.lfs_objects import on_remote_notice, save_lfs_objects
 from private_sync.manifest import manifest_document
 from private_sync.object_files import (
@@ -63,18 +62,19 @@ from private_sync.parallel import in_parallel
 from private_sync.paths import display_path
 from private_sync.plan import Plan, plan_project
 from private_sync.project import Project, resolve_project
+from private_sync.quantities import format_size
 from private_sync.repo_folder import (
     RepoFolders,
     check_home,
     check_machine,
     repo_folder,
 )
-from private_sync.report import format_size
 from private_sync.saved_state import (
     BUNDLE,
     GIT_DIRECTORY,
     NESTED,
     checkout_directory,
+    git_directories,
     git_files_directory,
 )
 from private_sync.state_saver import save_git_state
@@ -530,7 +530,7 @@ def _write_git(
             with_keys=with_keys,
         )
     if git_files is not None:
-        into = "/".join(filter(None, (saved.directory, GIT_DIRECTORY)))
+        into = saved.place_of(GIT_DIRECTORY)
         for name in _files_below(git_files):
             result = writer.copy(git_files, name, into)
             if result.notice is not None or result.saved is None:
@@ -556,26 +556,21 @@ def _write_keys(
     git_directory = plan.project.git_directory
     if git_directory is None:
         return
-    names = [path.name for path in (git_directory / "worktrees").glob("*")]
-    places = {
-        worktree: git_directory / checkout_directory(worktree) for worktree in names
-    }
-    here = {scan.worktree for scan in plan.checkouts}
+    places = git_directories(git_directory)
+    here = plan.checkouts_by_name
     if not with_keys:
-        if any(map(has_keys, (git_directory, *places.values()))):
+        if any(map(has_keys, places.values())):
             plan.project.notes.append(not_saved_notice())
         return
     if plan.git_error is not None:
         return
-    sources = [(GIT_DIRECTORY, git_directory)]
-    for worktree, place in sorted(places.items()):
-        if worktree in here:
-            sources.append((git_files_directory(worktree), place))
-        elif has_keys(place):
-            plan.project.notes.append(worktree_notice(worktree))
-    for name, place in sources:
-        into = "/".join(filter(None, (saved.directory, name)))
-        keys = save_keys(place, writer, into)
+    for worktree, place in places.items():
+        if worktree is not None and worktree not in here:
+            if has_keys(place):
+                plan.project.notes.append(worktree_notice(worktree))
+            continue
+        name = GIT_DIRECTORY if worktree is None else git_files_directory(worktree)
+        keys = save_keys(place, writer, saved.place_of(name))
         saved.git_files |= {f"{name}/{path}": it for path, it in keys.files.items()}
         plan.problems += keys.problems
 
@@ -593,7 +588,7 @@ def _save_lfs_objects(
     plan = saved.plan
     if plan.lfs is None:
         return
-    into = "/".join(filter(None, (saved.directory, GIT_DIRECTORY)))
+    into = saved.place_of(GIT_DIRECTORY)
     temporary.mkdir()
     result = save_lfs_objects(plan.lfs, copies, writer, temporary, into)
     saved.git_files |= {

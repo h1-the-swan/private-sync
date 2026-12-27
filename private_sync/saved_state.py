@@ -92,6 +92,13 @@ def checkout_directory(worktree: str | None) -> str:
     return "main" if worktree is None else f"worktrees/{worktree}"
 
 
+def git_directories(git_directory: Path) -> dict[str | None, Path]:
+    """Where git keeps the index and state of each Checkout, by its name for the
+    worktree, and None for the main one. Also has those that can't be used."""
+    linked = sorted((git_directory / "worktrees").glob("*"))
+    return {None: git_directory} | {place.name: place for place in linked}
+
+
 def git_files_directory(worktree: str | None) -> str:
     """The directory in an Archive with the git files of a Checkout. For one of a nested
     repository, it is below that of the repository."""

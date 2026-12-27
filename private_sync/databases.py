@@ -57,6 +57,13 @@ class Databases:
     found: list[Database]
     partly_searched: list[tuple[CheckoutScan, IgnoredPath]]
 
+    def by_layer(self) -> dict[str | None, list[Database]]:
+        """The same ones, with None for those that are Ignored."""
+        groups: dict[str | None, list[Database]] = {}
+        for database in self.found:
+            groups.setdefault(database.layer, []).append(database)
+        return groups
+
 
 def find_databases(
     checkouts: list[CheckoutContents], separate_directories: Collection[str]

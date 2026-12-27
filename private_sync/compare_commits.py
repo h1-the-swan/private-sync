@@ -12,19 +12,21 @@ from private_sync.checked_archive import CheckedArchive
 from private_sync.compare_files import content_here, saved_content
 from private_sync.damaged_repository import rebuild_damaged
 from private_sync.git_history import (
+    BROKEN_REF,
     INDEX,
     GitRecord,
     Head,
     Stash,
     read_refs,
 )
-from private_sync.git_status import GitError, index_entries, run_git
+from private_sync.git_status import GITLINK, GitError, index_entries, run_git
 from private_sync.object_files import (
     OBJECTS,
     SHALLOW,
     borrow_objects,
     object_directories,
 )
+from private_sync.object_lookup import look_up
 from private_sync.project import Project
 from private_sync.rebuild import BaseMissing, rebuild_repository
 from private_sync.saved_state import (
@@ -35,6 +37,7 @@ from private_sync.saved_state import (
     git_files_directory,
 )
 from private_sync.state_restorer import TreeMissing, load_index, staged_entries
+from private_sync.unpushed_history import REMOTES
 from private_sync.unpushed_objects import commits_of_remotes
 
 # How many refs are described, and how many of those with the subjects of commits.
@@ -42,11 +45,8 @@ MAX_REFS = 200
 MAX_REFS_WITH_SUBJECTS = 20
 _MAX_SUBJECTS = 3
 
-_REMOTES = "refs/remotes/"
 _BRANCHES = "refs/heads/"
 _TAGS = "refs/tags/"
-_SUBMODULE = "160000"
-_BROKEN_REF = "ignoring broken ref"
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +208,7 @@ class _HistoryComparer:
         record = self._record
         refs = self._commits_of(_refs(record) | _heads(record))
         remotes = self._commits_of(
-            {name: of for name, of in record.refs.items() if name.startswith(_REMOTES)}
+            {name: of for name, of in record.refs.items() if name.startswith(REMOTES)}
         )
         on_remotes = {*remotes.values(), *self._pushed}
         if record.leaves_out_pushed and not self._project.is_repository:
@@ -272,19 +272,17 @@ class _HistoryComparer:
 
     def _commits_of(self, named: dict[str, str]) -> dict[str, str]:
         """The commits that objects lead to. A tag can also be for something else."""
-        if not named:
-            return {}
-        answers = self._git(
-            "cat-file",
-            "--batch-check=%(objectname) %(objecttype)",
-            stdin="".join(f"{of}^{{commit}}\n" for of in named.values()).encode(),
-        ).splitlines()
-        found = {}
-        for name, answer in zip(named, answers, strict=True):
-            commit, _, kind = answer.partition(" ")
-            if kind == "commit":
-                found[name] = commit
-        return found
+        found = look_up(
+            self._repository,
+            (f"{of}^{{commit}}" for of in named.values()),
+            isolated=True,
+            follow_replacements=False,
+        )
+        return {
+            name: item.name
+            for name, item in zip(named, found, strict=True)
+            if item is not None and item.kind == "commit"
+        }
 
     def _missing(
         self, tips: Collection[str], but: Iterable[str] = ()
@@ -345,7 +343,7 @@ class _HistoryComparer:
             names = intended.read_bytes() if intended.exists() else b""
             left_out = set(os.fsdecode(names).split("\0"))
             for mode, blob, stage, path in staged_entries(changes.read_bytes()):
-                if mode == _SUBMODULE or path in left_out:
+                if mode == GITLINK or path in left_out:
                     continue
                 name = f"{checkout.directory}/{path}"
                 if stage:
@@ -426,7 +424,7 @@ def _refs(record: GitRecord) -> dict[str, str]:
             found[name.removeprefix(_BRANCHES)] = object_id
         elif name.startswith(_TAGS):
             found[f"tag {name.removeprefix(_TAGS)}"] = object_id
-        elif not name.startswith(_REMOTES):
+        elif not name.startswith(REMOTES):
             found[name] = object_id
     return found
 
@@ -460,7 +458,7 @@ def _tips(source: Path) -> list[str]:
     """The commits of all refs, stashes and HEADs in a git directory."""
     options = ("--no-replace-objects", "rev-list")
     tips = run_git(
-        source, *options, "--no-walk", "--all", fatal_warning=_BROKEN_REF
+        source, *options, "--no-walk", "--all", fatal_warning=BROKEN_REF
     ).split()
     # This stands for the HEAD of every Checkout too. Only a reflog has older stashes.
     stashes = run_git(source, *options, "-g", "--ignore-missing", "refs/stash")

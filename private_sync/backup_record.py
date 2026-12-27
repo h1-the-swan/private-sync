@@ -14,7 +14,7 @@ from private_sync.databases import Databases
 from private_sync.file_modes import umask_of
 from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import GitRecord
-from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.layers import HISTORY, LAYERS, Layer, layers_through
 from private_sync.old_archives import OldArchives
 from private_sync.plan import NestedPlan, Plan
 from private_sync.saved_state import BUNDLE
@@ -54,6 +54,10 @@ class SavedRepository:
     @property
     def layers(self) -> tuple[Layer, ...]:
         return layers_through(self.cut_off)
+
+    def place_of(self, name: str) -> str:
+        """The place in the Archive of something of git, such as `git`."""
+        return f"{self.directory}/{name}" if self.directory else name
 
     @cached_property
     def umask(self) -> int | None:
@@ -112,7 +116,7 @@ class Backup(SavedRepository):
 
     @property
     def layers_left_out(self) -> tuple[Layer, ...]:
-        return LAYERS[len(self.layers) :]
+        return tuple(layer for layer in LAYERS if layer not in self.layers)
 
     @property
     def content_size(self) -> int:
@@ -138,7 +142,3 @@ def files_size(plan: Plan, cut_off: Layer) -> int:
         for total in plan.layer_totals()
         if total.layer in layers and total.layer != HISTORY
     )
-
-
-def layers_through(cut_off: Layer) -> tuple[Layer, ...]:
-    return LAYERS[: LAYERS.index(cut_off) + 1]
