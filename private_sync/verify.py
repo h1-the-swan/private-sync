@@ -22,7 +22,7 @@ from private_sync.saved_state import (
     git_files_directory,
     operations,
 )
-from private_sync.state_restorer import load_index
+from private_sync.state_restorer import TreeMissing, load_index
 
 
 @dataclass
@@ -85,12 +85,15 @@ def verify_archive(
                 for checkout in checked.manifest.checkouts:
                     files = root / git_files_directory(checkout.directory)
                     if checkout.head is not None:
-                        load_index(
-                            repository,
-                            checkout.head,
-                            files,
-                            is_partial=record.is_partial,
-                        )
+                        try:
+                            load_index(
+                                repository,
+                                checkout.head,
+                                files,
+                                is_partial=record.is_partial,
+                            )
+                        except TreeMissing as exc:
+                            result.problems.append(f"{checkout.directory}: {exc}")
                     if (files / WORKTREE_CONFIG).exists():
                         read_settings(files / WORKTREE_CONFIG, isolated=True)
                     found = operations(files / STATE)

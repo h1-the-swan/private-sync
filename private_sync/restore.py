@@ -43,6 +43,7 @@ from private_sync.saved_state import (
 )
 from private_sync.state_restorer import (
     SetAside,
+    TreeMissing,
     accept_filtered,
     check_out,
     restore_state_files,
@@ -336,13 +337,18 @@ class _Restorer:
         name = git_files_directory(checkout.directory)
         files = self._archive.root / name
         assert self._manifest.git is not None
-        lacking = check_out(
-            place,
-            checkout.head,
-            files,
-            self._saved_files(checkout),
-            is_partial=self._manifest.git.is_partial,
-        )
+        lacking = []
+        try:
+            lacking = check_out(
+                place,
+                checkout.head,
+                files,
+                self._saved_files(checkout),
+                is_partial=self._manifest.git.is_partial,
+            )
+        except TreeMissing as exc:
+            problem = f"{display_path(str(place))} has only the saved files: {exc}"
+            self._result.problems.append(problem)
         if lacking:
             self._result.problems.append(
                 "files that aren't here, because this is a partial clone and only its "

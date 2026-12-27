@@ -28,7 +28,7 @@ from private_sync.saved_state import (
     INTENT_TO_ADD,
     git_files_directory,
 )
-from private_sync.state_restorer import load_index, staged_entries
+from private_sync.state_restorer import TreeMissing, load_index, staged_entries
 
 # How many refs are described, and how many of those with the subjects of commits.
 MAX_REFS = 200
@@ -310,7 +310,12 @@ class _HistoryComparer:
                 continue
             # Checks it.
             is_partial = self._record.is_partial
-            load_index(self._repository, checkout.head, files, is_partial=is_partial)
+            try:
+                load_index(
+                    self._repository, checkout.head, files, is_partial=is_partial
+                )
+            except TreeMissing:
+                continue
             intended = files / INTENT_TO_ADD
             names = intended.read_bytes() if intended.exists() else b""
             left_out = set(os.fsdecode(names).split("\0"))

@@ -1,6 +1,7 @@
 """Repositories that git can't use, whose git directory is copied as it is."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -470,3 +471,67 @@ def _add_to_copy(
     copy = forgery.manifest["git_directory_copy"]
     copy["files"] = [item for item in copy["files"] if item["path"] != path] + [entry]
     forgery.change_manifest(lambda manifest: manifest.update(git_directory_copy=copy))
+
+
+@pytest.mark.parametrize("damage", [broken_ref, missing_object, missing_head])
+def test_preview_has_the_size_of_the_copy(
+    damage: Callable[[Path], None],
+    repo: Path,
+    tmp_path: Path,
+    backups: Backups,
+    preview,
+) -> None:
+    damage(repo)
+    document = json.loads(preview(repo, "--json").out)["preview"]
+
+    unpacked = backups.run(repo).unpack(tmp_path / "unpacked")
+
+    copied = unpacked.manifest["git_directory_copy"]["files"]
+    (history,) = (layer for layer in document["layers"] if layer["layer"] == "history")
+    assert history["size"] == sum(file["size"] for file in copied)
+    assert document["history_form"] == "git-directory"
+
+
+@pytest.mark.parametrize("kind", ["bare", "kept as .bare", "shallow", "sha256"])
+def test_other_kinds_of_damaged_repository(
+    kind: str, home: Path, tmp_path: Path, backups: Backups, preview
+) -> None:
+    options = ["--object-format=sha256"] if kind == "sha256" else []
+    source = tmp_path / "source"
+    git(tmp_path, "init", "-q", *options, str(source))
+    write(source / "a.txt", "a")
+    git(source, "add", "a.txt")
+    for number in range(3):
+        git(source, "commit", "-q", "--allow-empty", "-m", str(number))
+    repo = home / "repo"
+    git_directory = repo / ".git"
+    if kind == "bare":
+        git_directory = repo
+    elif kind == "kept as .bare":
+        repo.mkdir()
+        git_directory = repo / ".bare"
+        write(repo / ".git", "gitdir: ./.bare\n")
+    if git_directory == repo / ".git":
+        shallow = ["--depth=2"] if kind == "shallow" else []
+        git(tmp_path, "clone", "-q", *shallow, source.as_uri(), str(repo))
+        checkouts = [repo]
+    else:
+        git(tmp_path, "clone", "-q", "--bare", str(source), str(git_directory))
+        worktree = home / "repo" / "main"
+        git(git_directory, "worktree", "add", "-q", str(worktree))
+        checkouts = [worktree]
+    before = [git(path, "status", "--porcelain=v2", "--branch") for path in checkouts]
+    log = git(git_directory, "log", "--format=%s", "HEAD")
+    write(git_directory / "refs" / "heads" / "broken", "garbage\n")
+
+    counted, run = preview(repo), backups.run(repo)
+
+    assert (counted.code, run.code) == (1, 1)
+    assert backups.verify(run.archive).code == 1
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert outcome.code == 1, outcome.err
+    new = tmp_path / "new" / "repo"
+    restored = [new / path.relative_to(repo) for path in checkouts]
+    after = [git(path, "status", "--porcelain=v2", "--branch") for path in restored]
+    assert after == before
+    assert git(new / git_directory.relative_to(repo), "log", "--format=%s") == log

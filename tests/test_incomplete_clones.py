@@ -1,5 +1,6 @@
 """Shallow and partial clones, which lack some of their history."""
 
+import json
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -268,3 +269,49 @@ def test_compare_an_incomplete_clone(
         assert outcome.section("Staged content") == ["main/a.txt"]
     assert not remote.was_contacted
     assert (tree_state(complete), tree_state(incomplete)) == before
+
+
+@pytest.mark.parametrize("has_files", [True, False])
+def test_clone_without_the_files_of_its_commit(
+    has_files: bool,
+    clone: Callable[..., Path],
+    remote: Remote,
+    tmp_path: Path,
+    backups: Backups,
+    preview,
+) -> None:
+    """Only the remote knows which files belong to the commit."""
+    repo = clone("--filter=tree:0", "--no-checkout")
+    if has_files:
+        write(repo / "new.txt", "new")
+
+    counted = preview(repo)
+    run = backups.run(repo)
+
+    assert counted.code == run.code
+    assert not remote.was_contacted
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    assert outcome.code in (0, 1), outcome.err
+    assert backups.verify(run.archive).code == outcome.code
+    restored = tmp_path / "new" / "repo"
+    assert git(restored, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+    assert (restored / "new.txt").exists() is has_files
+    assert not remote.was_contacted
+
+
+def test_preview_has_the_size_of_the_object_files(
+    clone: Callable[..., Path], tmp_path: Path, backups: Backups, preview
+) -> None:
+    repo = clone("--depth=2", "--filter=blob:none")
+    document = json.loads(preview(repo, "--json").out)["preview"]
+
+    unpacked = backups.run(repo).unpack(tmp_path / "unpacked")
+
+    objects = [
+        file["size"]
+        for file in unpacked.manifest["git"]["files"]
+        if file["path"].startswith("git/objects/")
+    ]
+    (history,) = (layer for layer in document["layers"] if layer["layer"] == "history")
+    assert history["size"] == sum(objects)
+    assert document["history_form"] == "object-files"

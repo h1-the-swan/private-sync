@@ -178,16 +178,28 @@ def restore_stashes(directory: Path, stashes: list[Stash]) -> None:
 # doesn't exist if nothing could be saved.
 
 
+class TreeMissing(GitError):
+    """A partial clone lacks the list of files of the commit that is checked out."""
+
+
 def load_index(
     directory: Path, head: Head, files: Path, *, is_partial: bool = False
 ) -> tuple[list[IndexEntry], set[str]]:
     """Fill the index of a Checkout, or of a bare repository to try it out.
 
     Returns its entries, and the paths whose content is missing, which is possible only
-    with `is_partial`. Raises GitError if git refuses the index, or if content is
-    missing from the history of a complete repository.
+    with `is_partial`. Raises TreeMissing, or GitError if git refuses the index, or if
+    content is missing from the history of a complete repository.
     """
-    run_git(directory, "read-tree", head.commit or "--empty", isolated=True)
+    try:
+        run_git(directory, "read-tree", head.commit or "--empty", isolated=True)
+    except GitError as exc:
+        if not is_partial:
+            raise
+        raise TreeMissing(
+            f"only the remote has the list of files of commit {head.commit}, because "
+            "this is a partial clone. `git reset` gets it"
+        ) from exc
     changes = _read(files / INDEX_CHANGES)
     if changes:
         run_git(
