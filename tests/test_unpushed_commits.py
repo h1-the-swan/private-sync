@@ -150,7 +150,7 @@ def test_restore_without_the_remote(
     assert (tmp_path / "new" / "elsewhere" / "new.txt").exists()
     url = remote.path.as_uri()
     assert f"git clone --mirror -- {url}" in outcome.out
-    assert "--history-from" in outcome.out
+    assert "--history-from base.git and a new directory" in outcome.out
     # What the saved commits build on.
     assert git(repo, "rev-parse", "origin/main").strip() in outcome.out
     assert not remote.was_contacted
@@ -223,15 +223,34 @@ def test_history_from_something_else(
     repo: Path, tmp_path: Path, backups: Backups
 ) -> None:
     archive = backups.run(repo).archive
-    options = ("--key", str(backups.key_file), "--history-from", str(tmp_path / "no"))
+    write(tmp_path / "plain" / "a.txt", "a")
 
-    for outcome in (
-        backups.outcome("verify", str(archive), *options),
-        backups.restore(archive, tmp_path / "new", *options),
-    ):
-        assert outcome.code == 2
-        assert "can't read a repository in" in outcome.err
-    assert not (tmp_path / "new").exists()
+    for name, reason in (("no", "doesn't exist"), ("plain", "no git repository in")):
+        base = tmp_path / name
+        options = ("--key", str(backups.key_file), "--history-from", str(base))
+        for outcome in (
+            backups.outcome("verify", str(archive), *options),
+            backups.restore(archive, tmp_path / "new", *options),
+        ):
+            assert outcome.code == 2
+            assert reason in outcome.err and str(base) in outcome.err
+            assert "fatal:" not in outcome.err
+        assert not (tmp_path / "new").exists()
+
+
+def test_history_from_a_clone_inside_another_repository(
+    repo: Path, remote: Remote, tmp_path: Path, backups: Backups
+) -> None:
+    archive = backups.run(repo).archive
+    outer = make_repo(tmp_path / "outer", {"b.txt": "b"})
+    middle = make_repo(outer / "vendor" / "middle", {"c.txt": "c"})
+    git(tmp_path, "clone", "-q", remote.path.as_uri(), str(middle / "lib"))
+    options = ("--key", str(backups.key_file), "--history-from")
+
+    outcome = backups.restore(archive, tmp_path / "new", *options, str(outer))
+
+    assert outcome.code == 0, outcome.err
+    assert state(tmp_path / "new" / "repo") == state(repo)
 
 
 def test_forged_list_of_refs(

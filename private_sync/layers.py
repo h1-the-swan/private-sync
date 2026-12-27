@@ -64,8 +64,7 @@ class GitState(StrEnum):
     REMOTE_ONLY = "tracked and unchanged, but only a remote has it"
     GITIGNORED = "gitignored"
     NO_GIT = "no git state"
-    # In a submodule that has lost its `.git`, beside a nested bare repository, or in a
-    # repository that a Rule leaves out.
+    # Beside a nested bare repository, or in a repository that a Rule leaves out.
     NESTED = "in a nested repository"
 
 

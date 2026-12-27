@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
@@ -64,11 +64,12 @@ class IgnoredPath:
     """An Ignored file, or an Ignored directory, whose path ends in "/".
 
     Everything in such a directory is Ignored too, apart from the files that the scan
-    lists as being in a Layer.
+    lists as being in a Layer. `has_history` says that the history has some of them.
     """
 
     path: str
     assignment: Assignment
+    has_history: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,7 +354,8 @@ def _with_parents(paths: Iterable[str]) -> set[str]:
 class _Directory:
     """A directory to visit, with what its files take over from the ones above it.
 
-    `is_ignored` means that the scan lists it, or one above it, as Ignored. A name like
+    `is_ignored` means that the scan lists it, or one above it, as Ignored, and
+    `listed_as` is the path of that one. A name like
     `.git` can be its own or that of a directory above it.
     """
 
@@ -362,10 +364,17 @@ class _Directory:
     built_in_ignore: str | None = None
     rule: Rule | None = None
     is_ignored: bool = False
+    listed_as: str = ""
     has_name_like_git: bool = False
 
     def child(self, name: str) -> str:
         return f"{self.path}/{name}" if self.path else name
+
+
+_LOST_GIT = (
+    "a submodule that has lost its `.git`, so git can't say which of its files are "
+    "unsaved. All of them are split by size"
+)
 
 
 class _Walk:
@@ -387,6 +396,8 @@ class _Walk:
         self._root = str(scan.root)
         # Those with a problem for the name of a file or directory in it.
         self._named_like_git = set(self._git.refused if self._git else ())
+        # Those listed as Ignored that have something the history doesn't have.
+        self._have_ignored_content: set[str] = set()
         # What comes before a path for the Rules.
         self._prefix = f"{inside}/" if inside else ""
         self._in_linked_worktree = in_linked_worktree
@@ -397,6 +408,7 @@ class _Walk:
         to_visit = [_Directory("", state, rule=rule)]
         while to_visit:
             to_visit.extend(self._visit(to_visit.pop()))
+        self._scan.ignored = list(self._without_history(self._scan.ignored))
         if self._git is not None:
             self._scan.empty_submodules = sorted(
                 filter(self._is_empty, self._git.submodules)
@@ -421,9 +433,10 @@ class _Walk:
         was_ignored = directory.is_ignored
         directory = self._look_up(directory)
         if directory.is_ignored and (not was_ignored or directory.path == self._within):
-            self._ignore(directory)
+            directory = self._ignore(directory)
         lists_files = self._lists_files(directory)
         if not lists_files and directory.rule is not None:
+            self._have_ignored_content.add(directory.listed_as)
             if is_repo(Path(self._absolute(directory.path))):
                 self._scan.left_out.append(directory.path)
             return []
@@ -448,9 +461,9 @@ class _Walk:
                     directory, git_state=GitState.NESTED, built_in_ignore=None
                 )
             elif not directory.is_ignored:
-                directory = self._look_inside(directory)
+                directory = self._look_inside(directory, is_empty=not entries)
                 if directory.is_ignored:
-                    self._ignore(directory)
+                    directory = self._ignore(directory)
                     lists_files = self._lists_files(directory)
 
         subdirectories: list[_Directory] = []
@@ -481,7 +494,7 @@ class _Walk:
             {"HEAD", "objects", "refs"} <= names
             and ".git" not in names
             and is_git_directory(Path(self._absolute(path)))
-            and not (self._git and self._git.holds_clean_files(path))
+            and not self._holds_clean_files(path)
         )
 
     def _add_nested(self, directory: _Directory, *, is_bare: bool) -> bool:
@@ -490,6 +503,7 @@ class _Walk:
         path = directory.path
         if directory.is_ignored and directory.rule is not None:
             self._scan.left_out.append(path)
+            self._have_ignored_content.add(directory.listed_as)
             return True
         if directory.is_ignored and is_bare:
             message = (
@@ -519,15 +533,17 @@ class _Walk:
         """Whether an Ignored directory may hold files that the result lists."""
         if ignored.path != self._within and _is_in(self._within, ignored.path):
             return True
-        if ignored.rule and self._git and self._git.holds_clean_files(ignored.path):
+        if ignored.rule and self._holds_clean_files(ignored.path):
             return True
         return self._rules.may_include_below(self._prefix + ignored.path, ignored.rule)
 
-    def _look_inside(self, directory: _Directory) -> _Directory:
+    def _look_inside(self, directory: _Directory, *, is_empty: bool) -> _Directory:
         path = directory.path
         if self._git is not None and path in self._git.submodules:
-            # It has lost its `.git`. The name says nothing about the files.
-            return replace(directory, git_state=GitState.NESTED, built_in_ignore=None)
+            if not is_empty:
+                self._scan.problems.append(Notice(GIT_FAILED, path, _LOST_GIT))
+            # The name of the directory says nothing about the files.
+            return replace(directory, git_state=GitState.NO_GIT, built_in_ignore=None)
         ignored_by = directory.built_in_ignore or ignored_directory(
             self._absolute(path)
         )
@@ -551,6 +567,7 @@ class _Walk:
             and state is not GitState.CLEAN
             and (rule is None or rule.layer is None)
         ):
+            self._have_ignored_content.add(directory.listed_as)
             return  # The entry for the directory covers it.
         try:
             info = entry.stat(follow_symlinks=False)
@@ -610,12 +627,25 @@ class _Walk:
             self._named_like_git.add(place)
             self._scan.problems.append(_name_like_git(place))
 
-    def _ignore(self, directory: _Directory) -> None:
+    def _ignore(self, directory: _Directory) -> _Directory:
         if directory.rule is not None:
             assignment = assign_by_rule(directory.rule)
         else:
             assignment = built_in_assignment(directory.built_in_ignore)
         self._scan.ignored.append(IgnoredPath(f"{directory.path}/", assignment))
+        return replace(directory, listed_as=directory.path)
+
+    def _without_history(self, ignored: list[IgnoredPath]) -> Iterator[IgnoredPath]:
+        """Leave out directories of which the history has everything. A Rule can say
+        `never` about them, but that has no effect."""
+        for item in ignored:
+            path = item.path.removesuffix("/")
+            has_history = path != item.path and self._holds_clean_files(path)
+            if not has_history or path in {self._within, *self._have_ignored_content}:
+                yield replace(item, has_history=has_history)
+
+    def _holds_clean_files(self, directory: str) -> bool:
+        return self._git is not None and self._git.holds_clean_files(directory)
 
     def _unreadable(self, path: str, error: OSError | None = None) -> None:
         reason = f": {error.strerror}" if error else ""

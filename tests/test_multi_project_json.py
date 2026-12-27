@@ -103,7 +103,7 @@ def test_what_is_outside_of_projects(
     closed = [("unreadable", "closed")] if os.geteuid() else []
     # Those come first, so that a long list doesn't hide them.
     assert places[: len(closed) + 1] == [*closed, ("outside-projects", "deep/00.txt")]
-    assert (len(places), notes["omitted"]["count"]) == (20, 6 + len(closed))
+    assert (len(places), notes["omitted"]["count"]) == (10, 16 + len(closed))
     more = run_all(capsys, code, "--top", "30").previews["notes"]
     assert more["items"][-1]["path"] == "notes/"
 

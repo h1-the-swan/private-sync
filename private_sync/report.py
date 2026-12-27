@@ -423,14 +423,19 @@ def _ignored(ignored: list[IgnoredPath]) -> list[str]:
     lines = ["", _ignored_by_rule(ignored)]
     # The same path tends to be Ignored in every Checkout. The most common come first.
     paths = sorted(
-        Counter(path.path for path in ignored).items(),
+        Counter(ignored_path(path) for path in ignored).items(),
         key=lambda item: (-item[1], item[0]),
     )
     for path, checkouts in paths[:_MAX_IGNORED]:
-        lines.append(f"  {display_path(path)}{_in_checkouts(checkouts)}")
+        lines.append(f"  {path}{_in_checkouts(checkouts)}")
     if len(paths) > _MAX_IGNORED:
         lines.append(f"  and {len(paths) - _MAX_IGNORED:,} more")
     return lines
+
+
+def ignored_path(ignored: IgnoredPath) -> str:
+    but = " (apart from files that the history has)" if ignored.has_history else ""
+    return f"{display_path(ignored.path)}{but}"
 
 
 def _ignored_by_rule(ignored: list[IgnoredPath]) -> str:

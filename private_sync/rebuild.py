@@ -146,26 +146,39 @@ def rebuild_repository(
 def find_bases(paths: Iterable[Path]) -> list[Path]:
     """The git directories of the repositories that a user named to supply commits.
 
-    A path can also be a directory with repositories below it. The submodules of each
-    repository count as well. Raises ArchiveError if there is none.
+    A path can also be a directory with repositories below it. Those inside another
+    repository count as well, and so do its submodules. Raises ArchiveError if a path
+    leads to none.
     """
     found: dict[Path, None] = {}
     for path in paths:
-        repositories = [path]
-        if path.is_dir() and not (is_repo(path) or is_git_directory(path)):
-            repositories = search_below(path).repos or [path]
-        for repository in repositories:
+        where = display_path(str(path))
+        if not path.exists():
+            raise ArchiveError(f"--history-from: {where} doesn't exist")
+        is_repository = is_repo(path) or is_git_directory(path)
+        to_look_at = [path] if is_repository else search_below(path).repos
+        if not to_look_at:
+            raise ArchiveError(
+                f"--history-from: there is no git repository in {where}. Name a clone, "
+                "or a directory with clones"
+            )
+        error = None
+        number = len(found)
+        while to_look_at:
+            repository = to_look_at.pop(0)
+            if not is_git_directory(repository):
+                to_look_at += search_below(repository).repos
             try:
                 common = run_git(repository, "rev-parse", "--git-common-dir")
             except GitError as exc:
-                if repository != path:
-                    continue  # Another one may do.
-                where = display_path(str(path))
-                message = f"can't read a repository in {where}: {exc}"
-                raise ArchiveError(message) from exc
+                error = error or exc  # Another one may do.
+                continue
             directory = (repository / common.removesuffix("\n")).resolve()
             found[directory] = None
             found |= dict.fromkeys(submodule_git_directories(directory))
+        if error is not None and len(found) == number:
+            message = f"can't read a repository in {where}: {error}"
+            raise ArchiveError(f"--history-from: {message}") from error
     return list(found)
 
 

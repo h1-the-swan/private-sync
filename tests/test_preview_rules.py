@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from backup_helpers import Backups
 from project_helpers import git, make_repo, tree_state, write
 
 from private_sync.cli import main
@@ -67,7 +68,29 @@ def test_rule_cannot_take_a_clean_tracked_file_out_of_history(
 
     assert result.layer("unsaved") == EMPTY
     assert "2 tracked and unchanged files" in result.out
-    assert "data/\n" in result.section("Ignored")
+    assert "data/ (apart from files" in result.section("Ignored")
+
+
+def test_what_the_history_has_is_not_listed_as_ignored(
+    tmp_path: Path, preview, backups: Backups
+) -> None:
+    files = {"src/a.py": 1, "src/lib/b.py": 1, "mixed/c.py": 1}
+    repo = make_repo(tmp_path / "repo", files)
+    write(repo / "mixed" / "new.py", 1)
+    write_rules(repo, "never src/", "never mixed/")
+
+    ignored = preview(repo).section("Ignored")
+    document = backups.run(repo).unpack(tmp_path / "unpacked").not_included
+
+    assert "src/" not in ignored
+    assert "mixed/ (apart from files that the history has)" in ignored
+    listed = document.partition("## Ignored")[2]
+    assert "main/src/" not in listed
+    assert "main/mixed/  (apart from files that the history has" in listed
+
+    # An edited file is in no Layer.
+    write(repo / "src" / "lib" / "b.py", 2)
+    assert "src/ (apart from" in preview(repo).section("Ignored")
 
 
 def test_rules_apply_to_a_plain_directory(tmp_path: Path, preview) -> None:

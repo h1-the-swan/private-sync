@@ -28,6 +28,26 @@ def repo(tmp_path: Path) -> Path:
     return make_repo(tmp_path / "repo", {"a.txt": 1, ".gitignore": ignore})
 
 
+def test_submodule_that_has_lost_its_git_file(
+    repo: Path, library: Path, preview, explain
+) -> None:
+    nested = add_submodule(repo, library, "lib")
+    (nested / ".git").unlink()
+    write(nested / "large.env", b"\0" * 20 * KB)
+    empty = add_submodule(repo, library, "empty")
+    shutil.rmtree(empty)
+    empty.mkdir()
+
+    result = preview(repo)
+
+    assert result.code == 1
+    (problem,) = result.section("Problems").splitlines()
+    assert "lib: " in problem and "has lost its `.git`" in problem
+    # As for any file that git says nothing about, the size decides.
+    assert explain(nested / "large.env").layer == "everything-else"
+    assert explain(nested / "code.py").layer == "small-private"
+
+
 def test_clone_in_an_untracked_directory(repo: Path, library: Path, preview) -> None:
     nested = clone(library, repo / "vendor" / "lib")
     write(nested / "code.py", "edited")

@@ -727,7 +727,9 @@ def not_included_document(backup: Backup) -> str:
             for item in worktrees
         ]
     ignored = [
-        f"    {_place(scan, path.path)}  ({_reason(backup, path.assignment)})"
+        f"    {_place(scan, path.path)}  "
+        f"({'apart from files that the history has, ' if path.has_history else ''}"
+        f"{_reason(backup, path.assignment)})"
         for scan in backup.plan.checkouts
         for path in scan.ignored
     ]

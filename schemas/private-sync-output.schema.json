@@ -283,7 +283,7 @@
           "type": "boolean"
         },
         "problems": {
-          "description": "What would leave a backup incomplete. At least 20 are listed, whatever `top` is",
+          "description": "What would leave a backup incomplete. At most `top` are listed",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -303,7 +303,7 @@
           }
         },
         "notes": {
-          "description": "Things to know that don't leave a backup incomplete. At least 20 are listed, whatever `top` is",
+          "description": "Things to know that don't leave a backup incomplete. At most `top` are listed",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -494,7 +494,7 @@
           "type": "boolean"
         },
         "notes": {
-          "description": "Directories under `directory` that can't be searched, so any Project in them isn't included, and then files and directories that are in none of the Projects. Neither affects the exit code. Paths are relative to it. At least 20 are listed, whatever `--top` is",
+          "description": "Directories under `directory` that can't be searched, so any Project in them isn't included, and then files and directories that are in none of the Projects. Neither affects the exit code. Paths are relative to it. At most `--top` are listed",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -1548,6 +1548,7 @@
       "required": [
         "path",
         "rule",
+        "has_history",
         "checkouts"
       ],
       "properties": {
@@ -1557,6 +1558,10 @@
         },
         "rule": {
           "$ref": "#/$defs/rule"
+        },
+        "has_history": {
+          "description": "Whether git's history has some of the files in it. A directory of which it has every file isn't listed",
+          "type": "boolean"
         },
         "checkouts": {
           "description": "The Checkouts it is in. null in the output of `explain`, which looks at one",

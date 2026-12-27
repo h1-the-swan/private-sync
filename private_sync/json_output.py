@@ -58,7 +58,7 @@ _Entry = TypeVar("_Entry")
 SCHEMA_VERSION = "1.0"
 
 _MAX_EXTENSIONS = 5
-# For `explain`, and at least this many notices for `preview`.
+# For `explain`, which has no option for it.
 _MAX_LISTED = 20
 
 
@@ -75,7 +75,6 @@ def previews_document(
 ) -> str:
     """`entries` are from `preview_entry` and `error_entry`, one for each Project."""
     previews = [entry["preview"] for entry in entries if entry["preview"]]
-    lists = {"limit": max(top, _MAX_LISTED), "top": top}
     content = {
         "directory": portable_path(str(found.directory)),
         "projects": list(entries),
@@ -98,7 +97,7 @@ def previews_document(
             ],
         },
         "has_problems": has_problems,
-        "notes": _notices(found.notes, [], **lists),
+        "notes": _notices(found.notes, [], top=top),
     }
     return _document("previews", content)
 
@@ -250,10 +249,9 @@ def _notices(
     of_project: Iterable[Notice],
     of_checkouts: Iterable[tuple[CheckoutScan, Notice]],
     *,
-    limit: int,
     top: int,
 ) -> dict:
-    """At most `limit` notices, where the same one in several Checkouts is one entry."""
+    """At most `top` notices, where the same one in several Checkouts is one entry."""
     places: dict[Notice, list[str | None]] = {}
     for scan, notice in of_checkouts:
         places.setdefault(notice, []).append(scan.worktree)
@@ -268,13 +266,14 @@ def _notices(
             "checkouts": worktrees and _checkout_names(worktrees, top),
         }
 
-    return _cut(found, limit, describe)
+    return _cut(found, top, describe)
 
 
-def _ignored_path(path: str, assignment: Assignment, checkouts: dict | None) -> dict:
+def _ignored_path(ignored: IgnoredPath, checkouts: dict | None) -> dict:
     return {
-        "path": portable_path(path),
-        "rule": _deciding_rule(assignment),
+        "path": portable_path(ignored.path),
+        "rule": _deciding_rule(ignored.assignment),
+        "has_history": ignored.has_history,
         "checkouts": checkouts,
     }
 
@@ -285,7 +284,6 @@ def _ignored_path(path: str, assignment: Assignment, checkouts: dict | None) -> 
 def _preview(preview: Preview) -> dict:
     plan, top = preview.plan, preview.top
     project = plan.project
-    limit = max(top, _MAX_LISTED)
     return {
         "project": _project(project),
         "checkouts": _checkouts(preview),
@@ -298,14 +296,12 @@ def _preview(preview: Preview) -> dict:
             for scan in plan.checkouts
             for file in scan.files
         ),
-        "nested_repositories": _nested_repositories(plan, limit),
+        "nested_repositories": _nested_repositories(plan, top),
         "rules": _rules(plan),
         **_totals(preview),
         "has_problems": plan.has_problems,
-        "problems": _notices(
-            plan.problems, plan.checkout_problems, limit=limit, top=top
-        ),
-        "notes": _notices(project.notes, plan.checkout_notes, limit=limit, top=top),
+        "problems": _notices(plan.problems, plan.checkout_problems, top=top),
+        "notes": _notices(project.notes, plan.checkout_notes, top=top),
         "warnings": _warnings(preview),
         "top": top,
         "large_items": _large_items(preview),
@@ -652,11 +648,7 @@ def _ignored(plan: Plan, top: int) -> dict:
         "paths": _cut(
             paths,
             top,
-            lambda entry: _ignored_path(
-                entry[0].path,
-                entry[0].assignment,
-                _checkout_names(entry[1], top),
-            ),
+            lambda entry: _ignored_path(entry[0], _checkout_names(entry[1], top)),
         ),
     }
 
@@ -678,7 +670,6 @@ def _explanation(explanation: Explanation) -> dict:
         pattern = None if is_git_data else exact_pattern(path)
     has_no_effect = file is not None and layer == HISTORY.name
     files = [file] if file is not None else explanation.files
-    lists = {"limit": _MAX_LISTED, "top": _MAX_LISTED}
     return {
         "project": _project(explanation.project),
         "checkout": _checkout_name(explanation.checkout.worktree),
@@ -699,10 +690,10 @@ def _explanation(explanation: Explanation) -> dict:
         "ignored_paths": _cut(
             explanation.ignored,
             _MAX_LISTED,
-            lambda ignored: _ignored_path(ignored.path, ignored.assignment, None),
+            lambda ignored: _ignored_path(ignored, None),
         ),
-        "problems": _notices(explanation.problems, [], **lists),
-        "notes": _notices(explanation.notes, [], **lists),
+        "problems": _notices(explanation.problems, [], top=_MAX_LISTED),
+        "notes": _notices(explanation.notes, [], top=_MAX_LISTED),
     }
 
 

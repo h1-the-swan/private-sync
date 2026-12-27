@@ -130,6 +130,7 @@ def test_layers_and_cut_offs(tmp_path: Path, preview) -> None:
         {
             "path": "dist/",
             "rule": dist,
+            "has_history": False,
             "checkouts": {"items": ["main"], "omitted": COMPLETE},
         }
     ]
@@ -147,17 +148,15 @@ def test_problems_and_checkouts_that_are_not_looked_at(tmp_path: Path, preview) 
     result = preview(repo, "--top", "0")
 
     assert result.code == 1
-    data = result.preview
+    assert result.preview["problems"]["omitted"]["count"] == 2
+    data = preview(repo, "--top", "2").preview
     assert data["has_problems"]
     missing, locked = data["problems"]["items"]
     assert (missing["code"], missing["checkouts"]) == ("missing-worktree", None)
     assert missing["path"] is None
     assert str(tmp_path / "gone") in missing["message"]
     assert (locked["code"], locked["path"]) == ("unreadable", "locked/")
-    # `--top` never hides a problem, and here it cuts the names in one.
-    assert locked["checkouts"]["omitted"]["count"] == 2
-    named = preview(repo).preview["problems"]["items"][1]
-    assert named["checkouts"]["items"] == ["worktrees/one", "worktrees/two"]
+    assert locked["checkouts"]["items"] == ["worktrees/one", "worktrees/two"]
     states = {entry["checkout"]: entry["state"] for entry in data["checkouts"]}
     assert states == {
         "main": "included",
@@ -183,8 +182,8 @@ def test_many_problems_are_cut(tmp_path: Path, preview) -> None:
 
     data = preview(project, "--top", "3").preview
 
-    assert len(data["problems"]["items"]) == 20
-    assert data["problems"]["omitted"] == {"count": 10, "size": None}
+    assert len(data["problems"]["items"]) == 3
+    assert data["problems"]["omitted"] == {"count": 27, "size": None}
     assert len(preview(project, "--top", "25").preview["problems"]["items"]) == 25
 
 

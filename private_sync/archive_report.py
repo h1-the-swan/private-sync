@@ -45,7 +45,8 @@ def render_verification(verification: Verification) -> str:
     ]
     if verification.base_missing is not None:
         title = "Not checked: the history, which needs commits from a remote"
-        lines += _missing_base(title, manifest, verification.base_missing)
+        missing = verification.base_missing
+        lines += _missing_base(title, manifest, missing, needs_directory=False)
     title = "Objects that are whole, but break a rule of git's format"
     lines += _section(title, verification.odd_objects)
     lines += _in_progress("In progress when it was saved", verification.in_progress)
@@ -77,7 +78,8 @@ def render_restoration(restoration: Restoration) -> str:
     )
     if restoration.base_missing is not None:
         title = "Not restored: the history, and files without changes"
-        lines += _missing_base(title, manifest, restoration.base_missing)
+        missing = restoration.base_missing
+        lines += _missing_base(title, manifest, missing, needs_directory=True)
     elif manifest.is_repository and not manifest.includes_history:
         if manifest.git_copy is None:
             title = (
@@ -169,9 +171,9 @@ def _incomplete(restoration: Restoration) -> list[str]:
         "Until then, git shows these files as deleted and can't commit.",
         "For the first of them, it runs:",
         *(f"  {for_people(command)}" for command in first.commands),
-        "Without the remotes, run this again with --history-from and the path of "
-        "another clone,",
-        "or of a directory with clones.",
+        "Without the remotes, run this again for a new directory, with --history-from "
+        "and the path of",
+        "another clone, or of a directory with clones.",
     ]
 
 
@@ -203,7 +205,9 @@ def render_restored_files(restored: RestoredFiles) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _missing_base(title: str, manifest: Manifest, missing: BaseMissing) -> list[str]:
+def _missing_base(
+    title: str, manifest: Manifest, missing: BaseMissing, *, needs_directory: bool
+) -> list[str]:
     """How to get the commits that an Archive with only unpushed ones builds on."""
     remotes = manifest.git.remotes if manifest.git is not None else {}
     lines = ["The Archive has only the commits that were on no remote."]
@@ -213,7 +217,8 @@ def _missing_base(title: str, manifest: Manifest, missing: BaseMissing) -> list[
     lines += [f"  {commit}" for commit in missing.commits[:_MAX_ITEMS]]
     if len(missing.commits) > _MAX_ITEMS:
         lines.append(f"  and {len(missing.commits) - _MAX_ITEMS:,} more")
-    lines.append("Clone the remote, and run this again with --history-from base.git")
+    again = "Clone the remote, and run this again with --history-from base.git"
+    lines.append(f"{again} and a new directory" if needs_directory else again)
     lines += [
         f"  git clone --mirror -- {shell_word(url)} base.git"
         for _, url in sorted(remotes.items())
