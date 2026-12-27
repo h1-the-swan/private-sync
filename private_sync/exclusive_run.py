@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 from collections.abc import Collection, Iterator
@@ -22,6 +23,9 @@ from private_sync.user_directories import cache_directory
 # Begins the names of what `private_directory` creates.
 _PRIVATE = "run-"
 _LOCK = ".lock"
+_PRIVATE_DIGITS = 16
+# A lock file, or the directory that belongs to it. Only these are ever removed.
+_LEFTOVER = re.compile(rf"({_PRIVATE}[0-9a-f]{{{_PRIVATE_DIGITS}}})(?:{_LOCK}|-.+)")
 
 
 class AlreadyRunning(Exception):
@@ -106,7 +110,7 @@ def private_directory(outside_of: Collection[Path] = ()) -> Iterator[Path]:
     cache = cache_directory(outside_of)
     _remove_private_leftovers(cache)
     while True:
-        name = f"{_PRIVATE}{secrets.token_hex(8)}"
+        name = f"{_PRIVATE}{secrets.token_hex(_PRIVATE_DIGITS // 2)}"
         lock_file = cache / f"{name}{_LOCK}"
         try:
             descriptor = _lock(lock_file)
@@ -125,11 +129,12 @@ def private_directory(outside_of: Collection[Path] = ()) -> Iterator[Path]:
 def _remove_private_leftovers(cache: Path) -> None:
     """Remove what `private_directory` left behind in runs that were killed."""
     found: dict[str, list[Path]] = {}
-    for path in cache.glob(f"{_PRIVATE}*"):
-        name = path.name.removeprefix(_PRIVATE).removesuffix(_LOCK).partition("-")[0]
-        found.setdefault(name, []).append(path)
+    for path in cache.iterdir():
+        match = _LEFTOVER.fullmatch(path.name)
+        if match is not None:
+            found.setdefault(match[1], []).append(path)
     for name, paths in found.items():
-        lock_file = cache / f"{_PRIVATE}{name}{_LOCK}"
+        lock_file = cache / f"{name}{_LOCK}"
         with suppress(AlreadyRunning, OSError):
             descriptor = _lock(lock_file)
             for path in paths:

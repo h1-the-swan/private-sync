@@ -66,6 +66,7 @@ CONFIG_UNUSABLE = "config-unusable"
 ONLY_UNPUSHED = "only-unpushed-commits"
 SETTING_UNUSED = "setting-without-effect"
 OUTSIDE_PROJECT = "nested-checkout-outside"
+NOTHING_TO_SAVE = "nothing-to-save"
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,17 @@ class Plan:
     @property
     def has_problems(self) -> bool:
         return bool(self.problems or self.checkout_problems)
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether no Archive would have any file or commit. An older one then has more
+        than a new one, so this never leads to the deletion of an Archive."""
+        has_files = any(scan.files for scan in self.checkouts)
+        record = self.record
+        has_commits = self.git_error is not None or (
+            record is not None and bool(record.refs or record.stashes or _heads(record))
+        )
+        return not (has_files or has_commits or self.nested)
 
     @property
     def checkout_problems(self) -> list[tuple[CheckoutScan, Notice]]:
@@ -264,7 +276,27 @@ def plan_project(
         plan.problems.append(_index_not_saved(plan.index_error))
     plan.nested = _plan_nested(plan, found, git_errors)
     _add_lfs_objects(plan)
+    if plan.is_empty:
+        _add_emptiness(plan)
     return plan
+
+
+def _heads(record: GitRecord) -> list[str]:
+    heads = (record.head, *record.worktree_heads.values())
+    return [head.commit for head in heads if head.commit is not None]
+
+
+def _add_emptiness(plan: Plan) -> None:
+    """A new repository is empty, but nobody backs up an empty directory on purpose."""
+    if plan.project.is_repository:
+        message = "there is nothing here to save: it has no commits and no files"
+        _add_note(plan.project, Notice(NOTHING_TO_SAVE, "", message))
+        return
+    message = (
+        "there is nothing here to save: the directory is empty, or everything in it is "
+        "Ignored. If its files are on another drive, check that it is mounted"
+    )
+    plan.problems.append(Notice(NOTHING_TO_SAVE, "", message))
 
 
 def _index_not_saved(error: GitError) -> Notice:

@@ -13,14 +13,18 @@ def config_file() -> Path:
     return _base("XDG_CONFIG_HOME", ".config") / _NAME / "config.toml"
 
 
+def cache_place() -> Path:
+    return _base("XDG_CACHE_HOME", ".cache") / _NAME
+
+
 def cache_directory(outside_of: Collection[Path] = ()) -> Path:
     """The directory for everything temporary, created if needed.
 
     Raises OSError, also if it is inside one of the directories in `outside_of`.
     """
-    parent = _base("XDG_CACHE_HOME", ".cache") / _NAME
+    parent = cache_place()
     for directory in outside_of:
-        if parent.resolve().is_relative_to(directory):
+        if parent.resolve().is_relative_to(directory.resolve()):
             raise OSError(
                 f"the directory for temporary files, {parent}, is inside {directory}, "
                 "where nothing may be written. Set XDG_CACHE_HOME to another place"

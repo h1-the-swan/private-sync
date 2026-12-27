@@ -153,6 +153,29 @@ def test_next_run_cleans_up_after_a_killed_one(
     assert len(backups.leftovers()) == 2
 
 
+@pytest.mark.parametrize("inside", ["cache", "target"])
+def test_temporary_files_and_archives_in_one_place(
+    inside: str,
+    project: Path,
+    tmp_path: Path,
+    backups: Backups,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = tmp_path / "drive"
+    target = cache / "private-sync" / "target"
+    if inside == "target":
+        target, cache = tmp_path / "drive", tmp_path / "drive" / "cache"
+    target.mkdir(parents=True)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    backups.configure(f'path = "{target}"')
+
+    run = backups.run(project)
+
+    assert run.code == 2
+    assert "XDG_CACHE_HOME" in run.err
+    assert not [path for path in target.rglob("*") if path.is_file()]
+
+
 def test_run_that_fails_early_cleans_up_as_well(
     project: Path, backups: Backups, paused
 ) -> None:

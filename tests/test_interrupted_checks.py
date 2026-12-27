@@ -119,9 +119,11 @@ def test_what_a_killed_check_left_is_removed(
     unpacked = list(backups.cache.rglob("RESTORE.md"))
     assert unpacked
     # One without a lock, and files of someone else.
-    write(backups.cache / "run-abc" / "a.txt", "a")
-    write(backups.cache / "notes.txt", "mine")
-    write(backups.cache / "running" / "a.txt", "mine")
+    write(backups.cache / "run-0123456789abcdef-x" / "a.txt", "a")
+    others = ["notes.txt", "run-box", "run-box-2", "run-0123456789abcdef", "running"]
+    write(backups.cache / others[0], "mine")
+    for name in others[1:]:
+        write(backups.cache / name / "a.txt", "mine")
 
     if command == "verify":
         assert backups.outcome("verify", str(archive), "--key", str(backups.key_file))
@@ -129,7 +131,7 @@ def test_what_a_killed_check_left_is_removed(
         assert backups.run(home / "code" / "api").code == 0
 
     left = sorted(path.name for path in backups.cache.iterdir())
-    assert left == ["notes.txt", "running"]
+    assert left == sorted(others)
 
 
 def test_files_of_a_running_check_are_left_alone(

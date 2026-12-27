@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from backup_helpers import Backups
-from project_helpers import write
+from project_helpers import git, make_repo, write
 
 pytestmark = pytest.mark.skipif(shutil.which("age") is None, reason="age not installed")
 
@@ -342,6 +342,67 @@ def test_nothing_is_deleted_after_a_run_with_a_problem(
     assert run.code == 0
     assert "Notes" in run.out
     assert not any(path.exists() for path in found)
+
+
+@pytest.mark.parametrize("left", ["nothing", "directories", "ignored files", "pipe"])
+def test_plain_directory_without_any_content(
+    left: str, project: Path, folder: Path, backups: Backups, preview
+) -> None:
+    keep(backups, 1)
+    found = old(folder, *archives(2020, 1, 2))
+    # As if the drive with the files isn't mounted.
+    (project / "a.txt").unlink()
+    if left == "directories":
+        (project / "empty" / "deeper").mkdir(parents=True)
+    elif left == "ignored files":
+        write(project / "node_modules" / "a.js", "made again")
+    elif left == "pipe":
+        os.mkfifo(project / "pipe")
+
+    counted, run = preview(project), backups.run(project)
+
+    assert (counted.code, run.code) == (1, 1)
+    for text in (counted.section("Problems"), run.out):
+        assert "nothing here to save" in text
+    assert all(path.exists() for path in found)
+    assert "older" not in run.out
+    # With content in a Layer that the Cut-off leaves out, that is as asked.
+    write(project / "b.txt", "b")
+    assert backups.run(project, "--through", "unsaved").code == 0
+
+
+@pytest.mark.parametrize("is_bare", [False, True])
+def test_repository_without_any_content(
+    is_bare: bool, home: Path, tmp_path: Path, backups: Backups, preview
+) -> None:
+    keep(backups, 1)
+    repo = make_repo(home / "code" / "api", {"a.txt": "a"})
+    first = backups.run(repo).archive
+    shutil.rmtree(repo)
+    git(home, "init", "-q", *["--bare"] * is_bare, str(repo))
+
+    counted, run = preview(repo), backups.run(repo)
+
+    assert (counted.code, run.code) == (0, 0)
+    for text in (counted.section("Notes"), run.out):
+        assert "nothing here to save" in text
+    assert first.exists()
+    assert "older" not in run.out
+    restored = backups.restore(run.archive, tmp_path / "new")
+    assert restored.code == 0
+
+    if not is_bare:
+        write(repo / "b.txt", "b")
+        run = backups.run(repo)
+        assert run.code == 0
+        assert not first.exists()
+
+
+def test_repository_with_nothing_but_a_nested_one(home: Path, backups: Backups) -> None:
+    repo = make_repo(home / "code" / "api", {})
+    make_repo(repo / "vendor" / "lib", {"a.txt": "a"})
+
+    assert "nothing here to save" not in backups.run(repo).out
 
 
 def test_nothing_is_deleted_if_nothing_was_saved(

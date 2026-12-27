@@ -2057,6 +2057,10 @@
           "description": "git knows of a linked worktree whose files can't be found. It may have been deleted or moved, or its drive isn't mounted"
         },
         {
+          "const": "nothing-to-save",
+          "description": "A plain directory has no files, apart from Ignored ones. Its drive may not be mounted. `keep` deletes no Archives"
+        },
+        {
           "const": "unlisted-checkout",
           "description": "The path given has a `.git` but isn't in git's list of worktrees, so its files aren't counted"
         },
@@ -2088,6 +2092,10 @@
         {
           "const": "nested-checkout-outside",
           "description": "A nested repository has another checkout outside of the Project, whose files aren't saved. Its commits are"
+        },
+        {
+          "const": "nothing-to-save",
+          "description": "A repository has no commits and no files. `keep` deletes no Archives"
         },
         {
           "const": "only-unpushed-commits",

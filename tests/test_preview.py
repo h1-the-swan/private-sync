@@ -299,6 +299,7 @@ def test_unusual_file_names_are_counted_and_printed_safely(
 def test_output_that_cannot_hold_a_name_does_not_crash(tmp_path: Path) -> None:
     project = tmp_path / "pr\u00f6jekt"
     project.mkdir()
+    write(project / "a.txt", "a")
     os.mkfifo(project / "caf\u00e9")
 
     proc = subprocess.run(

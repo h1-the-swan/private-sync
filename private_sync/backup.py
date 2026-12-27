@@ -82,6 +82,7 @@ from private_sync.unpushed_history import (
     read_bundle_header,
 )
 from private_sync.unpushed_objects import save_unpushed_objects
+from private_sync.user_directories import cache_place
 
 # What git says if the cache is full, or one of its processes was killed for using too
 # much memory (9) or for making too large a file (25).
@@ -109,6 +110,12 @@ def prepare_target(name: str, machine: str) -> Target:
     _check_directory(target)
     if target.public_key is not None:
         check_encryption(target.public_key)
+    if target.path.resolve().is_relative_to(cache_place().resolve()):
+        raise BackupError(
+            f"the Target {target.name} is inside {cache_place()}, the directory for "
+            "temporary files, which private-sync cleans up. Set XDG_CACHE_HOME to "
+            "another place"
+        )
     try:
         check_machine(machine)
         check_home()
@@ -136,8 +143,8 @@ def create_backup(
     The Target is written to only once everything else is ready, and the content is
     known to have at most `max_size` bytes. `before_finishing` is called just before the
     Archive gets its name. After that, only a failing Target can stop it. Then old
-    Archives are deleted if the Target has a number to keep and this Archive has no
-    problems, for as long as `should_stop` returns False.
+    Archives are deleted if the Target has a number to keep and this Archive has content
+    and no problems, for as long as `should_stop` returns False.
 
     Raises BackupError, EncryptionError, ProjectError or RulesError if nothing was
     saved. Anything less is a problem in the result.
@@ -168,7 +175,7 @@ def create_backup(
     is_encrypted = target.public_key is not None
     name = ArchiveName(root.name, cut_off.name, include_worktrees, is_encrypted)
     try:
-        with exclusive_run(root, outside_of=sources) as run:
+        with exclusive_run(root, outside_of=[*sources, target.path]) as run:
             plan = plan_project(project, include_worktrees=include_worktrees)
             _check_size(plan, cut_off, max_size)
             plan, saved = _save_usable_history(
@@ -210,7 +217,8 @@ def create_backup(
                     backup, writer, files, run.directory, is_encrypted=is_encrypted
                 )
             backup.size = writer.size
-            if target.keep is not None and not backup.has_problems:
+            is_usable = not (backup.has_problems or plan.is_empty)
+            if target.keep is not None and is_usable:
                 backup.old_archives = delete_old_archives(
                     target.path,
                     backup.path,

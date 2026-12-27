@@ -206,6 +206,7 @@ def test_leaving_out_unreadable_paths_solves_the_problem(
     tmp_path: Path, preview
 ) -> None:
     project = tmp_path / "plain"
+    write(project / "open.txt", 10)
     write(project / "closed.txt", 10).chmod(0)
     closed = write(project / "closed" / "a.txt", 10).parent
     closed.chmod(0)
