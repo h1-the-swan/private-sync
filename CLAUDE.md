@@ -248,7 +248,8 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   some without failing.
 - git copies damaged objects from a pack into a bundle without noticing, so `check_bundle`
   unpacks a new one. `estimate_history_size` finds missing objects but not damaged ones, so
-  `preview` can't warn of them.
+  `preview` can't warn of them. In a partial clone it also takes the missing tree of a pushed
+  commit for one that was never fetched.
 - `for-each-ref` skips a damaged ref with only a warning, so `read_git_record` treats that
   warning as a failure.
 - A detached HEAD is saved under a ref in `refs/private-sync/`, or a longer name if the source
