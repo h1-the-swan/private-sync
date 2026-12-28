@@ -390,29 +390,14 @@ class _CheckoutSaver:
         return None if tree == committed else tree
 
     def save_state(self) -> None:
-        names = list(STATE_FILES)
-        if self._scan is None:
-            # This one is there after most commands, also if nothing is in progress.
-            names.remove("ORIG_HEAD")
-        for directory in STATE_DIRECTORIES:
-            if (self._source / directory).is_dir():
-                names += [
-                    f"{directory}/{entry.name}"
-                    for entry in sorted(
-                        os.scandir(self._source / directory), key=lambda it: it.name
-                    )
-                    # The first is an index, which git makes anew when it needs one.
-                    if entry.name != "patch-merge-index"
-                    and not entry.name.endswith((".lock", ".swp"))
-                    and entry.is_file(follow_symlinks=False)
-                ]
+        names = state_files(self._source, is_included=self._scan is not None)
         into = f"{self._directory}/{STATE}"
         wanted: set[bytes] = set()
         for name in names:
             self._saver.copy(self._source / name, f"{into}/{name}")
             copy = self._saver.directory / into / name
             if copy.exists():
-                wanted |= _object_names(name, copy.read_bytes())
+                wanted |= object_names(name, copy.read_bytes())
         for object_id in self._existing(wanted):
             self._saver.add_ref(self._worktree, object_id)
         if self._worktree is not None:
@@ -459,7 +444,30 @@ def _index_line(entry: IndexEntry) -> str:
     return f"{entry.mode} {entry.object_id} {entry.stage}\t{entry.path}"
 
 
-def _object_names(name: str, content: bytes) -> set[bytes]:
+def state_files(git_directory: Path, *, is_included: bool) -> list[str]:
+    """The names of the files about something in progress that are saved of a Checkout,
+    from its own git directory. Some may not exist. `is_included` says whether the
+    Checkout's files are saved too."""
+    names = list(STATE_FILES)
+    if not is_included:
+        # This one is there after most commands, also if nothing is in progress.
+        names.remove("ORIG_HEAD")
+    for directory in STATE_DIRECTORIES:
+        if (git_directory / directory).is_dir():
+            names += [
+                f"{directory}/{entry.name}"
+                for entry in sorted(
+                    os.scandir(git_directory / directory), key=lambda it: it.name
+                )
+                # The first is an index, which git makes anew when it needs one.
+                if entry.name != "patch-merge-index"
+                and not entry.name.endswith((".lock", ".swp"))
+                and entry.is_file(follow_symlinks=False)
+            ]
+    return names
+
+
+def object_names(name: str, content: bytes) -> set[bytes]:
     """What may be an id of an object in a state file. Todo lists shorten them."""
     names = set(OBJECT_IDS.findall(content))
     if name in TODO_LISTS:

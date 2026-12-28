@@ -65,6 +65,7 @@ def count_unpushed_commits(git_directory: Path) -> int:
     """
     count = run_git(
         git_directory,
+        "--no-replace-objects",
         "rev-list",
         "--count",
         "--branches",

@@ -22,11 +22,12 @@ from private_sync.layers import (
     layers_from,
 )
 from private_sync.old_archives import OldArchives
+from private_sync.only_here import OnlyHere
 from private_sync.paths import display_path, printable
 from private_sync.plan import NestedPlan, Plan
 from private_sync.preview import Preview
 from private_sync.project import Project
-from private_sync.quantities import count, format_size
+from private_sync.quantities import count, format_date, format_size
 from private_sync.user_directories import config_file
 
 _MAX_DATABASES = 10
@@ -39,8 +40,9 @@ _MAX_NOTICES_ALIKE = 5
 def render_preview(preview: Preview) -> str:
     plan = preview.plan
     project = plan.project
-    lines = [_project_line(project), *_project_facts(plan)]
+    lines = [_project_line(project), *_project_facts(preview)]
     lines += ["", *_layer_table(preview), "", *_table_explanation(plan)]
+    lines += _unpushed_branches(preview)
     lines += _warnings(preview)
     lines += _large_content(preview)
     lines += _largest_content(preview)
@@ -60,7 +62,7 @@ def render_preview(preview: Preview) -> str:
 def render_short_preview(preview: Preview) -> str:
     """The preview of one of several Projects, without what can wait for its own."""
     plan = preview.plan
-    lines = [_project_line(plan.project), *_project_facts(plan)]
+    lines = [_project_line(plan.project), *_project_facts(preview)]
     lines += _layer_table(preview)
     large, more = preview.large_items, len(preview.more_large_items)
     if large:
@@ -91,21 +93,47 @@ def _project_line(project: Project) -> str:
     return f"Project: {display_path(str(project.root))} ({kind})"
 
 
-def _project_facts(plan: Plan) -> list[str]:
+def _project_facts(preview: Preview) -> list[str]:
+    plan = preview.plan
     lines = []
     if plan.project.is_repository:
-        unpushed = plan.unpushed_commits
+        only_here = preview.only_here
         lines = [
             _checkouts_line(plan),
-            f"Commits on no remote: "
-            f"{'unknown' if unpushed is None else f'{unpushed:,}'}",
+            f"Commits on no remote: {_number(plan.unpushed_commits)}"
+            f"{_what_is_missing(only_here)}",
         ]
+        if only_here is not None:
+            lines += _stashes_and_reflogs(only_here)
     if plan.nested:
         commits = sum(nested.unpushed_commits or 0 for nested in plan.nested)
         lines.append(
             f"Nested repositories: {len(plan.nested):,}, with "
             f"{count(commits, 'commit')} on no remote"
         )
+    return lines
+
+
+def _number(number: int | None) -> str:
+    return "unknown" if number is None else f"{number:,}"
+
+
+def _what_is_missing(only_here: OnlyHere | None) -> str:
+    if only_here is None or (only_here.has_remote and only_here.has_commits):
+        return ""
+    if only_here.has_commits:
+        return " (the repository has no remote)"
+    remote = "" if only_here.has_remote else " and no remote"
+    return f" (the repository has no commits{remote})"
+
+
+def _stashes_and_reflogs(only_here: OnlyHere) -> list[str]:
+    lines = []
+    if only_here.stashes != 0:
+        lines.append(f"Stashes: {_number(only_here.stashes)}")
+    if only_here.only_in_reflogs != 0:
+        number = _number(only_here.only_in_reflogs)
+        lines.append(f"Commits that only a reflog has, which aren't saved: {number}")
     return lines
 
 
@@ -161,6 +189,26 @@ def _table_explanation(plan: Plan) -> list[str]:
                 "A later Cut-off that has one of them as a file doesn't count it twice."
             )
     return lines
+
+
+def _unpushed_branches(preview: Preview) -> list[str]:
+    found, top = preview.only_here, preview.top
+    if found is None:
+        return []
+    title = "Branches with commits on no remote"
+    if found.branches is None:
+        return ["", f"{title}: unknown"]
+    lines = [
+        f"  {display_path(branch.name)}: {format_date(branch.time)}"
+        for branch in found.branches[:top]
+    ]
+    more = len(found.branches) - top
+    if more > 0:
+        lines.append(f"  and {more:,} more")
+    if found.on_no_branch:
+        commits = count(found.on_no_branch, "commit")
+        lines.append(f"  on no branch, but on a tag or a detached HEAD: {commits}")
+    return ["", f"{title}, by the date of their latest:", *lines] if lines else []
 
 
 def _warnings(preview: Preview) -> list[str]:

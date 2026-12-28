@@ -49,6 +49,7 @@ from private_sync.layers import (
     Rule,
     layers_from,
 )
+from private_sync.only_here import OnlyHere
 from private_sync.paths import portable_path
 from private_sync.plan import Plan
 from private_sync.preview import VERY_LARGE_HISTORY, Preview
@@ -218,10 +219,12 @@ def _amount(amount: Amount) -> dict:
 
 def _newest_time(files: Iterable[ScannedFile]) -> str | None:
     newest = max((file.modified_ns for file in files), default=None)
-    if newest is None:
-        return None
+    return None if newest is None else _time(newest // 10**9)
+
+
+def _time(seconds: int) -> str | None:
     try:
-        time = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=newest // 10**9)
+        time = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=seconds)
     except OverflowError:
         return None
     return time.isoformat().replace("+00:00", "Z")
@@ -295,6 +298,7 @@ def _preview(preview: Preview) -> dict:
         "checkouts": _checkouts(preview),
         "remotes": _remotes(project),
         "commits_on_no_remote": plan.unpushed_commits,
+        "only_here": _only_here(preview.only_here, top),
         "history_form": plan.history_form,
         "git_lfs": _git_lfs(plan),
         "unchanged_tracked_files": plan.unchanged_files,
@@ -312,6 +316,29 @@ def _preview(preview: Preview) -> dict:
         "databases": _databases(preview.databases, top),
         "databases_partly_searched": _partly_searched(preview.databases, top),
         "ignored": _ignored(plan, top),
+    }
+
+
+def _only_here(found: OnlyHere | None, top: int) -> dict | None:
+    if found is None:
+        return None
+    return {
+        "has_commits": found.has_commits,
+        "branches": (
+            None
+            if found.branches is None
+            else _cut(
+                found.branches,
+                top,
+                lambda branch: {
+                    "name": portable_path(branch.name),
+                    "latest_commit_time": _time(branch.time),
+                },
+            )
+        ),
+        "commits_on_no_branch": found.on_no_branch,
+        "stashes": found.stashes,
+        "commits_only_in_reflogs": found.only_in_reflogs,
     }
 
 

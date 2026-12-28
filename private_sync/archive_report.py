@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import datetime
 from pathlib import Path
 
 from private_sync.compare import Comparison, RepositoryComparison
@@ -19,7 +18,7 @@ from private_sync.grouped_paths import group_paths
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
 from private_sync.missing_content import for_people
 from private_sync.paths import display_path, printable, shell_word
-from private_sync.quantities import count, format_size
+from private_sync.quantities import count, format_date, format_size, format_time
 from private_sync.rebuild import BaseMissing
 from private_sync.restore import Restoration, RestoredRepository
 from private_sync.restore_files import RestoredFiles
@@ -577,7 +576,7 @@ def _missing_history(comparison: RepositoryComparison) -> list[str]:
     lines += _section(
         f"{where}Stashes that are missing here",
         [
-            f"stash@{{{number}}}: {_date(int(stash.date.split()[0]))} "
+            f"stash@{{{number}}}: {format_date(int(stash.date.split()[0]))} "
             f"{_shortened(stash.message)}"
             for number, stash in history.stashes.items()
         ],
@@ -602,7 +601,7 @@ def _missing_ref(ref: MissingRef) -> str:
     elif pushed:
         commits += f", {pushed:,} of them on a remote when the Archive was made"
     lines = [f"{display_path(ref.name)}: {commits}"]
-    lines += [f"{_date(it.time)} {_shortened(it.subject)}" for it in ref.newest]
+    lines += [f"{format_date(it.time)} {_shortened(it.subject)}" for it in ref.newest]
     if ref.newest and ref.commits > len(ref.newest):
         lines.append(f"and {ref.commits - len(ref.newest):,} more")
     return "\n".join(lines)
@@ -701,15 +700,4 @@ def _word(path: Path) -> str:
 
 
 def _time(nanoseconds: int) -> str:
-    return _format_time(nanoseconds // 10**9, "%Y-%m-%d %H:%M:%S")
-
-
-def _date(seconds: int) -> str:
-    return _format_time(seconds, "%Y-%m-%d")
-
-
-def _format_time(seconds: int, form: str) -> str:
-    try:
-        return datetime.fromtimestamp(seconds).strftime(form)
-    except (OSError, OverflowError, ValueError):
-        return "unknown date"
+    return format_time(nanoseconds // 10**9, "%Y-%m-%d %H:%M:%S")

@@ -1,8 +1,9 @@
-"""Write sizes and numbers for people, and read a size back."""
+"""Write sizes, numbers and dates for people, and read a size back."""
 
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from decimal import Decimal
 
 
@@ -33,3 +34,15 @@ def parse_size(text: str) -> int:
 def count(number: int, noun: str) -> str:
     """The number with its noun, which gets an "s" unless there is one of it."""
     return f"{number:,} {noun}{'' if number == 1 else 's'}"
+
+
+def format_date(seconds: int) -> str:
+    """The local date of a time in seconds since 1970."""
+    return format_time(seconds, "%Y-%m-%d")
+
+
+def format_time(seconds: int, form: str) -> str:
+    try:
+        return datetime.fromtimestamp(seconds).strftime(form)
+    except (OSError, OverflowError, ValueError):
+        return "unknown date"

@@ -181,6 +181,7 @@
         "checkouts",
         "remotes",
         "commits_on_no_remote",
+        "only_here",
         "history_form",
         "git_lfs",
         "unchanged_tracked_files",
@@ -228,6 +229,17 @@
             "null"
           ],
           "minimum": 0
+        },
+        "only_here": {
+          "description": "More about work that may be only on this machine. It has no effect on the plan. An empty list in `remotes` means that the repository has no remote. null for a plain directory, or if git failed",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/only_here"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "history_form": {
           "$ref": "#/$defs/history_form"
@@ -896,6 +908,89 @@
         "url": {
           "description": "Its URL, without any password, token or query",
           "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "only_here": {
+      "description": "Work that may be only on this machine, as of the last fetch or push. Each field but `has_commits` is null if git couldn't tell",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "has_commits",
+        "branches",
+        "commits_on_no_branch",
+        "stashes",
+        "commits_only_in_reflogs"
+      ],
+      "properties": {
+        "has_commits": {
+          "description": "false for a repository without commits, such as a new one. `commits_only_in_reflogs` can still count some",
+          "type": "boolean"
+        },
+        "branches": {
+          "description": "The branches with commits that are on no remote, sorted by `latest_commit_time`, newest first. At most `top` are listed",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "latest_commit_time"
+                ],
+                "properties": {
+                  "name": {
+                    "description": "Its name without `refs/heads/`",
+                    "$ref": "#/$defs/path"
+                  },
+                  "latest_commit_time": {
+                    "description": "When the commit that the branch is at was committed, in UTC as YYYY-MM-DDTHH:MM:SSZ. null if that can't be written as a date",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "commits_on_no_branch": {
+          "description": "How many of `commits_on_no_remote` only a tag or a detached HEAD leads to",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "stashes": {
+          "description": "Entries in the stash list. A backup saves them with the history",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "commits_only_in_reflogs": {
+          "description": "Commits that nothing but a reflog leads to, such as those of a deleted branch or from before an amended commit. A backup doesn't save them",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
         }
       }
     },

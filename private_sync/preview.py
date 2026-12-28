@@ -21,6 +21,7 @@ from private_sync.large_items import (
     suggest_everything_else,
 )
 from private_sync.layers import HISTORY, LAYERS
+from private_sync.only_here import OnlyHere, find_only_here
 from private_sync.plan import Plan
 from private_sync.rule_checks import RuleWarning, check_rules
 
@@ -52,6 +53,7 @@ class Preview:
     suggestions. `top` is that number, which also applies to other lists. `largest` has
     an entry for each Layer with files to copy, in the order of the Layers.
     `history_saving` is None unless the history is very large and mostly on a remote.
+    `only_here` is None for a plain directory and if git can't use the repository.
     """
 
     plan: Plan
@@ -63,6 +65,7 @@ class Preview:
     databases: Databases
     rule_warnings: list[RuleWarning]
     top: int
+    only_here: OnlyHere | None = None
     history_saving: HistorySaving | None = None
 
     @property
@@ -128,6 +131,7 @@ def preview_plan(plan: Plan, *, top: int | None = None) -> Preview:
         find_databases(contents, separate),
         check_rules(plan, separate),
         top,
+        find_only_here(plan),
     )
     if preview.has_very_large_history:
         preview.history_saving = _history_saving(preview)

@@ -255,8 +255,18 @@ remote-tracking branch has. private-sync never fetches, so this and everything e
 about a remote dates from your last fetch or push. A bare clone normally has no remote-tracking
 branches, so all its commits are counted.
 
+The same line says if the repository has no remote at all, or no commits. Below it are two more
+numbers, unless they are 0:
+
+- **Stashes**, which are saved with the history.
+- **Commits that only a reflog has**, such as those of a deleted branch or from before you amended
+  a commit. **They aren't saved.** To keep one, find it with `git reflog` and give it a branch.
+
 Below the table, `preview` lists what deserves a look:
 
+- **Branches with commits on no remote**, each with the date of its latest commit, newest first.
+  At most 10 are shown. If a tag or a detached `HEAD` has such commits that are on no branch, their
+  number follows.
 - **Large content**: files over 100 MB, and directories over 100 MB that hold at least a tenth
   of their Layer. At most 10 are shown.
 - **Suggested Rules** for that content, with what each line saves at every Cut-off. private-sync
@@ -281,8 +291,8 @@ Below the table, `preview` lists what deserves a look:
   and can find further damage.
 
 `--top N` sets how many entries of large content are shown, and how many of the largest in each
-Layer. It also applies to the linked worktrees, the nested repositories and the databases of each
-group.
+Layer. It also applies to the branches, the linked worktrees, the nested repositories and the
+databases of each group.
 
 `--no-worktrees` leaves out the files of linked worktrees. Their commits and staged content
 remain, because they are part of the history.
@@ -943,6 +953,8 @@ To help a user choose what to back up:
 1. **Look at the Project.** Check `has_problems`, then `cut_offs` for the size of each possible
    backup, `large_items` for what makes it large, `largest_by_layer` for what each Layer mostly
    holds, and `worktrees_with_extras` and `databases` for data that a smaller backup leaves out.
+   `only_here` has the branches with commits on no remote, the stashes, and the number of commits
+   that no backup saves because only a reflog has them.
 
    ```bash
    private-sync preview ~/code/api --json > before.json

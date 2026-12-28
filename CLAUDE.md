@@ -100,6 +100,10 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   and the documents of an Archive in `archive_documents.py`. What the text and the JSON output
   both need, such as an order or a sum, belongs to `Plan` or `Preview`.
 - `preview_plan` in `preview.py` adds what only `preview` needs, as data with stable codes.
+- `find_only_here` in `only_here.py` finds facts about unpushed work for `preview`. A failure there
+  makes a value unknown and is no problem of the plan. What it counts as only in a reflog has to
+  agree with what `save_state` in `state_saver.py` saves, so both use `state_files` and
+  `object_names`.
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
   `_GitView`), so a large `node_modules` costs one directory listing.
