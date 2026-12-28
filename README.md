@@ -261,6 +261,8 @@ numbers, unless they are 0:
 - **Stashes**, which are saved with the history.
 - **Commits that only a reflog has**, such as those of a deleted branch or from before you amended
   a commit. **They aren't saved.** To keep one, find it with `git reflog` and give it a branch.
+  An Archive of a [shallow or partial clone](#unusual-repositories) has all of git's object files,
+  so such commits are in it too, but no branch or reflog leads to them after a restore.
 
 Below the table, `preview` lists what deserves a look:
 

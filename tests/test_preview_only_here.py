@@ -291,6 +291,76 @@ def test_what_git_cannot_tell_is_unknown(tmp_path: Path, preview, only_here) -> 
     assert only_here(repo) is None
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+@pytest.mark.parametrize(
+    "place, mode, stashes",
+    [
+        ("rebase-merge", 0, 1),
+        ("rebase-apply", 0, 1),
+        ("sequencer", 0, 1),
+        ("ORIG_HEAD", 0, 1),
+        ("worktrees/linked/refs/worktree", 0o400, 1),
+        ("worktrees/linked/refs/worktree", 0, 1),
+        ("logs/HEAD", 0, 1),
+        ("logs/refs/heads", 0, 1),
+        ("worktrees/linked/logs/HEAD", 0, 1),
+        ("logs/refs/stash", 0, None),
+    ],
+)
+def test_what_cannot_be_read_is_unknown(
+    place: str, mode: int, stashes: int | None, tmp_path: Path, preview, only_here
+) -> None:
+    repo = make_repo(tmp_path / "repo", {"a.txt": 10})
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", str(linked))
+    git(linked, "update-ref", "refs/worktree/kept", "HEAD")
+    write(repo / "a.txt", 20)
+    git(repo, "stash", "-q")
+    for name in ("rebase-merge", "rebase-apply", "sequencer"):
+        (repo / ".git" / name).mkdir()
+    write(repo / ".git/ORIG_HEAD", git(repo, "rev-parse", "HEAD"))
+    assert only_here(repo)["commits_only_in_reflogs"] == 0
+    path = repo / ".git" / place
+    before = path.stat().st_mode
+    path.chmod(mode)
+    try:
+        result = preview(repo)
+        found = only_here(repo)
+    finally:
+        path.chmod(before)
+
+    assert result.code == 0
+    assert "Commits that only a reflog has, which aren't saved: unknown" in result.out
+    assert found["commits_only_in_reflogs"] is None
+    assert found["stashes"] == stashes
+    assert found["branches"]["items"]
+
+
+@pytest.mark.parametrize("options", [[], ["--filter=blob:none"], ["--depth=2"]])
+def test_commits_that_are_still_to_be_picked(
+    options: list[str], tmp_path: Path, only_here
+) -> None:
+    remote = Remote(tmp_path)
+    repo = remote.clone(tmp_path / "repo", *options)
+    git(repo, "switch", "-q", "-c", "gone")
+    for number in range(4):
+        commit(repo, "same.txt")
+        write(repo / "same.txt", f"{number}")
+        git(repo, "commit", "-q", "-a", "-m", f"{number}")
+    git(repo, "switch", "-q", "main")
+    commit(repo, "same.txt")
+    write(repo / "same.txt", "other")
+    git(repo, "commit", "-q", "-a", "-m", "other")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(repo, "cherry-pick", "main..gone")
+    git(repo, "branch", "-q", "-D", "gone")
+    remote.trace.unlink(missing_ok=True)
+
+    # The list of what is still to be done has their ids, but shortened.
+    assert only_here(repo)["commits_only_in_reflogs"] == 0
+    assert not remote.was_contacted
+
+
 def test_plain_and_bare_directories(tmp_path: Path, preview, only_here) -> None:
     write(tmp_path / "plain/a.txt", 10)
     repo = make_repo(tmp_path / "repo", {"a.txt": 10})

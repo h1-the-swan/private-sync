@@ -6,7 +6,9 @@ unknown.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+import os
+from bisect import bisect_left
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -61,12 +63,14 @@ def find_only_here(plan: Plan) -> OnlyHere | None:
         except GitError:
             found.branches = found.on_no_branch = None
     try:
+        # git takes a reflog that it can't read for an empty one.
+        _check_readable(git_directory / "logs/refs/stash")
         stashes = [it.commit for it in read_stashes(git_directory, record.extra)]
         found.stashes = len(stashes)
         found.has_commits = found.has_commits or bool(stashes)
         saved = {*stashes, *_named_by_state(plan, git_directory, record)}
         found.only_in_reflogs = _count_only_in_reflogs(git_directory, saved)
-    except GitError:
+    except (GitError, OSError):
         pass  # What wasn't found stays unknown.
     return found
 
@@ -93,7 +97,10 @@ def _branches(record: GitRecord, times: Mapping[str, int]) -> list[UnpushedBranc
 
 def _count_only_in_reflogs(git_directory: Path, saved: Collection[str]) -> int:
     """Count the commits of the reflogs of all refs and Checkouts that neither a ref,
-    a HEAD nor one of the objects in `saved` leads to."""
+    a HEAD nor one of the objects in `saved` leads to. Raises OSError if one of the
+    reflogs can't be read."""
+    for directory in git_directories(git_directory).values():
+        _count_files(directory / "logs")
     count = run_git(
         git_directory, "--no-replace-objects", "rev-list", "--count", "--reflog",
         "--stdin", "--not", "--all",
@@ -104,7 +111,8 @@ def _count_only_in_reflogs(git_directory: Path, saved: Collection[str]) -> int:
 
 def _named_by_state(plan: Plan, git_directory: Path, record: GitRecord) -> set[str]:
     """The objects that a backup saves because the state files of a Checkout name them,
-    as `ORIG_HEAD` does, or refs that a linked worktree has for itself."""
+    as `ORIG_HEAD` does, or refs that a linked worktree has for itself. Raises GitError
+    or OSError if some of that can't be read."""
     names: set[bytes] = set()
     found: set[str] = set()
     scans = plan.checkouts_by_name
@@ -112,7 +120,7 @@ def _named_by_state(plan: Plan, git_directory: Path, record: GitRecord) -> set[s
         for name in state_files(directory, is_included=worktree in scans):
             try:
                 names |= object_names(name, (directory / name).read_bytes())
-            except OSError:
+            except (FileNotFoundError, IsADirectoryError):
                 continue
         if worktree is not None and _may_have_refs(directory):
             refs = run_git(
@@ -122,15 +130,50 @@ def _named_by_state(plan: Plan, git_directory: Path, record: GitRecord) -> set[s
     wanted = sorted(name.decode() for name in names)
     if record.is_partial and wanted:
         # git would try to fetch an object that isn't here.
-        there = all_objects(git_directory)
-        wanted = [name for name in wanted if name in there]
+        return found | _with_prefixes(all_objects(git_directory), wanted)
     objects = look_up(git_directory, wanted, follow_replacements=False)
     return found | {item.name for item in objects if item is not None}
 
 
+def _with_prefixes(object_ids: Iterable[str], prefixes: Iterable[str]) -> set[str]:
+    """The ids that these shortened or whole ids stand for. One that fits several stands
+    for none, as in git."""
+    ordered = sorted(object_ids)
+    found = set()
+    for prefix in prefixes:
+        place = bisect_left(ordered, prefix)
+        fitting = [it for it in ordered[place : place + 2] if it.startswith(prefix)]
+        if len(fitting) == 1:
+            found.add(fitting[0])
+    return found
+
+
 def _may_have_refs(directory: Path) -> bool:
     """Whether to ask git for the refs of a linked worktree. That takes a while for each
-    of them, and most have none."""
-    if (directory / "reftable").exists():
-        return True
-    return any(path.is_file() for path in (directory / "refs").rglob("*"))
+    of them, and most have none. Raises OSError if one can't be read."""
+    return (directory / "reftable").exists() or _count_files(directory / "refs") > 0
+
+
+def _count_files(directory: Path) -> int:
+    """The number of files below a directory, which may not exist. Raises OSError if one
+    of them, or a directory, can't be read."""
+
+    def check(error: OSError) -> None:
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            raise error
+
+    files = 0
+    for parent, _, names in os.walk(directory, onerror=check):
+        for name in names:
+            _check_readable(os.path.join(parent, name))
+        files += len(names)
+    return files
+
+
+def _check_readable(file: str | Path) -> None:
+    """Raises OSError if a file is there and can't be read."""
+    try:
+        with open(file, "rb"):
+            pass
+    except FileNotFoundError:
+        pass

@@ -103,7 +103,7 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `find_only_here` in `only_here.py` finds facts about unpushed work for `preview`. A failure there
   makes a value unknown and is no problem of the plan. What it counts as only in a reflog has to
   agree with what `save_state` in `state_saver.py` saves, so both use `state_files` and
-  `object_names`.
+  `object_names`. git takes an unreadable reflog for an empty one, so `_count_files` opens each.
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
   `_GitView`), so a large `node_modules` costs one directory listing.

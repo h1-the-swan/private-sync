@@ -985,7 +985,7 @@
           "minimum": 0
         },
         "commits_only_in_reflogs": {
-          "description": "Commits that nothing but a reflog leads to, such as those of a deleted branch or from before an amended commit. A backup doesn't save them",
+          "description": "Commits that nothing but a reflog leads to, such as those of a deleted branch or from before an amended commit. A backup doesn't save them. Only for a shallow or partial clone, where `history_form` is `object-files`, an Archive has them among git's object files, with no ref or reflog that leads to them",
           "type": [
             "integer",
             "null"
