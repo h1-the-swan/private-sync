@@ -194,6 +194,7 @@
         "warnings",
         "top",
         "large_items",
+        "largest_by_layer",
         "databases",
         "databases_partly_searched",
         "ignored"
@@ -330,7 +331,7 @@
           }
         },
         "top": {
-          "description": "The value of `--top`: the most entries that a list with `omitted` has, unless its description says otherwise",
+          "description": "The value of `--top`, or its default: the most entries that a list with `omitted` has, unless its description says otherwise",
           "type": "integer",
           "minimum": 0
         },
@@ -352,6 +353,13 @@
             "omitted": {
               "$ref": "#/$defs/omitted_with_size"
             }
+          }
+        },
+        "largest_by_layer": {
+          "description": "The largest files and directories of each Layer, whatever their size, in the order of the Layers. `history` and Layers without files aren't listed",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/largest_of_layer"
           }
         },
         "databases": {
@@ -1573,6 +1581,57 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "largest_of_layer": {
+      "description": "Files and directories that together hold every file of the Layer once, largest first. Directories are chosen as for `large_items`. At most `--top` are listed, or 3 without that option",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layer",
+        "items",
+        "omitted"
+      ],
+      "properties": {
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "description": "What this Layer has at one path. A directory can also hold content of other Layers, which isn't counted here",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "files",
+              "size",
+              "checkouts"
+            ],
+            "properties": {
+              "path": {
+                "description": "Relative to each Checkout. That of a directory ends in `/`",
+                "$ref": "#/$defs/path"
+              },
+              "files": {
+                "description": "Number of files, added up over all Checkouts",
+                "type": "integer",
+                "minimum": 1
+              },
+              "size": {
+                "description": "In bytes, added up over all Checkouts",
+                "type": "integer",
+                "minimum": 0
+              },
+              "checkouts": {
+                "$ref": "#/$defs/checkout_names"
+              }
+            }
+          }
+        },
+        "omitted": {
+          "$ref": "#/$defs/omitted_with_size"
         }
       }
     },

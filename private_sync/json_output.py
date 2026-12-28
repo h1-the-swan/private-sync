@@ -32,7 +32,7 @@ from private_sync.git_status import (
     hide_credentials,
     remote_urls,
 )
-from private_sync.large_items import LargeItem, Suggestion, Withheld
+from private_sync.large_items import LargeItem, LargestOfLayer, Suggestion, Withheld
 from private_sync.layers import (
     ASSIGNMENT_RULES_VERSION,
     HISTORY,
@@ -301,6 +301,7 @@ def _preview(preview: Preview) -> dict:
         "warnings": _warnings(preview),
         "top": top,
         "large_items": _large_items(preview),
+        "largest_by_layer": [_largest(it, top) for it in preview.largest],
         "databases": _databases(preview.databases, top),
         "databases_partly_searched": _partly_searched(preview.databases, top),
         "ignored": _ignored(plan, top),
@@ -478,6 +479,22 @@ def _large_items(preview: Preview) -> dict:
             for item, rules in zip(items, by_gitignore_rule(items), strict=True)
         ],
         "omitted": _omitted(preview.more_large_items, lambda item: item.size),
+    }
+
+
+def _largest(of_layer: LargestOfLayer, top: int) -> dict:
+    return {
+        "layer": of_layer.layer,
+        "items": [
+            {
+                "path": portable_path(item.path),
+                "files": item.files,
+                "size": item.size,
+                "checkouts": _checkout_names(item.checkouts, top),
+            }
+            for item in of_layer.items
+        ],
+        "omitted": {"count": of_layer.more, "size": of_layer.more_size},
     }
 
 

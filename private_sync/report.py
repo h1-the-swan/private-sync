@@ -42,6 +42,7 @@ def render_preview(preview: Preview) -> str:
     lines += ["", *_layer_table(preview), "", *_table_explanation(plan)]
     lines += _warnings(preview)
     lines += _large_content(preview)
+    lines += _largest_content(preview)
     lines += _nested(plan, preview.top)
     lines += _databases(preview.databases, preview.top)
     lines += _ignored([path for scan in plan.checkouts for path in scan.ignored])
@@ -259,6 +260,22 @@ def _large_content(preview: Preview) -> list[str]:
                 f"Rules also apply to {count(unseen, 'Checkout')} not looked at here, "
                 "which may hold unsaved content."
             )
+    return lines
+
+
+def _largest_content(preview: Preview) -> list[str]:
+    if not preview.largest:
+        return []
+    lines = ["", "Largest content of each Layer, whatever its size:"]
+    for of_layer in preview.largest:
+        lines.append(f"  {of_layer.layer}:")
+        for item in of_layer.items:
+            name = f"{display_path(item.path)}{_in_checkouts(len(item.checkouts))}"
+            files = f" in {count(item.files, 'file')}" if item.files > 1 else ""
+            lines.append(f"    {name}: {format_size(item.size)}{files}")
+        if of_layer.more:
+            size = format_size(of_layer.more_size)
+            lines.append(f"    and {of_layer.more:,} more, {size} in all")
     return lines
 
 

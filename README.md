@@ -252,11 +252,15 @@ branches, so all its commits are counted.
 Below the table, `preview` lists what deserves a look:
 
 - **Large content**: files over 100 MB, and directories over 100 MB that hold at least a tenth
-  of their Layer. `--top N` sets how many are shown.
+  of their Layer. At most 10 are shown.
 - **Suggested Rules** for that content, with what each line saves at every Cut-off. private-sync
   never applies them. `extras` keeps the content in the largest backup only. `never` leaves it
   out of every backup, so use that only for what you can get back or make again. No `never` is
   suggested for a directory that holds unsaved work.
+- **Largest content of each Layer**, whatever its size, to show what a small Project holds. The
+  list has three files or directories for each Layer and the number and size of the rest. A
+  directory is named as deep as it still holds most of the content, and only its files in that
+  Layer are counted. `history` isn't listed.
 - **SQLite databases** that some Cut-offs leave out.
 - **Warnings**, such as a history over 500 MB or a Rule without an effect.
 - **Problems** that would leave a backup incomplete: a file that can't be read, a file name that
@@ -264,6 +268,9 @@ Below the table, `preview` lists what deserves a look:
   can't be found. If you deleted the worktree, `git worktree prune` makes git forget it. If you
   moved it, `git worktree repair` records the new place. `backup` reads more than `preview` does
   and can find further damage.
+
+`--top N` sets how many entries of large content are shown, and how many of the largest in each
+Layer. It also applies to the databases of each group.
 
 `--no-worktrees` leaves out the files of linked worktrees. Their commits and staged content
 remain, because they are part of the history.
@@ -922,8 +929,8 @@ every field and code. Read it before you use the output. In short:
 To help a user choose what to back up:
 
 1. **Look at the Project.** Check `has_problems`, then `cut_offs` for the size of each possible
-   backup, `large_items` for what makes it large, and `databases` for data that a smaller backup
-   leaves out.
+   backup, `large_items` for what makes it large, `largest_by_layer` for what each Layer mostly
+   holds, and `databases` for data that a smaller backup leaves out.
 
    ```bash
    private-sync preview ~/code/api --json > before.json

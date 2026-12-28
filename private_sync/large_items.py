@@ -14,7 +14,7 @@ from private_sync.checkout import (
 )
 from private_sync.contents import CheckoutContents, Content
 from private_sync.ignored_content import walk_ignored
-from private_sync.layers import EXTRAS, LAYERS, NEVER, is_unsaved
+from private_sync.layers import EXTRAS, HISTORY, LAYERS, NEVER, is_unsaved
 from private_sync.lfs_objects import LfsObjects
 from private_sync.paths import display_path
 from private_sync.plan import NestedPlan
@@ -135,12 +135,34 @@ class LargeItem:
         return {name: size for name, size in sizes.items() if size}
 
 
-def find_large_items(checkouts: list[CheckoutContents]) -> list[LargeItem]:
-    """The large files and directories of each Layer, largest first.
+@dataclass(frozen=True)
+class LargestItem:
+    """What one Layer has at one path, in every Checkout that has some of it.
 
-    Sizes are added up over all Checkouts. Of nested directories, the deepest one that
-    holds more than half of the outermost is chosen, and large files in it aren't listed
-    on their own.
+    The path of a directory ends in "/". `checkouts` has the names of the linked
+    worktrees, and None for the main checkout.
+    """
+
+    path: str
+    files: int
+    size: int
+    checkouts: list[str | None]
+
+
+@dataclass(frozen=True)
+class LargestOfLayer:
+    """The start of a list that covers every file of a Layer once, largest first."""
+
+    layer: str
+    items: list[LargestItem]
+    more: int
+    more_size: int
+
+
+def sizes_by_path(checkouts: list[CheckoutContents]) -> dict[str, Counter[str]]:
+    """The size of every file and directory in each Layer, over all Checkouts.
+
+    The path "" is the whole Layer.
     """
     sizes: dict[str, Counter[str]] = {layer.name: Counter() for layer in LAYERS}
     for checkout in checkouts:
@@ -151,12 +173,64 @@ def find_large_items(checkouts: list[CheckoutContents]) -> list[LargeItem]:
                 of_layer[path] += content.size
                 path = _parent(path)
             of_layer[""] += content.size
-    paths = {path for of_layer in sizes.values() for path in _choose(of_layer)}
+    return sizes
+
+
+def find_large_items(
+    checkouts: list[CheckoutContents], sizes: dict[str, Counter[str]]
+) -> list[LargeItem]:
+    """The large files and directories of each Layer, largest first.
+
+    `sizes` is from `sizes_by_path`. Of nested directories, the deepest one that holds
+    more than half of the outermost is chosen, and large files in it aren't listed on
+    their own.
+    """
+    paths = {
+        path for of_layer in sizes.values() for path in _choose(of_layer, LARGE_SIZE)
+    }
     items: list[LargeItem] = []
     for path in paths:
         matching = [(checkout, checkout.matching(path)) for checkout in checkouts]
         items.append(LargeItem(path, [found for found in matching if found[1]]))
     return sorted(items, key=lambda item: (-item.size, item.path))
+
+
+def find_largest(
+    checkouts: list[CheckoutContents], sizes: dict[str, Counter[str]], limit: int
+) -> list[LargestOfLayer]:
+    """At most `limit` files and directories of each Layer that has files to copy.
+
+    `sizes` is from `sizes_by_path`. Directories are chosen as for large items.
+    """
+    found: list[LargestOfLayer] = []
+    for layer, of_layer in sizes.items():
+        if layer == HISTORY.name or not of_layer:
+            continue
+        paths = sorted(_choose(of_layer), key=lambda path: (-of_layer[path], path))
+        items = [_largest_item(path, layer, checkouts) for path in paths[:limit]]
+        more = paths[limit:]
+        more_size = sum(of_layer[path] for path in more)
+        found.append(LargestOfLayer(layer, items, len(more), more_size))
+    return found
+
+
+def _largest_item(
+    path: str, layer: str, checkouts: list[CheckoutContents]
+) -> LargestItem:
+    files = size = 0
+    worktrees: list[str | None] = []
+    for checkout in checkouts:
+        # A file here can be a directory in another Checkout, which is a separate item.
+        contents = [
+            content
+            for content in checkout.matching(path)
+            if content.layer == layer and (path.endswith("/") or content.path == path)
+        ]
+        if contents:
+            files += len(contents)
+            size += sum(content.size for content in contents)
+            worktrees.append(checkout.scan.worktree)
+    return LargestItem(path, files, size, worktrees)
 
 
 def _parent(path: str) -> str:
@@ -165,15 +239,21 @@ def _parent(path: str) -> str:
     return directory + slash
 
 
-def _choose(sizes: Counter[str]) -> Iterator[str]:
-    """Choose from the sizes of one Layer's paths, where "" is the whole Layer."""
+def _choose(sizes: Counter[str], larger_than: int | None = None) -> Iterator[str]:
+    """Choose from the sizes of one Layer's paths, where "" is the whole Layer.
+
+    With `larger_than`, only paths over that size count, and directories that hold much
+    of the Layer. Without it, every file is in exactly one of the chosen paths.
+    """
     inside: dict[str, list[str]] = {}
     for path, size in sizes.items():
-        if path and size > LARGE_SIZE:
+        if path and (larger_than is None or size > larger_than):
             inside.setdefault(_parent(path), []).append(path)
 
     def is_large(path: str) -> bool:
-        return not path.endswith("/") or sizes[path] * _LAYER_SHARE >= sizes[""]
+        if larger_than is None or not path.endswith("/"):
+            return True
+        return sizes[path] * _LAYER_SHARE >= sizes[""]
 
     to_visit = [*inside.get("", [])]
     while to_visit:

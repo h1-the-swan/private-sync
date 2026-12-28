@@ -161,6 +161,9 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `exact_pattern` in `rules.py` writes the pattern for one path. It gives up on names that
   can't be printed on a line. The pattern for a file also matches a directory with that name
   in another Checkout, so `CheckoutContents.matching` counts that too.
+- `_choose` in `large_items.py` picks the paths for large items and for the largest content of
+  each Layer. For the second, the chosen paths must hold every file of the Layer exactly once,
+  because the output adds up the rest.
 - Suggest `never` only if nothing in the item is unsaved. `is_unsaved` in `layers.py` also
   finds unsaved files that a Rule has moved, and `_reason_to_keep` in `large_items.py` covers
   places where git's state is unknown.

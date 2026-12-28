@@ -9,10 +9,21 @@ from private_sync.contents import CheckoutContents, sample_contents
 from private_sync.databases import Databases, find_databases
 from private_sync.git_status import GitError
 from private_sync.history import HistoryForm, estimate_history_size, history_form
-from private_sync.large_items import LargeItem, add_suggestions, find_large_items
+from private_sync.large_items import (
+    LargeItem,
+    LargestOfLayer,
+    add_suggestions,
+    find_large_items,
+    find_largest,
+    sizes_by_path,
+)
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.plan import Plan
 from private_sync.rule_checks import RuleWarning, check_rules
+
+# How long lists are without `--top`. What is largest is listed for each Layer.
+DEFAULT_TOP = 10
+DEFAULT_LARGEST_TOP = 3
 
 VERY_LARGE_HISTORY = "very-large-history"
 # About where the history alone makes an Archive slow to upload or to copy to a USB
@@ -35,7 +46,8 @@ class Preview:
 
     `contents` has an entry for each scan in the plan, in the same order. `large_items`
     is cut to the number asked for, and `more_large_items` holds the rest, which have no
-    suggestions. `top` is that number, which also applies to other lists.
+    suggestions. `top` is that number, which also applies to other lists. `largest` has
+    an entry for each Layer with files to copy, in the order of the Layers.
     `history_saving` is None unless the history is very large and mostly on a remote.
     """
 
@@ -43,6 +55,7 @@ class Preview:
     contents: list[CheckoutContents]
     large_items: list[LargeItem]
     more_large_items: list[LargeItem]
+    largest: list[LargestOfLayer]
     databases: Databases
     rule_warnings: list[RuleWarning]
     top: int
@@ -79,15 +92,19 @@ class Preview:
         return sizes
 
 
-def preview_plan(plan: Plan, *, top: int) -> Preview:
+def preview_plan(plan: Plan, *, top: int | None = None) -> Preview:
     """Look into the content of a plan. This reads parts of every file it would copy.
 
-    `top` is how many large items to make suggestions for.
+    `top` is how many large items to make suggestions for, and the length of the other
+    lists. Without it, each list has its default length.
     """
+    largest_top = DEFAULT_LARGEST_TOP if top is None else top
+    top = DEFAULT_TOP if top is None else top
     contents = sample_contents(plan.checkouts)
     for lfs in plan.all_lfs:
         lfs.sample()
-    items = find_large_items(contents)
+    sizes = sizes_by_path(contents)
+    items = find_large_items(contents, sizes)
     separate = {str(path) for path in plan.project.separate_directories}
     for item in items[:top]:
         add_suggestions(item, contents, plan.rules, separate, plan.nested, plan.all_lfs)
@@ -96,6 +113,7 @@ def preview_plan(plan: Plan, *, top: int) -> Preview:
         contents,
         items[:top],
         items[top:],
+        find_largest(contents, sizes, largest_top),
         find_databases(contents, separate),
         check_rules(plan, separate),
         top,

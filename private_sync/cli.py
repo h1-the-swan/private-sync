@@ -45,7 +45,7 @@ from private_sync.layers import LAYERS
 from private_sync.old_usage import replacement_message
 from private_sync.paths import display_path, printable
 from private_sync.plan import plan_project
-from private_sync.preview import preview_plan
+from private_sync.preview import DEFAULT_LARGEST_TOP, DEFAULT_TOP, preview_plan
 from private_sync.project import Project
 from private_sync.quantities import parse_size
 from private_sync.repo_folder import RepoFolders, default_machine
@@ -281,7 +281,8 @@ def _previews_as_json(args: argparse.Namespace) -> _Report:
         raise CodedError(f"{stopped} before it was done", INTERRUPTED)
     previews = [entry["preview"] for entry in entries]
     has_problems = any(preview["has_problems"] for preview in previews if preview)
-    text = previews_document(found, entries, has_problems=has_problems, top=args.top)
+    top = DEFAULT_TOP if args.top is None else args.top
+    text = previews_document(found, entries, has_problems=has_problems, top=top)
     return _Report(text, 2 if None in previews else int(has_problems))
 
 
@@ -556,9 +557,9 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     preview.add_argument(
         "--top",
         type=_count,
-        default=10,
         metavar="N",
-        help="show at most N large files and directories (default: %(default)s)",
+        help="show at most N large files and directories, and N of the largest in each "
+        f"Layer (default: {DEFAULT_TOP}, and {DEFAULT_LARGEST_TOP} in each Layer)",
     )
     _add_json(preview)
     preview.set_defaults(run=_as_text(_preview), report=_preview)
