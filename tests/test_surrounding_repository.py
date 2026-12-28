@@ -1,5 +1,6 @@
 """What is said about the repository around a plain directory."""
 
+import os
 import shutil
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from project_helpers import Preview, git, make_repo, tree_state, write
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
 
-TITLE = "this folder is part of the git repository in "
+TITLE = "this directory is part of the git repository in "
 
 
 def around(result: Preview, repo: Path) -> str:
@@ -32,14 +33,14 @@ def commits(number: int) -> str:
     """The note for several commits, or for none."""
     them = "them" if number else "its history"
     return (
-        f"{number} commits on no remote change files in the folder. Back up the "
+        f"{number} commits on no remote change files in the directory. Back up the "
         f"repository to save {them}"
     )
 
 
 ONE_COMMIT = (
-    "1 commit on no remote changes files in the folder. Back up the repository to save "
-    "that commit"
+    "1 commit on no remote changes files in the directory. Back up the repository to "
+    "save that commit"
 )
 
 
@@ -68,9 +69,9 @@ def test_preview_names_the_repository_and_counts_unpushed_commits(
 
     assert result.code == 0
     assert result.section("Notes") == (
-        f"  this folder is part of the git repository in {repo}, whose history isn't "
-        "saved with it. 2 commits on no remote change files in the folder. Back up the "
-        "repository to save them\n"
+        f"  this directory is part of the git repository in {repo}, whose history "
+        "isn't saved with it. 2 commits on no remote change files in the directory. "
+        "Back up the repository to save them\n"
     )
     assert result.layer("small-private")[0] == "2"
     assert tree_state(repo) == before
@@ -108,12 +109,12 @@ def test_json_has_the_note(tmp_path: Path, capsys) -> None:
     assert ONE_COMMIT in note["message"]
 
 
-# When the repository has history of the folder.
+# When the repository has history of the directory.
 
 
-def test_no_note_without_history_of_the_folder(tmp_path: Path, preview) -> None:
+def test_no_note_without_history_of_the_directory(tmp_path: Path, preview) -> None:
     repo = make_repo(tmp_path / "home", {".bashrc": 10, "photos": 10, "notes-old/a": 1})
-    git(repo, "rm", "-q", "photos")  # A file that once had the name of the folder.
+    git(repo, "rm", "-q", "photos")  # A file that once had the name of the directory.
     git(repo, "commit", "-q", "-m", "remove")
     write(repo / ".gitignore", "music/\n")
     commit(repo, ".gitignore", "music/\n")
@@ -122,7 +123,7 @@ def test_no_note_without_history_of_the_folder(tmp_path: Path, preview) -> None:
         assert_no_note(preview(repo / name))
 
 
-def test_history_of_a_folder_without_tracked_files(tmp_path: Path, preview) -> None:
+def test_history_of_a_directory_without_tracked_files(tmp_path: Path, preview) -> None:
     repo = make_repo(tmp_path / "repo", {"a.txt": 10})
     git(repo, "checkout", "-q", "-b", "side")
     commit(repo, "data/x.csv")
@@ -183,7 +184,7 @@ def test_commits_of_every_branch_and_checkout_count_once(
     assert around(preview(repo / "src"), repo) == commits(4)
 
 
-# Kinds of repositories, and ways to name the folder.
+# Kinds of repositories, and ways to name the directory.
 
 
 @pytest.mark.parametrize(
@@ -193,16 +194,16 @@ def test_names_that_git_could_read_as_a_pattern(
     name: str, tmp_path: Path, preview
 ) -> None:
     repo = make_repo(tmp_path / "repo", {"docs/a.txt": 10, "a/x": 10})
-    folder = repo / name
-    write(folder / "b.txt", 10)
-    assert_no_note(preview(folder))
+    directory = repo / name
+    write(directory / "b.txt", 10)
+    assert_no_note(preview(directory))
 
     commit(repo, f"{name}/b.txt")
 
-    assert around(preview(folder), repo) == ONE_COMMIT
+    assert around(preview(directory), repo) == ONE_COMMIT
 
 
-def test_folder_reached_through_a_symlink(tmp_path: Path, preview) -> None:
+def test_directory_reached_through_a_symlink(tmp_path: Path, preview) -> None:
     repo = make_repo(tmp_path / "repo", {"docs/a.txt": 10})
     (tmp_path / "link").symlink_to(repo / "docs")
     write(tmp_path / "elsewhere" / "b.txt", 10)
@@ -214,7 +215,7 @@ def test_folder_reached_through_a_symlink(tmp_path: Path, preview) -> None:
     assert_no_note(preview(repo / "outside"))
 
 
-def test_folder_in_a_submodule(tmp_path: Path, preview) -> None:
+def test_directory_in_a_submodule(tmp_path: Path, preview) -> None:
     source = make_repo(tmp_path / "source", {"src/a.txt": 10})
     repo = make_repo(tmp_path / "repo", {"b.txt": 10})
     git(repo, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add",
@@ -225,13 +226,13 @@ def test_folder_in_a_submodule(tmp_path: Path, preview) -> None:
     assert around(preview(repo / "lib" / "src"), repo / "lib") == ONE_COMMIT
 
 
-def test_folders_of_a_bare_repository(tmp_path: Path, preview) -> None:
+def test_directories_of_a_bare_repository(tmp_path: Path, preview) -> None:
     repo = make_repo(tmp_path / "repo", {"hooks/a.txt": 10})
     bare = tmp_path / "bare.git"
     git(tmp_path, "clone", "-q", "--bare", str(repo), str(bare))
     write(bare / "hooks" / "a.txt", 10)
     write(repo / ".git" / "hooks" / "a.txt", 10)
-    # Worktrees beside a bare repository, with a folder in none of them.
+    # Worktrees beside a bare repository, with a directory in none of them.
     beside = tmp_path / "beside"
     git(tmp_path, "clone", "-q", "--bare", str(repo), str(beside / ".bare"))
     write(beside / ".git", "gitdir: ./.bare\n")
@@ -298,6 +299,31 @@ def test_sparse_index_is_not_expanded(tmp_path: Path, preview) -> None:
     assert tree_state(repo) == before
 
 
+def test_other_worktrees_are_not_looked_at(
+    tmp_path: Path, preview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_repo(tmp_path / "repo", {"docs/a.txt": 10})
+    linked = tmp_path / "linked"  # It may be on a drive that no longer responds.
+    git(repo, "worktree", "add", "-q", str(linked))
+    touched = []
+
+    def record(name: str) -> None:
+        real = getattr(os, name)
+
+        def call(path=".", *args, **options):
+            if str(linked) in str(path):
+                touched.append((name, path))
+            return real(path, *args, **options)
+
+        monkeypatch.setattr(os, name, call)
+
+    for name in ("scandir", "listdir", "stat", "lstat", "readlink", "open"):
+        record(name)
+
+    assert around(preview(repo / "docs"), repo) == ONE_COMMIT
+    assert touched == []
+
+
 def test_core_bare_set_by_mistake(tmp_path: Path, preview) -> None:
     repo = make_repo(tmp_path / "repo", {"docs/a.txt": 10})
     git(repo, "config", "core.bare", "true")
@@ -329,6 +355,11 @@ def break_git_file(repo: Path) -> None:
     write(repo / ".git", "gitdir: nowhere\n")
 
 
+def link_to_itself(repo: Path) -> None:
+    shutil.rmtree(repo / ".git")
+    (repo / ".git").symlink_to(".git")
+
+
 def make_unreadable(repo: Path) -> None:
     (repo / ".git").chmod(0)
 
@@ -339,19 +370,27 @@ def break_objects(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "damage", [break_head, break_index, break_git_file, make_unreadable, break_objects]
+    "damage",
+    [
+        break_head,
+        break_index,
+        break_git_file,
+        link_to_itself,
+        make_unreadable,
+        break_objects,
+    ],
 )
 def test_repository_that_git_cannot_use(
     damage, tmp_path: Path, home: Path, backups: Backups
 ) -> None:
-    # The one further out has the folder too, and isn't taken for the one around it.
+    # The one further out has the directory too, and isn't taken for the one around it.
     outer = make_repo(home / "outer", {"repo/docs/a.txt": 10})
     repo = make_repo(outer / "repo", {"docs/a.txt": 10})
     damage(repo)
     try:
         run = backups.run(repo / "docs")
     finally:
-        if not (repo / ".git").is_file():
+        if damage is make_unreadable:
             (repo / ".git").chmod(0o755)
 
     assert run.code == 0

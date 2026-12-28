@@ -569,14 +569,17 @@ def _add_note_on_surrounding_repository(project: Project) -> None:
     number, them = around.unpushed_commits, "them"
     if number is None:
         commits = (
-            "git can't count the commits on no remote that change files in the folder"
+            "git can't count the commits on no remote that change files in the "
+            "directory"
         )
     else:
         verb = "changes" if number == 1 else "change"
-        commits = f"{count(number, 'commit')} on no remote {verb} files in the folder"
+        commits = (
+            f"{count(number, 'commit')} on no remote {verb} files in the directory"
+        )
         them = {0: "its history", 1: "that commit"}.get(number, "them")
     message = (
-        "this folder is part of the git repository in "
+        "this directory is part of the git repository in "
         f"{display_path(str(around.path))}, whose history isn't saved with it. "
         f"{commits[0].upper()}{commits[1:]}. Back up the repository to save {them}"
     )

@@ -6,26 +6,25 @@ worth a note, and doesn't affect a plan.
 
 from __future__ import annotations
 
+import os
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
 from private_sync.discovery import is_git_directory, is_repo
-from private_sync.errors import CodedError
-from private_sync.git_status import GitError, run_git
+from private_sync.git_status import GitError, check_checkout, run_git
 from private_sync.history import TIPS_ON_NO_REMOTE
-from private_sync.project import resolve_project
 
-# The path of a folder is taken as it is, whatever characters are in it.
+# The path of a directory is taken as it is, whatever characters are in it.
 _LITERALLY = ("--literal-pathspecs", "--no-replace-objects")
 
 
 @dataclass(frozen=True)
 class SurroundingRepository:
-    """The Checkout at `path` is around a folder, and its repository has history of it.
+    """The Checkout at `path` is around a directory that its repository has history of.
 
-    `unpushed_commits` counts the Unpushed Commits that change files in the folder.
+    `unpushed_commits` counts the Unpushed Commits that change files in the directory.
     It is None if git can't tell.
     """
 
@@ -33,18 +32,18 @@ class SurroundingRepository:
     unpushed_commits: int | None
 
 
-def find_surrounding_repository(folder: Path) -> SurroundingRepository | None:
+def find_surrounding_repository(directory: Path) -> SurroundingRepository | None:
     """The repository around a plain directory, given by its resolved path.
 
-    None if the repository has neither tracked files in the folder nor a commit that
+    None if the repository has neither tracked files in the directory nor a commit that
     touches it, and also if git can't tell, as in a repository that it can't use.
     """
     try:
-        checkout = _checkout_around(folder)
+        checkout = _checkout_around(directory)
         if checkout is None:
             return None
         # With a slash at the end, a file that once had this name doesn't match.
-        path = f"{folder.relative_to(checkout)}/"
+        path = f"{directory.relative_to(checkout)}/"
         is_tracked = _has_tracked_files(checkout, path)
         try:
             unpushed = _count_unpushed_commits(checkout, path)
@@ -56,23 +55,39 @@ def find_surrounding_repository(folder: Path) -> SurroundingRepository | None:
             or _has_commits(checkout, path, on_branches=unpushed is None)
         ):
             return SurroundingRepository(checkout, unpushed)
-    except (GitError, CodedError, OSError):
+    except (GitError, OSError):
         pass
     return None
 
 
-def _checkout_around(folder: Path) -> Path | None:
-    """The top of the nearest Checkout, if git can use its repository."""
-    for directory in folder.parents:
-        if is_repo(directory):
-            project = resolve_project(directory)
-            is_usable = project.git_error is None and any(
-                item.path == directory for item in project.checkouts
-            )
-            return directory if is_usable else None
-        if is_git_directory(directory):
+def _checkout_around(directory: Path) -> Path | None:
+    """The top of the nearest Checkout. Raises GitError if git can't use it.
+
+    The other Checkouts of the repository aren't looked at, because one of them may be
+    on a drive that no longer responds.
+    """
+    for parent in directory.parents:
+        if is_repo(parent):
+            if not _is_bare_by_mistake(parent):
+                check_checkout(parent)
+            return parent
+        if is_git_directory(parent):
             return None  # Such as the hooks of a repository, which have no history.
     return None
+
+
+def _is_bare_by_mistake(checkout: Path) -> bool:
+    """Whether `core.bare` is set although this is a main checkout with an index, as
+    `resolve_project` sees it."""
+    dot_git = checkout / ".git"
+    if (
+        os.path.basename(os.path.realpath(dot_git)) != ".git"
+        or not (dot_git / "index").exists()
+    ):
+        return False
+    options = ("--is-bare-repository", "--git-dir")
+    # git names it like this only if it didn't skip it for one further up.
+    return run_git(checkout, "rev-parse", *options) == "true\n.git\n"
 
 
 def _has_tracked_files(checkout: Path, path: str) -> bool:

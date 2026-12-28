@@ -518,8 +518,11 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   `surrounding_repository.py`). There is no note if the repository has no tracked files in the
   directory and no commit that touches it, as with a dotfiles repository at `$HOME`. The note
   never changes the plan or the exit code, and there is none if git can't tell, since that
-  repository isn't part of the Project. Any other `.git` that git rejects makes `run_git` raise
-  `GitError`, which must be reported as a problem.
+  repository isn't part of the Project. The other Checkouts of that repository aren't looked at,
+  since one may be on a dead mount. If the repository has no history of the directory, git walks
+  all of its commits to find that out, which took about 2 seconds for 300,000 small ones.
+- Any other `.git` that git rejects makes `run_git` raise `GitError`, which must be reported as a
+  problem.
 - git expands a sparse index as it reads it if there are files outside of the sparse checkout, or
   if a command names a path there, even with `ls-files --sparse`. That can write tree objects.
   `_has_tracked_files` in `surrounding_repository.py` avoids both.
