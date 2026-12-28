@@ -33,7 +33,13 @@ from private_sync.object_files import (
 )
 from private_sync.object_lookup import GitObject, look_up
 from private_sync.project import Project
-from private_sync.unpushed_history import REMOTES, find_pushed, not_on, tracked_remotes
+from private_sync.unpushed_history import (
+    REMOTES,
+    find_pushed,
+    not_on,
+    tracked_remotes,
+    without_trees,
+)
 
 _READ_BY_GIT = (".gitattributes", ".gitmodules")
 
@@ -75,12 +81,12 @@ def save_unpushed_objects(
 
     (into / OBJECTS / "pack").mkdir(parents=True)
     may_lack = ["--missing=allow-promisor"] if record.is_partial else []
-    without = (f"^{commit}^{{tree}}" for commit in sorted(commits.listed))
+    without = without_trees(repository, commits.listed, is_partial=record.is_partial)
     objects = _git(
         repository, "rev-list", "--objects", "--no-object-names", *may_lack, "--stdin",
         *not_on(remotes), lines=[*sorted(tips), *without],
     )  # fmt: skip
-    _pack(repository, objects.split(), into)
+    _pack(repository, objects.split(), into, may_lack)
     lists = []
     if commits.listed:
         lists = _git(
@@ -89,7 +95,7 @@ def save_unpushed_objects(
         ).split()  # fmt: skip
     # git lets objects in such a pack name others that aren't there.
     needed = _settings_for_git(repository, {*record.heads, *record.extra_refs.values()})
-    pack = _pack(repository, {*commits.bases, *lists, *needed}, into)
+    pack = _pack(repository, {*commits.bases, *lists, *needed}, into, may_lack)
     assert pack is not None
     pack.with_suffix(".promisor").touch()
 
@@ -168,13 +174,19 @@ def _settings_for_git(repository: Path, checked_out: Collection[str]) -> set[str
     return {item.name for item in items if item and item.kind == "blob"}
 
 
-def _pack(repository: Path, objects: Collection[str], into: Path) -> Path | None:
-    """Write these objects to a new pack, and return its path unless there are none."""
+def _pack(
+    repository: Path, objects: Collection[str], into: Path, may_lack: Iterable[str]
+) -> Path | None:
+    """Write these objects to a new pack, and return its path unless there are none.
+
+    With the option in `may_lack`, git accepts that the tree of a commit is missing. It
+    still fails if one of `objects` is.
+    """
     if not objects:
         return None
     place = into / OBJECTS / "pack"
     name = _git(
-        repository, "pack-objects", "--quiet", str(place / "pack"),
+        repository, "pack-objects", "--quiet", *may_lack, str(place / "pack"),
         lines=sorted(objects),
     )  # fmt: skip
     pack = place / f"pack-{name.strip()}.pack"

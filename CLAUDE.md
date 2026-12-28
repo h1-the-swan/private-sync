@@ -270,6 +270,9 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   `all_objects`, and `MAY_LACK_OBJECTS` for `rev-list` and `fsck`. Older versions of git don't
   know `GIT_NO_LAZY_FETCH`, so `GIT_ALLOW_PROTOCOL` is what counts. Reading a bundle needs
   `allow_files`.
+- A treeless clone can lack the tree of any pushed commit, and git calls `^<commit>^{tree}` a
+  bad revision then. `without_trees` in `unpushed_history.py` names only trees that are there.
+  `pack-objects` looks for the tree of a commit too, unless it gets `--missing=allow-promisor`.
 - If git can't use a repository, nothing may ask it about a single Checkout: `scan_checkout`
   gets `without_git`, and `resolve_project` reads the files itself, so that the Project has
   the same root as when it was intact.

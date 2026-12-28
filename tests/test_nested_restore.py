@@ -245,7 +245,10 @@ def test_bare_repository(
     assert git(restored / "linked", "status", "--short") == "?? new.txt\n"
 
 
-@pytest.mark.parametrize("options", [("--depth=2",), ("--filter=blob:none",)])
+@pytest.mark.parametrize(
+    "options",
+    [("--depth=2",), ("--filter=blob:none",), ("--depth=2", "--filter=tree:0")],
+)
 def test_shallow_or_partial_clone(
     options: tuple[str, ...],
     repo: Path,
@@ -268,6 +271,44 @@ def test_shallow_or_partial_clone(
     restored = tmp_path / "new" / "repo" / "lib"
     assert files_in(restored) == files_in(nested)
     assert git(restored, "stash", "list") == git(nested, "stash", "list")
+
+
+@pytest.mark.parametrize("options", [("--depth=2",), ()], ids=["shallow", "whole"])
+def test_bare_clone_without_the_trees_of_pushed_commits(
+    options: tuple[str, ...],
+    repo: Path,
+    tmp_path: Path,
+    backups: Backups,
+    preview,
+) -> None:
+    remote = Remote(tmp_path)
+    nested = remote.clone(repo / "lib.git", "--bare", "--filter=tree:0", *options)
+    git(nested, "update-ref", "refs/remotes/origin/main", "main")
+    tree = git(nested, "hash-object", "-t", "tree", "-w", "/dev/null").strip()
+    mine = git(nested, "commit-tree", tree, "-p", "main", "-m", "mine").strip()
+    git(nested, "branch", "mine", mine)
+    remote.trace.unlink(missing_ok=True)
+    before = tree_state(repo)
+
+    counted = preview(repo)
+    run = backups.run(repo)
+    verified = backups.verify(run.archive)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert (counted.code, run.code, verified.code) == (0, 0, 0), run.out
+    assert outcome.code == 1  # The rest is only on the remote.
+    assert "git failed" not in counted.out + run.out + verified.out + outcome.out
+    assert tree_state(repo) == before
+    restored = tmp_path / "new" / "repo" / "lib.git"
+    assert git(restored, *REFS) == git(nested, *REFS)
+    assert git(restored, "log", "-1", "--format=%H %s", "mine") == f"{mine} mine\n"
+    assert not remote.was_contacted
+
+    script = tmp_path / "new" / "repo-get-from-remotes.sh"
+    subprocess.run(["sh", "-eu", str(script)], check=True)
+    git(restored, "fsck", "--full")
+    log = ("log", "--stat", "--format=%H", "main")
+    assert git(restored, *log) == git(remote.path, *log)
 
 
 def test_damaged_nested_repository(

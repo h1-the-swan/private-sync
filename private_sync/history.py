@@ -15,7 +15,13 @@ from private_sync.object_files import (
     object_directories,
 )
 from private_sync.saved_state import git_directories
-from private_sync.unpushed_history import REMOTES, find_pushed, not_on, tracked_remotes
+from private_sync.unpushed_history import (
+    REMOTES,
+    find_pushed,
+    not_on,
+    tracked_remotes,
+    without_trees,
+)
 
 
 class HistoryForm(StrEnum):
@@ -150,7 +156,8 @@ def _size_of_objects(
         # Not the tags themselves, of which any clone has many. Staged content is mostly
         # the same as that of the commits that are checked out.
         everything = []
-        names = [*unpushed, *(f"^{commit}^{{tree}}" for commit in pushed)]
+        without = without_trees(git_directory, pushed, is_partial=record.is_partial)
+        names = [*unpushed, *without]
         of_nested = "".join(f"{name}\n" for name in sorted(names))
     # These cover the HEAD and index of every Checkout.
     size = run_git(

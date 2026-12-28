@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from private_sync.git_status import run_git
+from private_sync.git_status import all_objects, run_git
 from private_sync.object_lookup import look_up
 
 REMOTES = "refs/remotes/"
@@ -51,6 +51,25 @@ def find_pushed(
     ).split()  # fmt: skip
     pushed = {name[1:] for name in listed if name.startswith("-")}
     return {name for name in listed if not name.startswith("-")}, pushed
+
+
+def without_trees(
+    directory: Path, commits: Collection[str], *, is_partial: bool
+) -> list[str]:
+    """Arguments for `git rev-list` that leave out the files of these commits.
+
+    A partial clone can lack the tree of a commit. git doesn't accept the name of such a
+    tree, and there is nothing of it to leave out.
+    """
+    if not is_partial or not commits:
+        return [f"^{commit}^{{tree}}" for commit in sorted(commits)]
+    listed = run_git(
+        directory, "--no-replace-objects", "rev-list", "--no-walk", "--format=%T",
+        "--stdin", stdin="".join(f"{name}\n" for name in sorted(commits)).encode(),
+    ).splitlines()  # fmt: skip
+    # Before each tree is a line with the commit.
+    trees = {line for line in listed if not line.startswith("commit ")}
+    return [f"^{tree}" for tree in sorted(trees & all_objects(directory))]
 
 
 @dataclass
