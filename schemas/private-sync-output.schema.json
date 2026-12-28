@@ -1683,7 +1683,7 @@
           "minimum": 0
         },
         "largest": {
-          "description": "The directory with the most of it, chosen as for `large_items`, or a file at the top of the worktree if that is larger. Only what this worktree has in `extras` is counted",
+          "description": "The deepest directory that holds more than half of the largest one at the top of the worktree. A file at the top counts like a directory. Only what this worktree has in `extras` is counted",
           "type": "object",
           "additionalProperties": false,
           "required": [

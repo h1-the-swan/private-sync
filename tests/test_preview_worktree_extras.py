@@ -124,6 +124,23 @@ def test_worktrees_are_listed_with_their_largest_directory(
     ]
 
 
+def test_directory_is_looked_for_in_the_largest_one_at_the_top(
+    repo: Path, linked: Path, preview_json
+) -> None:
+    # No part of `results` is as large as `cache`, but together they are.
+    for name, size in (("run0", 160), ("run1", 50), ("run2", 50)):
+        write(linked / "results" / name / "a.bin", b"\0" * size * KB)
+    write(linked / "cache" / "b.bin", b"\0" * 170 * KB)
+
+    def largest() -> dict:
+        (item,) = preview_json(repo)["worktrees_with_extras"]["items"]
+        return item["largest"]
+
+    assert largest() == {"path": "results/run0/", "files": 1, "size": 160 * KB}
+    write(linked / "results" / "run1" / "c.bin", b"\0" * 90 * KB)
+    assert largest() == {"path": "results/", "files": 4, "size": 350 * KB}
+
+
 def test_nothing_is_said_without_such_content(
     repo: Path, linked: Path, preview, preview_json
 ) -> None:
@@ -195,7 +212,7 @@ def test_ignored_files_that_the_line_brings_back_are_counted(
 
 @pytest.mark.parametrize("main_has_it", [False, True])
 def test_git_lfs_content_that_the_history_may_then_leave_out(
-    main_has_it: bool, tmp_path: Path, check_suggestion
+    main_has_it: bool, tmp_path: Path, check_suggestion, preview
 ) -> None:
     repo = make_repo(tmp_path / "repo", {".gitattributes": "*.dat filter=lfs\n"})
     linked = add_worktree(repo, "linked")
@@ -211,6 +228,11 @@ def test_git_lfs_content_that_the_history_may_then_leave_out(
 
     # Without a file up to the Cut-off, the history has the same object already.
     assert check_suggestion(repo) == (-2000 * KB if main_has_it else 0, 0)
+    text = (
+        "      adds nothing at everything-else, because the history has the same "
+        "content of Git LFS\n"
+    )
+    assert (text in preview(repo).section(TITLE)) != main_has_it
 
 
 # Where there is no suggestion.
@@ -240,7 +262,11 @@ def test_no_suggestion_that_moves_a_file_to_a_later_layer(
     code, message = reason(preview_json(repo))
 
     assert code == "holds-earlier-layers"
-    assert message == f"it would move 1 file out of {layer}, such as {name}"
+    place = "the main checkout" if checkout == "repo" else "worktree linked"
+    assert message == (
+        f"it would move 1 file out of {layer} to a later Layer, such as {name} in "
+        f"{place}"
+    )
     section = preview(repo).section(TITLE)
     assert f"    No Rule is suggested, because {message}\n" in section
 
@@ -252,9 +278,10 @@ def test_no_suggestion_against_a_rule(repo: Path, linked: Path, preview_json) ->
     code, message = reason(preview_json(repo, rules="\nextras /results/\n"))
     assert code == "overrides-rule"
     assert "line 2: extras /results/" in message
+    assert message.endswith("results/a.bin in worktree linked")
     code, message = reason(preview_json(repo, rules="never *.tmp\n"))
     assert code == "brings-back-ignored"
-    assert "results/b.tmp" in message
+    assert message.endswith("results/b.tmp in worktree linked")
 
 
 def test_no_suggestion_where_a_rule_leaves_an_unchanged_file_to_the_history(
@@ -270,7 +297,9 @@ def test_no_suggestion_where_a_rule_leaves_an_unchanged_file_to_the_history(
 
     found = preview_json(repo, rules="never same.txt\n")
 
-    assert reason(found)[0] == "overrides-rule"
+    code, message = reason(found)
+    assert code == "overrides-rule"
+    assert message.endswith("results/same.txt in the main checkout")
 
 
 def test_no_suggestion_for_a_name_that_cannot_be_printed(
@@ -288,7 +317,9 @@ def test_no_suggestion_where_unsaved_content_may_be_unseen(
     write(linked / "results" / "a.bin", b"\0" * 60 * KB)
     (linked / ".git").write_text("damaged")
 
-    assert reason(preview_json(repo))[0] == "git-state-unknown"
+    code, message = reason(preview_json(repo))
+    assert code == "git-state-unknown"
+    assert message.endswith("git failed in worktree linked")
 
 
 def test_no_suggestion_where_git_fails_in_a_nested_repository(
@@ -299,7 +330,9 @@ def test_no_suggestion_where_git_fails_in_a_nested_repository(
     write(nested / "data.bin", b"\0" * 20 * KB)
     write(nested / ".git" / "config", "not a config")
 
-    assert reason(preview_json(repo))[0] == "git-state-unknown"
+    code, message = reason(preview_json(repo))
+    assert code == "git-state-unknown"
+    assert "results/nested in worktree linked" in message
 
 
 def test_no_suggestion_where_something_cannot_be_read(
@@ -312,7 +345,9 @@ def test_no_suggestion_where_something_cannot_be_read(
     try:
         if closed.stat().st_uid == 0:
             pytest.skip("root can read everything")
-        assert reason(preview_json(repo))[0] == "holds-unreadable"
+        code, message = reason(preview_json(repo))
+        assert code == "holds-unreadable"
+        assert message.startswith("results/closed/ in the main checkout can't be read")
     finally:
         closed.chmod(0o700)
 
@@ -337,3 +372,19 @@ def test_checkouts_that_were_not_found_are_mentioned(
     shutil.rmtree(add_worktree(repo, "gone"))
 
     assert text in preview(repo).out
+
+
+def test_reason_names_the_worktree_that_has_the_file(
+    repo: Path, linked: Path, preview
+) -> None:
+    write(linked / "results" / "a.bin", b"\0" * 60 * KB)
+    write(add_worktree(repo, "other") / "results" / "config.json", 10)
+
+    text = "such as results/config.json in worktree other\n"
+    assert text in preview(repo).section(TITLE)
+
+
+def test_text_fits_a_single_file_too(repo: Path, linked: Path, preview) -> None:
+    write(linked / "top.bin", b"\0" * 60 * KB)
+
+    assert "a backup up to everything-else has that content" in preview(repo).out

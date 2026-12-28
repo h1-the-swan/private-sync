@@ -411,6 +411,23 @@ def test_move_that_brings_back_much_ignored_content_is_not_suggested(
     assert f"would bring back Ignored content, such as {directory}/" in result.out
 
 
+def test_move_that_brings_back_a_bare_repository_is_not_suggested(
+    tmp_path: Path, preview
+) -> None:
+    repo = make_repo(tmp_path / "repo", {".gitignore": "data/\n"})
+    for name in ("a", "b", "c"):
+        write_sparse(repo / "data" / name, 100)
+    # Its few small files alone wouldn't be a reason.
+    bare = repo / "data" / ".cache" / "clone.git"
+    git(repo, "init", "-q", "--bare", "--template=", str(bare))
+
+    result = preview(repo)
+
+    assert list(result.savings()) == ["never /data/"]
+    text = "would bring back Ignored content, such as data/.cache/clone.git"
+    assert text in result.section("Large content")
+
+
 def test_suggestions_for_files_of_git_lfs_that_only_the_history_has_otherwise(
     tmp_path: Path, check_savings, preview
 ) -> None:

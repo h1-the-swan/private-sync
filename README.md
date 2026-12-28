@@ -205,7 +205,8 @@ like gitignored ones. A bare repository has no main checkout, so its large files
 Any Cut-off before `extras` therefore drops the larger gitignored files of linked worktrees, such
 as the results of an experiment that you run in one. [`preview`](#preview) lists the worktrees
 that have some, and a [Rule](#rules) such as `everything-else /results/` keeps them in a smaller
-backup.
+backup. In every checkout, that Rule also moves the small or unsaved files in `results/` to this
+later Layer, so check first that there are none you want in the smallest backups.
 
 A tracked file behind a git filter, such as that of git-crypt, counts as modified as soon as its
 modification time changes. Only the filter could show whether its content did, and private-sync
@@ -267,8 +268,8 @@ Below the table, `preview` lists what deserves a look:
   directory is named as deep as it still holds most of the content, and only its files in that
   Layer are counted. `history` isn't listed.
 - **Linked worktrees with content in `extras`**, which any smaller Cut-off leaves out. Each is
-  listed with the directory that holds the most of it, and a line that would move that directory to
-  `everything-else`. The numbers show how much larger a backup gets with the line. A Rule applies
+  listed with its largest directory, named as deep as it still holds most of the content, and a
+  line that would move that directory to `everything-else`. The numbers show how much larger a backup gets with the line. A Rule applies
   to the same path in every checkout, so no line is suggested where it would move a file to a
   later Layer or override one of your Rules. The output then gives the reason.
 - **SQLite databases** that some Cut-offs leave out.

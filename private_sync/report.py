@@ -297,8 +297,8 @@ def _worktrees_with_extras(preview: Preview) -> list[str]:
         lines.append(f"  and {count(found.more, 'more worktree')}, {size} in all")
     if any(worktree.item.suggestions for worktree in found.worktrees):
         lines += [
-            f"With such a line, a backup up to {EVERYTHING_ELSE.name} has the "
-            "directory. The line applies",
+            f"With such a line, a backup up to {EVERYTHING_ELSE.name} has that "
+            "content. The line applies",
             "to every Checkout, and to files that are added later, whatever they are.",
         ]
         unseen = preview.plan.checkouts_not_looked_at
@@ -317,6 +317,11 @@ def _additions(item: LargeItem, suggestion: Suggestion) -> str:
         return f"{format_size(-saving.size)} (~{format_size(-saving.archive_size)})"
 
     *_, before_last, last = suggestion.savings
+    if not before_last.size:
+        return (
+            f"adds nothing at {before_last.cut_off}, because the history has the same "
+            "content of Git LFS"
+        )
     text = f"adds {amount(before_last)} at {before_last.cut_off}"
     checkouts = sum(
         any(content.layer == EXTRAS.name for content in contents)
