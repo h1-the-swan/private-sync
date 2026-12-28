@@ -101,7 +101,8 @@ class Backup(SavedRepository):
     `databases` are those that the Archive doesn't have, and `size` is that of the
     Archive. `outside_links` are the symlinks in it that lead outside the Project.
     `old_archives` is None unless the Target has a number to keep and this
-    Archive has no problems.
+    Archive has no problems. `free_space` is what the Target has left in bytes after all
+    this, or None if it doesn't say.
     """
 
     machine: str
@@ -113,6 +114,7 @@ class Backup(SavedRepository):
     nested: list[SavedNested]
     size: int = 0
     old_archives: OldArchives | None = None
+    free_space: int | None = None
     files: list[BackedUpFile] = field(default_factory=list)
     problems: list[tuple[CheckoutScan, Notice]] = field(default_factory=list)
     notes: list[tuple[CheckoutScan, Notice]] = field(default_factory=list)

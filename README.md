@@ -77,6 +77,7 @@ Project: /home/me/code/api (git repository)
 Checkouts: main checkout
 Archive: /mnt/usb/backups/laptop/code/api/api_2026-01-31T093000Z_extras.tar.gz.age
 Size: 69.7 MB (187.0 MB before compression)
+Free on the Target: 112.4 GB
 Layers: unsaved, history, small-private, everything-else, extras
 Ignored, and in no Layer: node_modules (1)
 ```
@@ -422,9 +423,10 @@ This writes one new Archive and changes nothing in the Project. Each Archive is 
 up to its Cut-off and needs no earlier one. The parts that a remote has to supply are named
 under [Saving Only Unpushed Commits](#saving-only-unpushed-commits) and
 [Nested Repositories and Submodules](#nested-repositories-and-submodules). At the end, `backup`
-prints the size, the Layers it left out, the databases that aren't in the Archive, the symlinks in
-it that lead outside the Project, notes such as the one on the repository around a plain directory,
-and any problems. `NOT-INCLUDED.md` in the Archive has the full lists.
+prints the size, the [free space](#free-space) on the Target, the Layers it left out, the
+databases that aren't in the Archive, the symlinks in it that lead outside the Project, notes such
+as the one on the repository around a plain directory, and any problems. `NOT-INCLUDED.md` in the
+Archive has the full lists.
 
 `--no-worktrees` leaves out the files of linked worktrees. `--multi-project` saves
 [every Project below a directory](#several-projects), each in an Archive of its own. If one
@@ -466,6 +468,23 @@ to the Target. With `--multi-project`, the limit applies to each Project.
 
 `preview` estimates the size of the history, while `backup` measures it, so the two can differ a
 little.
+
+### Free Space
+
+After each Archive, `backup` prints how much space is free on the Target. Before it writes one, it
+prints a warning to standard error if the Archive may not fit:
+
+```text
+private-sync: warning: the Archive of /home/me/code/api may not fit on the Target. Its estimated size is about 69.7 MB, and 41.0 MB are free. The backup goes on, because the estimate can be too high
+```
+
+The warning doesn't change the exit code. If the Target does get full, the run removes the
+unfinished Archive and stops with exit code 2. Old Archives that `keep` would delete still take
+up space at that point, because they go only after the new one is complete.
+
+With `--multi-project`, each Project is compared with the space that is free when its turn
+comes. If a Target doesn't report its free space, or doesn't answer within 10 seconds,
+`backup` says nothing about it. Some file systems don't take a quota into account.
 
 ### Deleting Old Archives
 

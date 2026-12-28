@@ -693,6 +693,7 @@ def render_backup(backup: Backup) -> str:
         f"Archive: {display_path(str(backup.path))}",
         f"Size: {format_size(backup.size)} ({format_size(backup.content_size)} before "
         "compression)",
+        *_free_space(backup),
         f"Layers: {', '.join(layer.name for layer in backup.layers)}",
     ]
     totals = {total.layer: total for total in plan.layer_totals()}
@@ -717,6 +718,12 @@ def render_backup(backup: Backup) -> str:
     )
     lines += old_archives_lines(backup.old_archives)
     return "\n".join(lines) + "\n"
+
+
+def _free_space(backup: Backup) -> list[str]:
+    if backup.free_space is None:
+        return []
+    return [f"Free on the Target: {format_size(backup.free_space)}"]
 
 
 def _saved_nested(backup: Backup) -> list[str]:

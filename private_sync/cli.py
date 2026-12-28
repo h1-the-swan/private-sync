@@ -19,7 +19,7 @@ from private_sync.archive_report import (
     render_restored_files,
     render_verification,
 )
-from private_sync.backup import BackupError, create_backup, prepare_target
+from private_sync.backup import BackupError, LowSpace, create_backup, prepare_target
 from private_sync.backup_record import Backup
 from private_sync.compare import compare_archive
 from private_sync.config import ConfigError, Target
@@ -47,7 +47,7 @@ from private_sync.paths import display_path, printable
 from private_sync.plan import plan_project
 from private_sync.preview import DEFAULT_LARGEST_TOP, DEFAULT_TOP, preview_plan
 from private_sync.project import Project
-from private_sync.quantities import parse_size
+from private_sync.quantities import format_size, parse_size
 from private_sync.repo_folder import RepoFolders, default_machine
 from private_sync.report import (
     old_archives_lines,
@@ -349,6 +349,15 @@ def _report_error(error: BaseException, start: str) -> None:
     _report(f"{details}{start}{_describe(error)}")
 
 
+def _warn_of_low_space(found: LowSpace) -> None:
+    _report(
+        f"warning: the Archive of {display_path(str(found.root))} may not fit on the "
+        f"Target. Its estimated size is about {format_size(found.estimate)}, and "
+        f"{format_size(found.free)} are free. The backup goes on, because the estimate "
+        "can be too high"
+    )
+
+
 def _save(
     args: argparse.Namespace,
     project: Path | Project,
@@ -363,6 +372,7 @@ def _save(
         cut_off=next(layer for layer in LAYERS if layer.name == args.through),
         include_worktrees=args.worktrees,
         max_size=args.max_size,
+        warn_of_low_space=_warn_of_low_space,
         before_finishing=signals.postpone,
         should_stop=lambda: signals.received is not None,
         folders=folders,

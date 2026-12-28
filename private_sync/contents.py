@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 from bisect import bisect_left
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from private_sync.checkout import CheckoutScan, ScannedFile
-from private_sync.layers import HISTORY
+from private_sync.layers import HISTORY, LAYERS, Layer
 from private_sync.sampling import Sample, sample_files
 
 
@@ -62,10 +63,23 @@ class CheckoutContents:
         return self.contents[start:end]
 
 
-def sample_contents(scans: list[CheckoutScan]) -> list[CheckoutContents]:
-    """Read parts of every file to copy. Returns one entry for each scan, in order."""
+def estimate_files_size(scans: list[CheckoutScan], layers: Collection[Layer]) -> int:
+    """The estimated size in an Archive of the files to copy in some Layers."""
+    return sum(
+        content.compressed_size
+        for checkout in sample_contents(scans, layers)
+        for content in checkout.contents
+    )
+
+
+def sample_contents(
+    scans: list[CheckoutScan], layers: Collection[Layer] = LAYERS
+) -> list[CheckoutContents]:
+    """Read parts of every file to copy in some Layers. Returns one entry for each scan,
+    in order."""
+    names = {layer.name for layer in layers} - {HISTORY.name}
     to_copy = [
-        [file for file in scan.files if file.assignment.layer != HISTORY.name]
+        [file for file in scan.files if file.assignment.layer in names]
         for scan in scans
     ]
     samples = iter(

@@ -25,10 +25,12 @@ from private_sync.backup_record import (
 )
 from private_sync.checkout import UNREADABLE, CheckoutScan, Notice, git_failure
 from private_sync.config import Target, load_target
+from private_sync.contents import estimate_files_size
 from private_sync.databases import databases_left_out
 from private_sync.encryption import check_encryption
 from private_sync.exclusive_run import AlreadyRunning, exclusive_run
 from private_sync.file_modes import usual_mode
+from private_sync.free_space import free_space
 from private_sync.git_crypt import (
     has_keys,
     not_saved_notice,
@@ -135,6 +137,7 @@ def create_backup(
     cut_off: Layer = LAYERS[-1],
     include_worktrees: bool = True,
     max_size: int | None = None,
+    warn_of_low_space: Callable[[LowSpace], None] = lambda _: None,
     before_finishing: Callable[[], None] = lambda: None,
     should_stop: Callable[[], bool] = lambda: False,
     folders: RepoFolders | None = None,
@@ -144,10 +147,11 @@ def create_backup(
     `target` is from `prepare_target`. Projects of the same run share `folders`.
 
     The Target is written to only once everything else is ready, and the content is
-    known to have at most `max_size` bytes. `before_finishing` is called just before the
-    Archive gets its name. After that, only a failing Target can stop it. Then old
-    Archives are deleted if the Target has a number to keep and this Archive has content
-    and no problems, for as long as `should_stop` returns False.
+    known to have at most `max_size` bytes. `warn_of_low_space` is called just before
+    that if the Archive may not fit, and the run goes on. `before_finishing` is called
+    just before the Archive gets its name. After that, only a failing Target can stop
+    it. Then old Archives are deleted if the Target has a number to keep and this
+    Archive has content and no problems, for as long as `should_stop` returns False.
 
     Raises BackupError, EncryptionError, ProjectError or RulesError if nothing was
     saved. Anything less is a problem in the result.
@@ -187,7 +191,10 @@ def create_backup(
             _check_size(plan, cut_off, max_size, saved)
             databases = databases_left_out(plan, cut_off)
             outside_links = find_outside_links(plan, cut_off)
+            low_space = _find_low_space(plan, cut_off, saved, folder, target)
             _check_directory(target)  # All this can take long enough to unmount it.
+            if low_space is not None:
+                warn_of_low_space(low_space)
             with writing_archive(
                 folder,
                 name,
@@ -237,6 +244,7 @@ def create_backup(
         raise BackupError(str(exc)) from exc
     except OSError as exc:
         raise BackupError(f"can't write the Archive: {exc}") from exc
+    backup.free_space = free_space(backup.path.parent, target.path)
     return backup
 
 
@@ -263,14 +271,9 @@ def _check_size(
         return
     size = files_size(plan, cut_off)
     includes = ""
-    includes_history = HISTORY in layers_through(cut_off)
     repositories = [it for it in (plan, *plan.nested) if it.project.is_repository]
-    if includes_history and repositories:
-        # That of a repository that git can't use is known from the start.
-        history = sum(
-            it.history_size or 0 for it in repositories if it.git_error is not None
-        )
-        history += sum(directory_size(it.files) for it in saved if it.files)
+    if HISTORY in layers_through(cut_off) and repositories:
+        history = _known_history_size(plan, cut_off, saved)
         if saved:
             history += plan.lfs_size(cut_off)
         size += history
@@ -284,6 +287,55 @@ def _check_size(
             f"is {format_size(max_size)} ({max_size:,} bytes). `private-sync preview` "
             "shows what is large, and the size at every Cut-off"
         )
+
+
+def _known_history_size(
+    plan: Plan, cut_off: Layer, saved: Sequence[_SavedHistory]
+) -> int:
+    """The bytes that are saved of git, without what Git LFS keeps."""
+    if HISTORY not in layers_through(cut_off):
+        return 0
+    # That of a repository that git can't use is known from the start.
+    size = sum(
+        it.history_size or 0 for it in (plan, *plan.nested) if it.git_error is not None
+    )
+    return size + sum(directory_size(it.files) for it in saved if it.files)
+
+
+@dataclass(frozen=True)
+class LowSpace:
+    """An Archive of the Project at `root` that may not fit on the Target. Both sizes
+    are in bytes, and `estimate` is that of the Archive."""
+
+    root: Path
+    estimate: int
+    free: int
+
+
+def _find_low_space(
+    plan: Plan,
+    cut_off: Layer,
+    saved: Sequence[_SavedHistory],
+    folder: Path,
+    target: Target,
+) -> LowSpace | None:
+    """Compare the free space with an estimate, if the content might not fit.
+
+    An estimate reads parts of every file, so there is none if the content would fit
+    even without compression.
+    """
+    free = free_space(folder, target.path)
+    if free is None:
+        return None
+    history = _known_history_size(plan, cut_off, saved)
+    if files_size(plan, cut_off) + history + plan.lfs_size(cut_off) <= free:
+        return None
+    # What git stores is compressed already.
+    estimate = history + estimate_files_size(plan.checkouts, layers_through(cut_off))
+    for lfs in plan.all_lfs:
+        lfs.sample()
+        estimate += lfs.compressed_size(lfs.to_save(cut_off))
+    return LowSpace(plan.project.root, estimate, free) if estimate > free else None
 
 
 @dataclass
