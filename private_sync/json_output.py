@@ -50,6 +50,7 @@ from private_sync.layers import (
     layers_from,
 )
 from private_sync.only_here import OnlyHere
+from private_sync.outside_links import LinkedPlace
 from private_sync.paths import portable_path
 from private_sync.plan import Plan
 from private_sync.preview import VERY_LARGE_HISTORY, Preview
@@ -315,6 +316,7 @@ def _preview(preview: Preview) -> dict:
         "worktrees_with_extras": _worktrees_with_extras(preview.worktrees_with_extras),
         "databases": _databases(preview.databases, top),
         "databases_partly_searched": _partly_searched(preview.databases, top),
+        "outside_links": _outside_links(preview.outside_links, top),
         "ignored": _ignored(plan, top),
     }
 
@@ -680,6 +682,25 @@ def _partly_searched(databases: Databases, top: int) -> dict:
         lambda entry: {
             "path": portable_path(entry[0]),
             "checkouts": _checkout_names(entry[1], top),
+        },
+    )
+
+
+def _outside_links(places: list[LinkedPlace], top: int) -> dict:
+    return _cut(
+        places,
+        top,
+        lambda place: {
+            "path": portable_path(place.path),
+            "links": _cut(
+                place.links,
+                top,
+                lambda link: {
+                    "checkout": _checkout_name(link.scan.worktree),
+                    "path": portable_path(link.path),
+                    "leads_to": portable_path(link.leads_to),
+                },
+            ),
         },
     )
 

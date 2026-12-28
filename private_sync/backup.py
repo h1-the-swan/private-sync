@@ -58,6 +58,7 @@ from private_sync.object_files import (
     object_directories,
 )
 from private_sync.old_archives import delete_old_archives
+from private_sync.outside_links import find_outside_links
 from private_sync.parallel import in_parallel
 from private_sync.paths import display_path
 from private_sync.plan import Plan, plan_project
@@ -185,6 +186,7 @@ def create_backup(
             )
             _check_size(plan, cut_off, max_size, saved)
             databases = databases_left_out(plan, cut_off)
+            outside_links = find_outside_links(plan, cut_off)
             _check_directory(target)  # All this can take long enough to unmount it.
             with writing_archive(
                 folder,
@@ -201,6 +203,7 @@ def create_backup(
                     path=writer.path,
                     created=writer.created,
                     databases=databases,
+                    outside_links=outside_links,
                     git=saved[0].record,
                     nested=[
                         SavedNested(

@@ -199,6 +199,7 @@
         "worktrees_with_extras",
         "databases",
         "databases_partly_searched",
+        "outside_links",
         "ignored"
       ],
       "properties": {
@@ -415,6 +416,26 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/partly_searched"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "outside_links": {
+          "description": "Symlinks in any Layer that lead outside the Project, by the place they lead to, those places with the most symlinks first. A backup saves only the link. Nothing outside is looked at, so what a symlink leads to may also be missing. Symlinks that are Ignored aren't listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/linked_place"
               }
             },
             "omitted": {
@@ -2217,6 +2238,64 @@
         },
         "checkouts": {
           "$ref": "#/$defs/checkout_names"
+        }
+      }
+    },
+    "linked_place": {
+      "description": "A place outside the Project that symlinks lead to",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "links"
+      ],
+      "properties": {
+        "path": {
+          "description": "Absolute. If symlinks lead to several things in the same directory, it is that directory",
+          "$ref": "#/$defs/path"
+        },
+        "links": {
+          "description": "Sorted by path, and then by Checkout",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/outside_link"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        }
+      }
+    },
+    "outside_link": {
+      "description": "A symlink",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "path",
+        "leads_to"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "path": {
+          "description": "Relative to the Checkout",
+          "$ref": "#/$defs/path"
+        },
+        "leads_to": {
+          "description": "Absolute, after any other symlinks in the Project on the way",
+          "$ref": "#/$defs/path"
         }
       }
     },

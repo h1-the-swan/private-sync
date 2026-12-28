@@ -16,7 +16,7 @@ from private_sync.errors import (
     CodedError,
     path_error_code,
 )
-from private_sync.paths import display_path
+from private_sync.paths import absolute_path, display_path
 from private_sync.project import Project, combine_projects, resolve_project
 from private_sync.stop_signals import Stopped, StopSignals, stop_signals
 
@@ -113,7 +113,10 @@ def find_projects(directory: Path) -> FoundProjects:
             starts += beside.repos
             unreadable += beside.unreadable
 
-    found = [FoundProject(project.root, project) for project in _unique(projects)]
+    unique = _unique(projects)
+    for project in unique:
+        project.named.append(absolute_path(directory))
+    found = [FoundProject(project.root, project) for project in unique]
     result = FoundProjects(
         source,
         sorted(

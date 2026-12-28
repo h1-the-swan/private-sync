@@ -22,6 +22,7 @@ from private_sync.large_items import (
 )
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.only_here import OnlyHere, find_only_here
+from private_sync.outside_links import LinkedPlace, find_outside_links
 from private_sync.plan import Plan
 from private_sync.rule_checks import RuleWarning, check_rules
 
@@ -63,6 +64,7 @@ class Preview:
     largest: list[LargestOfLayer]
     worktrees_with_extras: WorktreesWithExtras
     databases: Databases
+    outside_links: list[LinkedPlace]
     rule_warnings: list[RuleWarning]
     top: int
     only_here: OnlyHere | None = None
@@ -129,6 +131,7 @@ def preview_plan(plan: Plan, *, top: int | None = None) -> Preview:
         find_largest(contents, sizes, largest_top),
         with_extras,
         find_databases(contents, separate),
+        find_outside_links(plan),
         check_rules(plan, separate),
         top,
         find_only_here(plan),

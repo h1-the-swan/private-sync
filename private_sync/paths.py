@@ -6,8 +6,22 @@ import os
 import re
 import shlex
 from collections.abc import Sequence
+from contextlib import suppress
+from pathlib import Path
 
 _ESCAPES = {ord('"'): '\\"', ord("\\"): "\\\\", ord("\n"): "\\n", ord("\t"): "\\t"}
+
+
+def absolute_path(path: Path) -> Path:
+    """The path from the top, with the symlinks that the user came through."""
+    if path.is_absolute():
+        return path
+    # A shell says here how the user got to the current directory.
+    here = os.environ.get("PWD", "")
+    with suppress(OSError):
+        if os.path.isabs(here) and os.path.samefile(here, "."):
+            return Path(here) / path
+    return Path.cwd() / path
 
 
 def quote_path(path: str) -> str:

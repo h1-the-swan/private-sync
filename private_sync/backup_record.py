@@ -16,6 +16,7 @@ from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import GitRecord
 from private_sync.layers import HISTORY, LAYERS, Layer, layers_through
 from private_sync.old_archives import OldArchives
+from private_sync.outside_links import LinkedPlace
 from private_sync.plan import NestedPlan, Plan
 from private_sync.saved_state import BUNDLE
 
@@ -98,7 +99,8 @@ class Backup(SavedRepository):
     `problems` and `notes` are about single Checkouts and their files, or nested
     repositories, and come in addition to those of the Project in `plan`.
     `databases` are those that the Archive doesn't have, and `size` is that of the
-    Archive. `old_archives` is None unless the Target has a number to keep and this
+    Archive. `outside_links` are the symlinks in it that lead outside the Project.
+    `old_archives` is None unless the Target has a number to keep and this
     Archive has no problems.
     """
 
@@ -107,6 +109,7 @@ class Backup(SavedRepository):
     path: Path
     created: datetime
     databases: Databases
+    outside_links: list[LinkedPlace]
     nested: list[SavedNested]
     size: int = 0
     old_archives: OldArchives | None = None

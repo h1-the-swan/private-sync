@@ -285,6 +285,10 @@ Below the table, `preview` lists what deserves a look:
   to the same path in every checkout, so no line is suggested where it would move a file to a
   later Layer or override one of your Rules. The output then gives the reason.
 - **SQLite databases** that some Cut-offs leave out.
+- **Symlinks that lead outside the Project**, grouped by the place they lead to. A backup saves
+  only the symlink, so back up that data in another way if you need it. private-sync doesn't look
+  at the place, which may be on a slow or disconnected drive, so a symlink whose target is missing
+  is listed too. At most 10 places are shown.
 - **Warnings**, such as a history over 500 MB or a Rule without an effect.
 - **Problems** that would leave a backup incomplete: a file that can't be read, a file name that
   `restore` has to refuse, a repository that git can't use, or a linked worktree whose files
@@ -293,8 +297,8 @@ Below the table, `preview` lists what deserves a look:
   and can find further damage.
 
 `--top N` sets how many entries of large content are shown, and how many of the largest in each
-Layer. It also applies to the branches, the linked worktrees, the nested repositories and the
-databases of each group.
+Layer. It also applies to the branches, the linked worktrees, the nested repositories, the
+databases of each group and the places outside that symlinks lead to.
 
 `--no-worktrees` leaves out the files of linked worktrees. Their commits and staged content
 remain, because they are part of the history.
@@ -413,8 +417,9 @@ This writes one new Archive and changes nothing in the Project. Each Archive is 
 up to its Cut-off and needs no earlier one. The parts that a remote has to supply are named
 under [Saving Only Unpushed Commits](#saving-only-unpushed-commits) and
 [Nested Repositories and Submodules](#nested-repositories-and-submodules). At the end, `backup`
-prints the size, the Layers it left out, the databases that aren't in the Archive, and any
-problems. `NOT-INCLUDED.md` in the Archive has the full lists.
+prints the size, the Layers it left out, the databases that aren't in the Archive, the symlinks in
+it that lead outside the Project, and any problems. `NOT-INCLUDED.md` in the Archive has the full
+lists.
 
 `--no-worktrees` leaves out the files of linked worktrees. `--multi-project` saves
 [every Project below a directory](#several-projects), each in an Archive of its own. If one
@@ -879,7 +884,10 @@ saved:
   separate files, and setuid and setgid bits are dropped
 
 Symlinks are saved as links and never followed, so content they lead to outside the Project
-isn't saved.
+isn't saved. `preview`, `backup` and `NOT-INCLUDED.md` list the symlinks that lead there, apart
+from Ignored ones. Another checkout of the Project and its git directory count as inside. A path
+that gets back into the Project through a symlink elsewhere counts as outside, unless you named
+the Project by that path or the symlink is on the way to your home directory.
 
 ## Sharing a Project
 
@@ -955,6 +963,7 @@ To help a user choose what to back up:
 1. **Look at the Project.** Check `has_problems`, then `cut_offs` for the size of each possible
    backup, `large_items` for what makes it large, `largest_by_layer` for what each Layer mostly
    holds, and `worktrees_with_extras` and `databases` for data that a smaller backup leaves out.
+   `outside_links` has symlinks to data outside the Project, which no backup of it saves.
    `only_here` has the branches with commits on no remote, the stashes, and the number of commits
    that no backup saves because only a reflog has them.
 
@@ -1043,7 +1052,8 @@ the old files and the hidden `.private-sync` directory by hand.
 
 With `--multi-project`, the exit code is the highest of all Projects, so 2 means that at least
 one wasn't saved. A wrong command line also gives 2. Warnings, and notes such as a database that
-the Cut-off leaves out or a file deleted before it could be copied, don't change the exit code.
+the Cut-off leaves out, a symlink that leads outside the Project or a file deleted before it could
+be copied, don't change the exit code.
 
 ## Known Limits
 

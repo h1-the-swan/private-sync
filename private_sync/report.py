@@ -23,6 +23,7 @@ from private_sync.layers import (
 )
 from private_sync.old_archives import OldArchives
 from private_sync.only_here import OnlyHere
+from private_sync.outside_links import LinkedPlace
 from private_sync.paths import display_path, printable
 from private_sync.plan import NestedPlan, Plan
 from private_sync.preview import Preview
@@ -32,6 +33,9 @@ from private_sync.user_directories import config_file
 
 _MAX_DATABASES = 10
 _MAX_IGNORED = 10
+_MAX_LINKED_PLACES = 10
+# For each place that they lead to.
+_MAX_LINKS = 3
 _MAX_NOTICES = 20
 # With more paths than this, only the first is named.
 _MAX_NOTICES_ALIKE = 5
@@ -49,6 +53,7 @@ def render_preview(preview: Preview) -> str:
     lines += _worktrees_with_extras(preview)
     lines += _nested(plan, preview.top)
     lines += _databases(preview.databases, preview.top)
+    lines += _outside_links(preview.outside_links, preview.top)
     lines += _ignored([path for scan in plan.checkouts for path in scan.ignored])
     lines += _notices("Notes", project.notes, plan.checkout_notes)
     lines += _notices(
@@ -75,6 +80,10 @@ def render_short_preview(preview: Preview) -> str:
         (len(plan.project.notes) + len(plan.checkout_notes), "note"),
     ]
     counts = [count(number, noun) for number, noun in others if number]
+    links = sum(len(place.links) for place in preview.outside_links)
+    if links:
+        verb = "leads" if links == 1 else "lead"
+        counts.append(f"{count(links, 'symlink')} that {verb} outside")
     if counts:
         lines.append(f"Not shown here: {', '.join(counts)}")
     lines += _notices(
@@ -520,6 +529,34 @@ def _partly_searched(databases: Databases) -> list[str]:
     ]
 
 
+def _outside_links(
+    places: list[LinkedPlace], limit: int, all_listed_in: str | None = None
+) -> list[str]:
+    """The symlinks that lead outside, by the place they lead to."""
+    if not places:
+        return []
+    lines = ["", "Symlinks that lead outside the Project, where nothing is saved:"]
+    for place in places[:limit]:
+        links = list(place.checkouts_by_path().items())
+        names = ", ".join(_link(path, scans) for path, scans in links[:_MAX_LINKS])
+        more = len(links) - _MAX_LINKS
+        names += f" and {more:,} more" if more > 0 else ""
+        lines.append(f"  {display_path(place.path)}: {names}")
+    more = places[limit:]
+    if more:
+        links = count(sum(len(place.links) for place in more), "symlink")
+        where = f", all listed in {all_listed_in}" if all_listed_in else ""
+        lines.append(f"  and {count(len(more), 'more place')}, with {links}{where}")
+    return lines
+
+
+def _link(path: str, scans: list[CheckoutScan]) -> str:
+    name, worktree = display_path(path), scans[0].worktree
+    if len(scans) == 1 and worktree is not None:
+        return f"{name} in worktree {display_path(worktree)}"
+    return name + _in_checkouts(len(scans))
+
+
 def _ignored(ignored: list[IgnoredPath]) -> list[str]:
     if not ignored:
         return []
@@ -668,8 +705,9 @@ def render_backup(backup: Backup) -> str:
     if ignored:
         lines.append(_ignored_by_rule(ignored))
     lines += _databases_left_out(backup.databases)
-    # Problems come last, where they are seen first.
     document = f"{NOT_INCLUDED} in the Archive"
+    lines += _outside_links(backup.outside_links, _MAX_LINKED_PLACES, document)
+    # Problems come last, where they are seen first.
     lines += _notices("Notes", project.notes, backup.notes, document)
     lines += _notices(
         "Problems, which leave the Archive incomplete",

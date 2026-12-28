@@ -181,6 +181,11 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - SQLite files are recognised by signature and never opened as databases, because that can
   create files beside them. `find_databases` searches only part of an Ignored directory, so
   that a large `node_modules` stays cheap.
+- `find_outside_links` in `outside_links.py` reads symlinks only inside the Project, also Ignored
+  ones that a saved one leads through. Nothing outside may be touched, not even with `lstat`,
+  because a dead mount would hang the run. The exceptions are the paths in `Project.named` and
+  the home directory, which are in use anyway. `backup` passes the Cut-off, so that only symlinks
+  in the Archive count.
 
 ### JSON output (`json_output.py`, `file_facts.py`)
 

@@ -14,7 +14,7 @@ from private_sync.checkout import GIT_FAILED, Notice
 from private_sync.discovery import is_git_directory, is_repo
 from private_sync.errors import GIT_NOT_FOUND, CodedError, path_error_code
 from private_sync.git_status import GitError, run_git
-from private_sync.paths import display_path
+from private_sync.paths import absolute_path, display_path
 from private_sync.rules import RULES_FILE_NAME
 
 MOVED_WORKTREE = "moved-worktree"
@@ -61,6 +61,8 @@ class Project:
 
     `git_error` is set if git can't use the repository. The other values are then from
     looking at its files.
+
+    `named` are paths that the user gave and that led here, absolute and not resolved.
     """
 
     root: Path
@@ -71,6 +73,7 @@ class Project:
     problems: list[Notice] = field(default_factory=list)
     notes: list[Notice] = field(default_factory=list)
     git_error: GitError | None = None
+    named: list[Path] = field(default_factory=list, compare=False)
 
     @property
     def is_repository(self) -> bool:
@@ -111,6 +114,12 @@ def resolve_project(path: Path) -> Project:
     Checkout. If git rejects the `.git` of `path`, the result says why. Raises
     ProjectError if `path` can't be read, or if it needs git and git can't be run.
     """
+    project = _resolve_project(path)
+    project.named.append(absolute_path(path))
+    return project
+
+
+def _resolve_project(path: Path) -> Project:
     try:
         start = path.resolve(strict=True)
         next(start.iterdir(), None)
@@ -141,6 +150,7 @@ def combine_projects(projects: Sequence[Project]) -> Project:
     for project in projects:
         if project is combined:
             continue
+        combined.named += project.named
         for notice in project.problems:
             if notice not in combined.problems:
                 combined.problems.append(notice)

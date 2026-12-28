@@ -731,9 +731,30 @@ def not_included_document(backup: Backup) -> str:
             "",
             *ignored,
         ]
+    lines += _outside_links(backup)
     lines += _notices("Problems", backup.plan.problems, backup.problems)
     lines += _notices("Notes", project.notes, backup.notes)
     return _document(lines)
+
+
+def _outside_links(backup: Backup) -> list[str]:
+    if not backup.outside_links:
+        return []
+    lines = [
+        "",
+        "## Symlinks that lead outside the Project",
+        "",
+        "The Archive has these symlinks, but nothing of what they lead to. They are "
+        "grouped by the place, which wasn't looked at, so it may also be missing.",
+        "",
+    ]
+    for place in backup.outside_links:
+        lines.append(f"    {display_path(place.path)}")
+        lines += [
+            f"      {_place(link.scan, link.path)} -> {display_path(link.leads_to)}"
+            for link in place.links
+        ]
+    return lines
 
 
 def _nested_left_out(backup: Backup) -> list[str]:
