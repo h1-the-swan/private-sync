@@ -270,7 +270,7 @@ Below the table, `preview` lists what deserves a look:
   and can find further damage.
 
 `--top N` sets how many entries of large content are shown, and how many of the largest in each
-Layer. It also applies to the databases of each group.
+Layer. It also applies to the nested repositories and to the databases of each group.
 
 `--no-worktrees` leaves out the files of linked worktrees. Their commits and staged content
 remain, because they are part of the history.

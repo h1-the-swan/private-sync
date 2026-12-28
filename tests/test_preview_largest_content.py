@@ -82,10 +82,13 @@ def test_top_sets_the_length_of_the_list_and_the_rest_is_counted(
         "a/: 3.0 KB in 3 files",
         "b/c/3: 3.0 KB",
     ]
-    assert by_default == [*in_order[:3], "and 3 more, 10.0 KB in all"]
-    assert longer == [*in_order[:5], "and 1 more, 3.0 KB in all"]
+    assert by_default == [
+        *in_order[:3],
+        "and 3 more files or directories, 10.0 KB in all",
+    ]
+    assert longer == [*in_order[:5], "and 1 more file or directory, 3.0 KB in all"]
     assert all_of_it == in_order
-    assert nothing == ["and 6 more, 36.0 KB in all"]
+    assert nothing == ["and 6 more files or directories, 36.0 KB in all"]
 
 
 def test_only_the_content_in_the_layer_itself_is_counted(

@@ -275,7 +275,9 @@ def _largest_content(preview: Preview) -> list[str]:
             lines.append(f"    {name}: {format_size(item.size)}{files}")
         if of_layer.more:
             size = format_size(of_layer.more_size)
-            lines.append(f"    and {of_layer.more:,} more, {size} in all")
+            one = of_layer.more == 1
+            which = "file or directory" if one else "files or directories"
+            lines.append(f"    and {of_layer.more:,} more {which}, {size} in all")
     return lines
 
 
