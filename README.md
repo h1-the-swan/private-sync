@@ -185,7 +185,8 @@ doesn't know is an error.
 A **Project** is a git repository with its whole history and all its linked worktrees. You can
 name any of its checkouts, or a bare repository, and get the same Project. A directory without a
 `.git` of its own can be a Project too. It is then a plain directory, even if it lies inside a
-repository.
+repository. Only its files are saved then, and a [note](#preview) says so if the repository has
+history of them.
 
 private-sync sorts the content of a Project into **Layers**, starting with what would be hardest
 to replace:
@@ -289,6 +290,10 @@ Below the table, `preview` lists what deserves a look:
   only the symlink, so back up that data in another way if you need it. private-sync doesn't look
   at the place, which may be on a slow or disconnected drive, so a symlink whose target is missing
   is listed too. At most 10 places are shown.
+- **The repository around a plain directory**, as a note, if it has tracked files there or commits
+  that touch the directory. A backup of the directory doesn't have that history. The note counts the
+  commits on no remote that change files in the directory. Back up the repository to save them. If
+  git can't use the repository, there is no note.
 - **Warnings**, such as a history over 500 MB or a Rule without an effect.
 - **Problems** that would leave a backup incomplete: a file that can't be read, a file name that
   `restore` has to refuse, a repository that git can't use, or a linked worktree whose files
@@ -418,8 +423,8 @@ up to its Cut-off and needs no earlier one. The parts that a remote has to suppl
 under [Saving Only Unpushed Commits](#saving-only-unpushed-commits) and
 [Nested Repositories and Submodules](#nested-repositories-and-submodules). At the end, `backup`
 prints the size, the Layers it left out, the databases that aren't in the Archive, the symlinks in
-it that lead outside the Project, and any problems. `NOT-INCLUDED.md` in the Archive has the full
-lists.
+it that lead outside the Project, notes such as the one on the repository around a plain directory,
+and any problems. `NOT-INCLUDED.md` in the Archive has the full lists.
 
 `--no-worktrees` leaves out the files of linked worktrees. `--multi-project` saves
 [every Project below a directory](#several-projects), each in an Archive of its own. If one
@@ -872,6 +877,7 @@ A restored submodule has its git directory in its own directory. git accepts tha
 saved:
 
 - Layers after the Cut-off, content with a built-in ignore, and what a `never` Rule matches
+- the history of a plain directory in a repository around it
 - what nested repositories have on a remote, and the same for a Project that is set to
   [save only unpushed commits](#saving-only-unpushed-commits)
 - commits that only a reflog leads to, such as those of a deleted branch, and the reflogs
@@ -1052,8 +1058,8 @@ the old files and the hidden `.private-sync` directory by hand.
 
 With `--multi-project`, the exit code is the highest of all Projects, so 2 means that at least
 one wasn't saved. A wrong command line also gives 2. Warnings, and notes such as a database that
-the Cut-off leaves out, a symlink that leads outside the Project or a file deleted before it could
-be copied, don't change the exit code.
+the Cut-off leaves out, a symlink that leads outside the Project, a repository around a plain
+directory or a file deleted before it could be copied, don't change the exit code.
 
 ## Known Limits
 

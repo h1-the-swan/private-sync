@@ -39,6 +39,17 @@ class HistoryForm(StrEnum):
     GIT_DIRECTORY = "git-directory"
 
 
+# Options of `git rev-list` for the Unpushed Commits.
+TIPS_ON_NO_REMOTE = (
+    "--branches",
+    "--tags",
+    # Without its refs, --all stands for the HEAD of every Checkout.
+    "--exclude=refs/*",
+    "--all",
+    "--not",
+    "--remotes",
+)
+
 _ONLY_UNPUSHED = (HistoryForm.UNPUSHED_COMMITS, HistoryForm.UNPUSHED_OBJECTS)
 
 
@@ -68,13 +79,7 @@ def count_unpushed_commits(git_directory: Path) -> int:
         "--no-replace-objects",
         "rev-list",
         "--count",
-        "--branches",
-        "--tags",
-        # Without its refs, --all stands for the HEAD of every Checkout.
-        "--exclude=refs/*",
-        "--all",
-        "--not",
-        "--remotes",
+        *TIPS_ON_NO_REMOTE,
     )
     return int(count)
 

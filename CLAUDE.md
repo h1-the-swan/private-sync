@@ -513,9 +513,16 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - What git prints on failure can quote its config. `run_git` puts it in a `GitError` only
   after `hide_credentials`.
 - A directory counts as a git repository only when `<directory>/.git` exists (`is_repo` in
-  `discovery.py`). A plain directory inside some parent repository (a dotfiles repo at
-  `$HOME`, say) is treated as a plain directory, with no warning. A `.git` that git rejects
-  makes `run_git` raise `GitError`, which must be reported as a problem.
+  `discovery.py`). A plain directory inside some parent repository is treated as a plain
+  directory, and its history is only noted (`find_surrounding_repository` in
+  `surrounding_repository.py`). There is no note if the repository has no tracked files in the
+  directory and no commit that touches it, as with a dotfiles repository at `$HOME`. The note
+  never changes the plan or the exit code, and there is none if git can't tell, since that
+  repository isn't part of the Project. Any other `.git` that git rejects makes `run_git` raise
+  `GitError`, which must be reported as a problem.
+- git expands a sparse index as it reads it if there are files outside of the sparse checkout, or
+  if a command names a path there, even with `ls-files --sparse`. That can write tree objects.
+  `_has_tracked_files` in `surrounding_repository.py` avoids both.
 - Run git through `run_git`. It passes `--no-optional-locks` so `git status` doesn't write
   the index, turns off `core.fsmonitor`, whose daemon or hook can write into `.git`, and
   blocks every transport, because a partial clone fetches missing objects on demand. It

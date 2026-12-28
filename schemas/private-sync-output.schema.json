@@ -2417,6 +2417,10 @@
           "description": "A bare repository in a directory with a built-in ignore isn't saved"
         },
         {
+          "const": "inside-repository",
+          "description": "The Project is a plain directory inside a git repository that has history of it. That history isn't saved. The message says how many commits on no remote change files in the directory"
+        },
+        {
           "const": "moved-worktree",
           "description": "A linked worktree was moved without telling git"
         },

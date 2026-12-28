@@ -50,6 +50,7 @@ from private_sync.project import (
     combine_projects,
     resolve_project,
 )
+from private_sync.quantities import count
 from private_sync.rules import RULES_FILE_NAME, Rules, load_rules
 from private_sync.saved_state import (
     GIT_STATE,
@@ -58,6 +59,7 @@ from private_sync.saved_state import (
     checkout_directory,
     git_directories,
 )
+from private_sync.surrounding_repository import find_surrounding_repository
 from private_sync.user_directories import config_file
 
 MISSING_WORKTREE = "missing-worktree"
@@ -68,6 +70,7 @@ ONLY_UNPUSHED = "only-unpushed-commits"
 SETTING_UNUSED = "setting-without-effect"
 OUTSIDE_PROJECT = "nested-checkout-outside"
 NOTHING_TO_SAVE = "nothing-to-save"
+INSIDE_REPOSITORY = "inside-repository"
 
 
 @dataclass(frozen=True)
@@ -276,6 +279,7 @@ def plan_project(
     plan.only_unpushed = _only_unpushed(project)
     _add_history(plan, git_errors)
     _add_note_on_history(plan)
+    _add_note_on_surrounding_repository(project)
     found: list[tuple[CheckoutScan, NestedCheckout]] = []
     for checkout in project.checkouts:
         if checkout.worktree is not None and not include_worktrees:
@@ -553,6 +557,30 @@ def _add_note_on_history(plan: Plan) -> None:
     }.get(form, "git can't use the repository")
     message = f"`only_unpushed_commits` has no effect, because {reason}"
     _add_note(plan.project, Notice(SETTING_UNUSED, "", message))
+
+
+def _add_note_on_surrounding_repository(project: Project) -> None:
+    """Say that a plain directory has history elsewhere, which isn't saved with it."""
+    if project.is_repository:
+        return
+    around = find_surrounding_repository(project.root)
+    if around is None:
+        return
+    number, them = around.unpushed_commits, "them"
+    if number is None:
+        commits = (
+            "git can't count the commits on no remote that change files in the folder"
+        )
+    else:
+        verb = "changes" if number == 1 else "change"
+        commits = f"{count(number, 'commit')} on no remote {verb} files in the folder"
+        them = {0: "its history", 1: "that commit"}.get(number, "them")
+    message = (
+        "this folder is part of the git repository in "
+        f"{display_path(str(around.path))}, whose history isn't saved with it. "
+        f"{commits[0].upper()}{commits[1:]}. Back up the repository to save {them}"
+    )
+    _add_note(project, Notice(INSIDE_REPOSITORY, "", message))
 
 
 def _add_note(project: Project, note: Notice) -> None:
