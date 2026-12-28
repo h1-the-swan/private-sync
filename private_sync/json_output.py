@@ -32,7 +32,13 @@ from private_sync.git_status import (
     hide_credentials,
     remote_urls,
 )
-from private_sync.large_items import LargeItem, LargestOfLayer, Suggestion, Withheld
+from private_sync.large_items import (
+    LargeItem,
+    LargestOfLayer,
+    Suggestion,
+    Withheld,
+    WorktreesWithExtras,
+)
 from private_sync.layers import (
     ASSIGNMENT_RULES_VERSION,
     HISTORY,
@@ -302,6 +308,7 @@ def _preview(preview: Preview) -> dict:
         "top": top,
         "large_items": _large_items(preview),
         "largest_by_layer": [_largest(it, top) for it in preview.largest],
+        "worktrees_with_extras": _worktrees_with_extras(preview.worktrees_with_extras),
         "databases": _databases(preview.databases, top),
         "databases_partly_searched": _partly_searched(preview.databases, top),
         "ignored": _ignored(plan, top),
@@ -495,6 +502,27 @@ def _largest(of_layer: LargestOfLayer, top: int) -> dict:
             for item in of_layer.items
         ],
         "omitted": {"count": of_layer.more, "size": of_layer.more_size},
+    }
+
+
+def _worktrees_with_extras(found: WorktreesWithExtras) -> dict:
+    return {
+        "items": [
+            {
+                "checkout": _checkout_name(worktree.scan.worktree),
+                "files": worktree.files,
+                "size": worktree.size,
+                "largest": {
+                    "path": portable_path(worktree.item.path),
+                    "files": worktree.largest_files,
+                    "size": worktree.largest_size,
+                },
+                "suggestions": [_suggestion(it) for it in worktree.item.suggestions],
+                "withheld": [_withheld(it) for it in worktree.item.withheld],
+            }
+            for worktree in found.worktrees
+        ],
+        "omitted": {"count": found.more, "size": found.more_size},
     }
 
 

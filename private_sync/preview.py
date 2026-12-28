@@ -12,10 +12,13 @@ from private_sync.history import HistoryForm, estimate_history_size, history_for
 from private_sync.large_items import (
     LargeItem,
     LargestOfLayer,
+    WorktreesWithExtras,
     add_suggestions,
     find_large_items,
     find_largest,
+    find_worktrees_with_extras,
     sizes_by_path,
+    suggest_everything_else,
 )
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.plan import Plan
@@ -56,6 +59,7 @@ class Preview:
     large_items: list[LargeItem]
     more_large_items: list[LargeItem]
     largest: list[LargestOfLayer]
+    worktrees_with_extras: WorktreesWithExtras
     databases: Databases
     rule_warnings: list[RuleWarning]
     top: int
@@ -108,12 +112,19 @@ def preview_plan(plan: Plan, *, top: int | None = None) -> Preview:
     separate = {str(path) for path in plan.project.separate_directories}
     for item in items[:top]:
         add_suggestions(item, contents, plan.rules, separate, plan.nested, plan.all_lfs)
+    with_extras = find_worktrees_with_extras(contents, top)
+    # Worktrees can share an item.
+    for item in {it.item.path: it.item for it in with_extras.worktrees}.values():
+        suggest_everything_else(
+            item, contents, plan.rules, separate, plan.nested, plan.all_lfs
+        )
     preview = Preview(
         plan,
         contents,
         items[:top],
         items[top:],
         find_largest(contents, sizes, largest_top),
+        with_extras,
         find_databases(contents, separate),
         check_rules(plan, separate),
         top,

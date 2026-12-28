@@ -12,6 +12,7 @@ from private_sync.databases import SEARCH_LIMIT, Databases
 from private_sync.explain import Explanation
 from private_sync.large_items import LEAVE_OUT, LargeItem, Saving, Suggestion
 from private_sync.layers import (
+    EVERYTHING_ELSE,
     EXTRAS,
     HISTORY,
     LAYERS,
@@ -43,6 +44,7 @@ def render_preview(preview: Preview) -> str:
     lines += _warnings(preview)
     lines += _large_content(preview)
     lines += _largest_content(preview)
+    lines += _worktrees_with_extras(preview)
     lines += _nested(plan, preview.top)
     lines += _databases(preview.databases, preview.top)
     lines += _ignored([path for scan in plan.checkouts for path in scan.ignored])
@@ -261,6 +263,73 @@ def _large_content(preview: Preview) -> list[str]:
                 "which may hold unsaved content."
             )
     return lines
+
+
+def _worktrees_with_extras(preview: Preview) -> list[str]:
+    found = preview.worktrees_with_extras
+    if not (found.worktrees or found.more):
+        return []
+    lines = [
+        "",
+        f"Linked worktrees with content in {EXTRAS.name}, which any smaller Cut-off "
+        "leaves out:",
+    ]
+    shown: set[str] = set()
+    for worktree in found.worktrees:
+        item = worktree.item
+        path = display_path(item.path)
+        name = display_path(worktree.scan.worktree or "")
+        files, largest = count(worktree.files, "file"), worktree.largest_size
+        lines.append(
+            f"  {name}: {format_size(worktree.size)} in {files}, of which {path} has "
+            f"{format_size(largest)}"
+        )
+        if item.path in shown:
+            lines.append(f"    see above for {path}")
+            continue
+        shown.add(item.path)
+        for suggestion in item.suggestions:
+            lines += [f"    {suggestion.rule}", f"      {_additions(item, suggestion)}"]
+        for withheld in item.withheld:
+            lines.append(f"    No Rule is suggested, because {withheld.reason}")
+    if found.more:
+        size = format_size(found.more_size)
+        lines.append(f"  and {count(found.more, 'more worktree')}, {size} in all")
+    if any(worktree.item.suggestions for worktree in found.worktrees):
+        lines += [
+            f"With such a line, a backup up to {EVERYTHING_ELSE.name} has the "
+            "directory. The line applies",
+            "to every Checkout, and to files that are added later, whatever they are.",
+        ]
+        unseen = preview.plan.checkouts_not_looked_at
+        if unseen:
+            lines.append(
+                f"The lines also apply to {count(unseen, 'Checkout')} not looked at "
+                "here, which may hold unsaved content."
+            )
+    return lines
+
+
+def _additions(item: LargeItem, suggestion: Suggestion) -> str:
+    """What moving content to `everything-else` adds to the last two Cut-offs."""
+
+    def amount(saving: Saving) -> str:
+        return f"{format_size(-saving.size)} (~{format_size(-saving.archive_size)})"
+
+    *_, before_last, last = suggestion.savings
+    text = f"adds {amount(before_last)} at {before_last.cut_off}"
+    checkouts = sum(
+        any(content.layer == EXTRAS.name for content in contents)
+        for _, contents in item.contents
+    )
+    if checkouts > 1:
+        text += f", from {checkouts:,} Checkouts"
+    if last.size:
+        text += (
+            f", and {amount(last)} at {last.cut_off} for Ignored files that it brings "
+            "back"
+        )
+    return text
 
 
 def _largest_content(preview: Preview) -> list[str]:

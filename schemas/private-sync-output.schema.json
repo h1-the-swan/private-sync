@@ -195,6 +195,7 @@
         "top",
         "large_items",
         "largest_by_layer",
+        "worktrees_with_extras",
         "databases",
         "databases_partly_searched",
         "ignored"
@@ -360,6 +361,26 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/largest_of_layer"
+          }
+        },
+        "worktrees_with_extras": {
+          "description": "Linked worktrees with something in `extras`, those with the most first. Any smaller Cut-off leaves that out, although it may be the main result of the work there",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/worktree_with_extras"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_with_size"
+            }
           }
         },
         "databases": {
@@ -1635,6 +1656,74 @@
         }
       }
     },
+    "worktree_with_extras": {
+      "description": "What a linked worktree has in `extras`",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "files",
+        "size",
+        "largest",
+        "suggestions",
+        "withheld"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "files": {
+          "description": "Number of files in `extras`",
+          "type": "integer",
+          "minimum": 1
+        },
+        "size": {
+          "description": "Their size in bytes",
+          "type": "integer",
+          "minimum": 0
+        },
+        "largest": {
+          "description": "The directory with the most of it, chosen as for `large_items`, or a file at the top of the worktree if that is larger. Only what this worktree has in `extras` is counted",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "files",
+            "size"
+          ],
+          "properties": {
+            "path": {
+              "description": "Relative to the Checkout. That of a directory ends in `/`",
+              "$ref": "#/$defs/path"
+            },
+            "files": {
+              "description": "Number of files",
+              "type": "integer",
+              "minimum": 1
+            },
+            "size": {
+              "description": "In bytes",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "suggestions": {
+          "description": "A line that moves `largest` to `everything-else`, in every Checkout. Worktrees with the same `largest` path have the same line, whose `savings` cover all of them. Without an entry, `withheld` says why",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suggestion"
+          }
+        },
+        "withheld": {
+          "description": "Why no line is suggested",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/withheld"
+          }
+        }
+      }
+    },
     "large_item": {
       "description": "A large file or directory. Judge from these facts whether its content can be made again or downloaded, and ask the user: private-sync can't tell",
       "type": "object",
@@ -1909,7 +1998,7 @@
                 "$ref": "#/$defs/layer"
               },
               "size": {
-                "description": "Content in bytes. Negative if the backup grows, because the line brings back Ignored files",
+                "description": "Content in bytes. Negative if the backup grows, because the line moves content to an earlier Layer or brings back Ignored files",
                 "type": "integer"
               },
               "estimated_archive_size": {
@@ -2277,6 +2366,10 @@
         {
           "const": "leave-out",
           "description": "Leave the content out of every backup with `never`"
+        },
+        {
+          "const": "move-to-everything-else",
+          "description": "Move content of linked worktrees from `extras` to `everything-else`, so that a backup with that Cut-off has it"
         }
       ]
     },
@@ -2309,7 +2402,15 @@
         },
         {
           "const": "holds-unreadable",
-          "description": "Something in it can't be read, and may be unsaved work"
+          "description": "Something in it can't be read, and may be unsaved work or belong in an earlier Layer"
+        },
+        {
+          "const": "holds-earlier-layers",
+          "description": "The line would move files at the path, in some Checkout, to a later Layer"
+        },
+        {
+          "const": "overrides-rule",
+          "description": "The line would override one of the Project's own Rules"
         }
       ]
     }

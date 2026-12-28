@@ -202,6 +202,11 @@ to replace:
 like gitignored ones. A bare repository has no main checkout, so its large files are in
 `extras`.
 
+Any Cut-off before `extras` therefore drops the larger gitignored files of linked worktrees, such
+as the results of an experiment that you run in one. [`preview`](#preview) lists the worktrees
+that have some, and a [Rule](#rules) such as `everything-else /results/` keeps them in a smaller
+backup.
+
 A tracked file behind a git filter, such as that of git-crypt, counts as modified as soon as its
 modification time changes. Only the filter could show whether its content did, and private-sync
 runs none. Files of Git LFS are compared without it.
@@ -261,6 +266,11 @@ Below the table, `preview` lists what deserves a look:
   list has three files or directories for each Layer and the number and size of the rest. A
   directory is named as deep as it still holds most of the content, and only its files in that
   Layer are counted. `history` isn't listed.
+- **Linked worktrees with content in `extras`**, which any smaller Cut-off leaves out. Each is
+  listed with the directory that holds the most of it, and a line that would move that directory to
+  `everything-else`. The numbers show how much larger a backup gets with the line. A Rule applies
+  to the same path in every checkout, so no line is suggested where it would move a file to a
+  later Layer or override one of your Rules. The output then gives the reason.
 - **SQLite databases** that some Cut-offs leave out.
 - **Warnings**, such as a history over 500 MB or a Rule without an effect.
 - **Problems** that would leave a backup incomplete: a file that can't be read, a file name that
@@ -270,7 +280,8 @@ Below the table, `preview` lists what deserves a look:
   and can find further damage.
 
 `--top N` sets how many entries of large content are shown, and how many of the largest in each
-Layer. It also applies to the nested repositories and to the databases of each group.
+Layer. It also applies to the linked worktrees, the nested repositories and the databases of each
+group.
 
 `--no-worktrees` leaves out the files of linked worktrees. Their commits and staged content
 remain, because they are part of the history.
@@ -930,7 +941,7 @@ To help a user choose what to back up:
 
 1. **Look at the Project.** Check `has_problems`, then `cut_offs` for the size of each possible
    backup, `large_items` for what makes it large, `largest_by_layer` for what each Layer mostly
-   holds, and `databases` for data that a smaller backup leaves out.
+   holds, and `worktrees_with_extras` and `databases` for data that a smaller backup leaves out.
 
    ```bash
    private-sync preview ~/code/api --json > before.json
@@ -942,7 +953,8 @@ To help a user choose what to back up:
    private-sync explain ~/code/api/data/raw --json
    ```
 
-3. **Try Rules without writing them.** Each large item has `suggestions` to start from.
+3. **Try Rules without writing them.** Each large item and each entry of `worktrees_with_extras`
+   has `suggestions` to start from.
    `--rules -` takes the place of the Project's own Rules, so put those first if
    `rules.file_exists` is true.
 

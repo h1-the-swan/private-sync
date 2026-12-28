@@ -113,26 +113,28 @@ class LfsObjects:
             if _is_left_to_history(self.copies.get(item.name, Counter()), cut_off)
         ]
 
-    def to_save_after_move(
+    def change_by_move(
         self, files: Iterable[ScannedFile], layer: str | None, cut_off: Layer
-    ) -> list[LfsObject]:
+    ) -> tuple[list[LfsObject], list[LfsObject]]:
         """What `to_save` would have in addition if these files were in another Layer,
-        or in none."""
+        or in none, and what it would no longer have."""
         moved: dict[str, Counter[str]] = {}
         for file in files:
             if file.lfs_object is not None:
                 moved.setdefault(file.lfs_object, Counter())[file.assignment.layer] += 1
-        found = []
+        added, removed = [], []
         for item in self.needed:
             before = self.copies.get(item.name, Counter())
             after = before - moved.get(item.name, Counter())
             if layer is not None and item.name in moved:
                 after[layer] += 1
-            if _is_left_to_history(before, cut_off):
-                continue
-            if _is_left_to_history(after, cut_off):
-                found.append(item)
-        return found
+            was_saved = _is_left_to_history(before, cut_off)
+            is_saved = _is_left_to_history(after, cut_off)
+            if is_saved and not was_saved:
+                added.append(item)
+            elif was_saved and not is_saved:
+                removed.append(item)
+        return added, removed
 
     def problem(self) -> Notice | None:
         """What to say if some are neither in the store nor in a Checkout."""

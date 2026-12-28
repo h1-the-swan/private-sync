@@ -164,6 +164,11 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `_choose` in `large_items.py` picks the paths for large items and for the largest content of
   each Layer. For the second, the chosen paths must hold every file of the Layer exactly once,
   because the output adds up the rest.
+- Suggest `everything-else` for content of linked worktrees only if the line moves nothing at the
+  path to a later Layer, in any Checkout, and overrides no Rule. `suggest_everything_else` in
+  `large_items.py` also withholds it where a Layer is in doubt because git failed or something
+  can't be read. The savings are negative there, and the history may need fewer Git LFS objects
+  (`change_by_move` in `lfs_objects.py`).
 - Suggest `never` only if nothing in the item is unsaved. `is_unsaved` in `layers.py` also
   finds unsaved files that a Rule has moved, and `_reason_to_keep` in `large_items.py` covers
   places where git's state is unknown.
