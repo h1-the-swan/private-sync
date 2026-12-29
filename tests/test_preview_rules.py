@@ -416,6 +416,15 @@ def test_old_ignore_file_with_only_defaults_needs_no_rules(
     assert "Delete it" in error
 
 
+def test_old_ignore_file_keeps_a_pattern_that_is_built_in_only_beside_a_build_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = tmp_path / "plain"
+    write(project / ".private-sync-ignore", "dir:target\ndir:build\n")
+
+    assert suggested_rules(preview_error(capsys, project)) == ["never target/"]
+
+
 # Each old pattern, with files and whether the old version left them out. It compared a
 # pattern with a file's name and with its whole path, and `*` also matched "/".
 OLD_PATTERNS = {

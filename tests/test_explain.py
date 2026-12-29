@@ -58,6 +58,27 @@ def test_file_and_directory_with_a_built_in_ignore(repo: Path, explain) -> None:
         assert ignored.cut_offs == "none"
 
 
+def test_target_is_explained_with_its_condition(repo: Path, explain) -> None:
+    write(repo / ".git" / "info" / "exclude", "target/\n")
+    write(repo / "Cargo.toml", 10)
+    write(repo / "target" / "debug" / "app", 50)
+    write(repo / "docs" / "target" / "notes", 50)
+
+    for path in ("target", "target/debug/app"):
+        ignored = explain(repo / path)
+
+        assert ignored.layer == "none, because it is Ignored"
+        assert ignored.reason == (
+            "built-in ignore for a directory beside a pom.xml or Cargo.toml: target"
+        )
+    elsewhere = explain(repo / "docs" / "target" / "notes")
+    assert elsewhere.layer == "small-private"
+    assert elsewhere.reason == "gitignored, under 16 KB"
+
+    write(repo / ".private-sync-rules", "small-private /target/debug/\n")
+    assert explain(repo / "target" / "debug" / "app").layer == "small-private"
+
+
 def test_rule_is_named_with_its_line(repo: Path, explain) -> None:
     write(
         repo / ".private-sync-rules",

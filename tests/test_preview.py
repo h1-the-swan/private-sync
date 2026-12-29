@@ -170,6 +170,54 @@ def test_virtualenv_names_need_a_pyvenv_cfg(tmp_path: Path, preview) -> None:
     assert "real/env/" in result.section("Ignored")
 
 
+def test_target_is_ignored_only_beside_a_build_file(tmp_path: Path, preview) -> None:
+    project = tmp_path / "plain"
+    for module, build_file in (("app", "pom.xml"), ("tools/cli", "Cargo.toml")):
+        write(project / module / build_file, 1)
+        write(project / module / "target" / "deep" / "out.bin", 100)
+    # Neither a build file further up nor one inside counts, and nor does a directory.
+    write(project / "app" / "src" / "target" / "Main.java", 10)
+    write(project / "inside" / "target" / "pom.xml", 10)
+    write(project / "directory" / "pom.xml" / "a.txt", 10)
+    write(project / "directory" / "target" / "a.txt", 10)
+    write(project / "file" / "pom.xml", 1)
+    write(project / "file" / "target", 10)
+    write(project / "link" / "pom.xml", 1)
+    (project / "link" / "target").symlink_to("12345")
+
+    result = preview(project)
+
+    assert result.layer("small-private") == ("10", "59 B")
+    ignored = result.section("Ignored").splitlines()
+    assert ignored == ["  app/target/", "  tools/cli/target/"]
+
+
+def test_target_hides_only_what_git_ignores(tmp_path: Path, preview) -> None:
+    module = {"pom.xml": 1, "target/same.txt": 5, "target/edited.txt": 5}
+    repo = make_repo(tmp_path / "repo", {".gitignore": "*.o\n", **module})
+    write(repo / "target" / "edited.txt", 20)
+    write(repo / "target" / "new.txt", 30)
+    write(repo / "target" / "out.o", 1000)
+
+    result = preview(repo)
+
+    assert result.layer("unsaved") == ("2", "50 B")
+    assert result.layer("small-private") == EMPTY
+    assert result.section("Ignored") == "  target/out.o\n"
+
+
+def test_target_that_is_a_project_or_nested_repository(tmp_path: Path, preview) -> None:
+    write(tmp_path / "pom.xml", 1)
+    project = make_repo(tmp_path / "target", {".gitignore": "target/\n", "pom.xml": 1})
+    nested = make_repo(project / "target", {"a.txt": 1})
+    write(nested / "new.txt", 30)
+
+    result = preview(project)
+
+    assert result.layer("unsaved") == ("1", "30 B")
+    assert result.section("Ignored") == ""
+
+
 @pytest.mark.parametrize(
     ("tag", "layer"),
     [(CACHE_TAG, EMPTY), ("not a cache tag", ("2", "25 B"))],

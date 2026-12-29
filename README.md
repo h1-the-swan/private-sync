@@ -226,6 +226,8 @@ Dependencies, build output and caches are in no Layer. The output calls them Ign
 - directories named `node_modules`, `__pycache__`, `.cache`, `.mypy_cache`, `.pytest_cache`,
   `.ruff_cache`, `.tox`, `.nox`, `dist` or `build`
 - `venv`, `env` and `.venv*` directories that contain a `pyvenv.cfg`
+- `target` directories with a `pom.xml` or `Cargo.toml` beside them, which hold the build output of
+  Maven and Cargo
 - any directory with a valid [`CACHEDIR.TAG`](https://bford.info/cachedir/)
 - files matching `*.pyc`, `*.pyo`, `*.pyd`, `*.so`, `*.dylib`, `*.swp`, `*.swo`, `.DS_Store` or
   `Thumbs.db`

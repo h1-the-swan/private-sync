@@ -1274,7 +1274,7 @@
           ]
         },
         "pattern": {
-          "description": "The pattern, in the syntax of a `.gitignore` file. `CACHEDIR.TAG` as a built-in ignore stands for a directory that holds a valid file of that name",
+          "description": "The pattern, in the syntax of a `.gitignore` file. `CACHEDIR.TAG` as a built-in ignore stands for a directory that holds a valid file of that name, and `target` applies only to a directory beside a `pom.xml` or `Cargo.toml`",
           "$ref": "#/$defs/path"
         }
       }

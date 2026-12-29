@@ -72,6 +72,17 @@ def test_plain_directory_inside_a_repository_is_not_a_repo(tmp_path: Path) -> No
     assert not is_repo(tmp_path / "plain")
 
 
+def test_discover_repos_skips_target_only_beside_a_build_file(tmp_path: Path) -> None:
+    for name in ("crate/target/package/dep", "plain/target/repo", "maven/target"):
+        (tmp_path / name / ".git").mkdir(parents=True)
+    (tmp_path / "crate" / "Cargo.toml").touch()
+    (tmp_path / "maven" / "pom.xml").touch()
+
+    found = discover_repos(tmp_path).repos
+
+    assert found == [tmp_path / "maven" / "target", tmp_path / "plain/target/repo"]
+
+
 def test_discover_repos_searches_env_unless_it_is_a_virtualenv(tmp_path: Path) -> None:
     ordinary = tmp_path / "env" / "repo"
     (ordinary / ".git").mkdir(parents=True)

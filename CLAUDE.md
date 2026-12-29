@@ -107,6 +107,9 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - Built-in ignores never hide tracked files, or untracked files that git doesn't ignore. A
   directory with a built-in ignore is entered only if it holds such files (`keeps` in
   `_GitView`), so a large `node_modules` costs one directory listing.
+- `built_in_reason` names the condition of the built-in ignore `target`. A reason must depend on
+  the pattern alone, because the JSON output counts Ignored paths by `Assignment`.
+  `is_built_in_pattern` leaves `target` out, so that converting an old ignore file keeps its line.
 - A file git doesn't mention counts as untracked, so that it is saved.
 - `git status` calls a file unchanged if git would store the same content, although a checkout
   might write other bytes, such as other line endings. `Conversions` in `conversions.py` finds

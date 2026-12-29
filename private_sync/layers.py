@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
+from private_sync.built_in_ignores import built_in_reason
+
 # Raise this whenever `assign`, or how its facts are found, changes a file's Layer.
-ASSIGNMENT_RULES_VERSION = 4
+ASSIGNMENT_RULES_VERSION = 5
 
 # Files below these sizes, in bytes, are small enough for `small-private`.
 SMALL_FILE_LIMIT = 16 * 1024
@@ -148,7 +150,7 @@ def assign_by_rule(rule: Rule) -> Assignment:
 
 
 def built_in_assignment(pattern: str) -> Assignment:
-    return Assignment(None, "built-in ignore", pattern)
+    return Assignment(None, built_in_reason(pattern), pattern)
 
 
 def is_unsaved(facts: FileFacts, assignment: Assignment) -> bool:
