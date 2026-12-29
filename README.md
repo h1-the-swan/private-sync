@@ -233,8 +233,10 @@ Dependencies, build output and caches are in no Layer. The output calls them Ign
   `Thumbs.db`
 
 In a git repository they apply only to gitignored files. A tracked file, or an untracked one
-that git doesn't ignore, is saved even inside a directory called `build`. [Rules](#rules) can
-bring back what a built-in ignore hides.
+that git doesn't ignore, is saved even inside a directory called `build`. The exception is a
+[repository that git can't use](#unusual-repositories): private-sync can't tell there which files
+are tracked, so built-in ignores apply to all of them. [Rules](#rules) can bring back what a
+built-in ignore hides.
 
 ## Preview
 
@@ -259,8 +261,8 @@ remote-tracking branch has. private-sync never fetches, so this and everything e
 about a remote dates from your last fetch or push. A bare clone normally has no remote-tracking
 branches, so all its commits are counted.
 
-The same line says if the repository has no remote at all, or no commits. Below it are two more
-numbers, unless they are 0:
+The same line says if the repository has no remote at all, or no commits. These numbers follow
+below it, unless they are 0:
 
 - **Stashes**, which are saved with the history. git knows older stashes only from a list in
   `.git/logs/refs/stash`. If that is damaged or can't be read, the number is unknown and that is
@@ -287,9 +289,10 @@ Below the table, `preview` lists what deserves a look:
   Layer are counted. `history` isn't listed.
 - **Linked worktrees with content in `extras`**, which any smaller Cut-off leaves out. Each is
   listed with its largest directory, named as deep as it still holds most of the content, and a
-  line that would move that directory to `everything-else`. The numbers show how much larger a backup gets with the line. A Rule applies
-  to the same path in every checkout, so no line is suggested where it would move a file to a
-  later Layer or override one of your Rules. The output then gives the reason.
+  line that would move that directory to `everything-else`. The numbers show how much larger a
+  backup gets with the line. A Rule applies to the same path in every checkout, so no line is
+  suggested where it would move a file to a later Layer or override one of your Rules. The output
+  then gives the reason.
 - **SQLite databases** that some Cut-offs leave out.
 - **Symlinks that lead outside the Project**, grouped by the place they lead to. A backup saves
   only the symlink, so back up that data in another way if you need it. private-sync doesn't look
@@ -805,11 +808,12 @@ beside it, in no worktree, are listed in a note and not saved.
 
 **A repository that git can't use**, for example because it is damaged, is a problem with exit
 code 1. The Archive then has a copy of the git directory without passwords, and all files, split
-by size like gitignored ones. `restore` recovers the commits, branches and staged content that
-are usable, and puts the rest beside the Project. The output lists the place for each repository.
-The same happens if git refuses a repository because another user owns it, which
-`git config --global --add safe.directory <path>` changes. A submodule that has lost its `.git`
-file is a problem too, and its files are split in the same way.
+by size like gitignored ones. [Built-in ignores](#built-in-ignores) then apply to tracked files
+as well, such as those in a directory called `build`. `restore` recovers the commits, branches
+and staged content that are usable, and puts the rest beside the Project. The output lists the
+place for each repository. The same happens if git refuses a repository because another user owns
+it, which `git config --global --add safe.directory <path>` changes. A submodule that has lost its
+`.git` file is a problem too, and its files are split in the same way.
 
 ### Saving Only Unpushed Commits
 
@@ -851,7 +855,7 @@ Project apply to them, and a Rules file in the nested repository has no effect.
 |---|---|
 | modified, untracked and private files | yes, by Layer like all others |
 | commits on no remote, stashes, staged content, hooks and settings | yes, with `history` |
-| all commits, if it has no remote | yes, with `history` |
+| all commits, if it has no remote, or no remote-tracking branches as in a bare clone | yes, with `history` |
 | commits and unchanged files that are on a remote | **no, a restore gets them from there** |
 
 An Archive therefore hardly grows with the clones in a Project, but they can be restored in full
@@ -1003,7 +1007,8 @@ To help a user choose what to back up:
    holds, and `worktrees_with_extras` and `databases` for data that a smaller backup leaves out.
    `outside_links` has symlinks to data outside the Project, which no backup of it saves.
    `only_here` has the branches with commits on no remote, the stashes, and the number of commits
-   that no backup saves because only a reflog has them.
+   that only a reflog has. No backup saves those, except that of a shallow or partial clone, where
+   nothing leads to them after a restore.
 
    ```bash
    private-sync preview ~/code/api --json > before.json
@@ -1086,7 +1091,7 @@ the old files and the hidden `.private-sync` directory by hand.
 | `backup` | everything asked for was saved | an Archive was saved, but a problem leaves it incomplete | nothing was saved |
 | `verify` | the Archive is intact | it is intact, but was saved with a problem, or its history needs `--history-from` to be checked | it is damaged or can't be checked |
 | `restore` | everything asked for was restored | the Archive was saved with a problem, or something couldn't be put back or needs its remote | nothing was restored |
-| `compare` | the Archive was compared, with or without differences | the list may be incomplete | it couldn't be compared |
+| `compare` | the Archive was compared, with or without differences | the list may lack something or have too much | it couldn't be compared |
 
 With `--multi-project`, the exit code is the highest of all Projects, so 2 means that at least
 one wasn't saved. A wrong command line also gives 2. Warnings, and notes such as a database that

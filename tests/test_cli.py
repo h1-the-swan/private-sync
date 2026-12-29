@@ -136,3 +136,13 @@ def test_help_lists_the_commands(
     words = capsys.readouterr().out.split()
     commands = "preview explain keygen backup verify restore compare".split()
     assert set(commands) <= set(words)
+
+
+def test_help_of_compare_says_what_a_problem_can_do(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["compare", "--help"])
+
+    text = " ".join(capsys.readouterr().out.split())
+    assert "the list may lack something or have too much" in text

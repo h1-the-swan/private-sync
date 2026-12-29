@@ -667,7 +667,9 @@ def _reason_to_keep(
         is_inside = _is_matched(f"{repository.path}/", item.path)
         if is_inside and repository.outer in scans and repository.may_be_only_here:
             path = display_path(repository.path)
-            reason = f"the nested repository {path} has history that is on no remote"
+            reason = (
+                f"the nested repository {path} may have history that is on no remote"
+            )
             return Withheld(LEAVE_OUT, HOLDS_NESTED_REPOSITORY, reason)
     return None
 

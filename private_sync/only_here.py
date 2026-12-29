@@ -37,8 +37,9 @@ class OnlyHere:
 
     `branches` are those with Unpushed Commits, the latest first. `on_no_branch` counts
     the Unpushed Commits that only a tag or a detached HEAD leads to. `only_in_reflogs`
-    counts the commits that nothing but a reflog leads to, so that a backup doesn't save
-    them. Each of these, and `stashes`, is None if git can't tell.
+    counts the commits that nothing but a reflog leads to. A backup saves them only if
+    it copies git's object files. Each of these, and `stashes`, is None if git can't
+    tell.
     """
 
     has_remote: bool
@@ -54,7 +55,7 @@ def find_only_here(plan: Plan) -> OnlyHere | None:
     git_directory, record = plan.project.git_directory, plan.record
     if git_directory is None or record is None or plan.git_error is not None:
         return None
-    found = OnlyHere(bool(record.remotes), bool(record.refs or record.heads))
+    found = OnlyHere(bool(record.remotes), record.has_commits)
     if plan.unpushed_commits:
         try:
             times = _unpushed_on_branches(git_directory)

@@ -234,19 +234,26 @@ class NestedPlan(Plan):
         return "repository" if is_git_name(name) or name == ".." else name
 
     @property
-    def has_remote(self) -> bool:
-        """Whether an Archive leaves out what is on a remote."""
+    def leaves_out_pushed(self) -> bool:
+        """Whether an Archive leaves out what is on a remote. Without remote-tracking
+        branches, nothing is known to be there."""
         return self.history_form is HistoryForm.UNPUSHED_OBJECTS
 
     @property
     def urgency(self) -> tuple[bool, bool, bool]:
         """Sorts those with something that may be only here first."""
-        return (self.git_error is None, self.has_remote, not self.may_be_only_here)
+        return (
+            self.git_error is None,
+            self.leaves_out_pushed,
+            not self.may_be_only_here,
+        )
 
     @property
     def may_be_only_here(self) -> bool:
         """Whether its git directory has anything that isn't known to be on a remote."""
-        return not self.has_remote or bool(self.unpushed_commits or self.history_size)
+        return not self.leaves_out_pushed or bool(
+            self.unpushed_commits or self.history_size
+        )
 
 
 def plan_project(

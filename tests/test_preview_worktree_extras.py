@@ -169,6 +169,19 @@ def test_top_sets_how_many_are_listed(repo: Path, preview, preview_json) -> None
     assert item["largest"] == {"path": "top.bin", "files": 1, "size": 40 * KB}
 
 
+def test_several_projects_count_them(repo: Path, linked: Path, preview) -> None:
+    write(linked / "results" / "a.bin", b"\0" * 200 * KB)
+
+    result = preview(repo.parent, "--multi-project")
+    text = "Not shown here: 1 linked worktree with content in extras\n"
+    assert text in result.out
+    write(add_worktree(repo, "other") / "results" / "a.bin", b"\0" * 200 * KB)
+    # Those that a list would cut off count too.
+    result = preview(repo.parent, "--multi-project", "--top", "1")
+    text = "Not shown here: 2 linked worktrees with content in extras\n"
+    assert text in result.out
+
+
 def test_line_for_the_same_directory_in_several_worktrees_is_shown_once(
     repo: Path, linked: Path, preview
 ) -> None:

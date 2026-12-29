@@ -144,6 +144,32 @@ def test_repository_without_a_remote_counts_with_its_history(
     assert 50 <= size < 52
 
 
+def test_bare_clone_does_not_know_what_its_remote_has(
+    repo: Path, library: Path, preview
+) -> None:
+    commit(library, "second.txt", "2")
+    commit(library, "third.txt", "3")
+    git(library, "config", "uploadpack.allowFilter", "true")
+    options = ("--bare", "--depth=2", "--filter=tree:0")
+    git(repo, "clone", "-q", *options, library.as_uri(), "copy.git")
+
+    result = preview(repo)
+
+    text = "copy.git: git doesn't know what its remote has, so all of its history (~"
+    assert text in result.section("Nested repo")
+    assert "Their commits and unchanged files that are on a remote" not in result.out
+
+
+def test_repository_without_commits(repo: Path, preview) -> None:
+    git(repo, "init", "-q", "new")
+
+    assert "  new: no commits\n" in preview(repo).section("Nested repo")
+    write(repo / "new" / "a.txt", "staged")
+    git(repo / "new", "add", "a.txt")
+    text = "  new: no commits, but stashes or staged content (~"
+    assert text in preview(repo).section("Nested repo")
+
+
 def test_symlink_to_a_repository_is_only_a_symlink(
     repo: Path, library: Path, preview
 ) -> None:

@@ -261,6 +261,10 @@ def test_incomplete_clone(
     assert result.code == 0
     assert "Commits on no remote: 1\n" in result.out
     assert result.section(BRANCHES) == "  side: 2025-06-07\n"
+    # An Archive has all of git's object files.
+    line = "Commits that only a reflog has, saved only among git's object files: 1\n"
+    assert line in result.out
+    assert "aren't saved" not in result.out
     found = only_here(repo)
     assert (found["stashes"], found["commits_only_in_reflogs"]) == (1, 1)
     assert not remote.was_contacted

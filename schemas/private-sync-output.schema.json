@@ -2377,7 +2377,7 @@
         },
         {
           "const": "name-like-git",
-          "description": "Some file systems and git take the name of a file or directory for `.git`. It is saved, but `restore` leaves it out"
+          "description": "Some file systems and git take the name of a file or directory for `.git`. `restore` leaves it out, even if the Archive has it"
         },
         {
           "const": "missing-main-checkout",
@@ -2576,7 +2576,7 @@
         },
         {
           "const": "holds-nested-repository",
-          "description": "A nested repository in it has history that is on no remote, which the line would leave out as well"
+          "description": "A nested repository in it may have history that is on no remote, which the line would leave out as well"
         },
         {
           "const": "holds-unreadable",

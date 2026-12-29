@@ -188,8 +188,8 @@ def scan_checkout(
 
 def _name_like_git(path: str) -> Notice:
     message = (
-        "saved, but `restore` leaves it out, because some file systems and git take "
-        "its name for `.git`. Rename it"
+        "`restore` leaves it out, even if the Archive has it, because some file "
+        "systems and git take its name for `.git`. Rename it"
     )
     return Notice(NAME_LIKE_GIT, path, message)
 

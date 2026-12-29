@@ -155,6 +155,11 @@ class GitRecord:
         return kept
 
     @property
+    def has_commits(self) -> bool:
+        """Whether a ref or a Checkout has any, apart from stashes."""
+        return bool(self.refs or self.heads)
+
+    @property
     def heads(self) -> set[str]:
         """The commits that the Checkouts are at."""
         heads = (self.head, *self.worktree_heads.values())

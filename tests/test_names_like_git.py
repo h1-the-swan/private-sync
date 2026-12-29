@@ -82,6 +82,23 @@ def test_files_on_disk(
     assert not (restored / path).exists()
 
 
+@pytest.mark.parametrize("cut_off", ["unsaved", "small-private"])
+def test_text_is_true_whether_or_not_the_archive_has_the_file(
+    cut_off: str, home: Path, tmp_path: Path, backups: Backups, preview
+) -> None:
+    repo = make_repo(home / "api", {"a.txt": "a", ".gitignore": "git~1\n"})
+    write(repo / "git~1", "mine")
+
+    counted, run = preview(repo), backups.run(repo, "--through", cut_off)
+
+    unpacked = run.unpack(tmp_path / "unpacked")
+    is_saved = cut_off == "small-private"
+    assert (unpacked.root / "main" / "git~1").exists() is is_saved
+    text = "git~1: `restore` leaves it out, even if the Archive has it, because "
+    for output in (counted.out, run.out, unpacked.not_included):
+        assert text in output
+
+
 @pytest.mark.parametrize("name", TRACKED)
 def test_tracked_files(name: str, home: Path, tmp_path: Path, backups: Backups) -> None:
     repo = make_repo(home / "api", {"a.txt": "a", "b.txt": "b"})

@@ -700,9 +700,9 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
         "that are missing or different in a Project on this machine, as after working "
         "on another one. Changes nothing in the Project, and merges nothing.",
         epilog="Exit codes: 0, the Archive was compared, whether or not there are "
-        "differences; 1, it was, but the list may be incomplete, because of a problem "
-        "when the Archive was saved or a file here that can't be read; 2, it couldn't "
-        "be compared.",
+        "differences; 1, it was, but the list may lack something or have too much, "
+        "because of a problem when the Archive was saved, or something here that can't "
+        "be read; 2, it couldn't be compared.",
     )
     _add_archive_arguments(compare)
     compare.add_argument(

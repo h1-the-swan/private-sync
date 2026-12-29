@@ -15,6 +15,7 @@ from private_sync.equal_problems import (
     problem_of_project,
 )
 from private_sync.explain import Explanation
+from private_sync.history import HistoryForm
 from private_sync.large_items import LEAVE_OUT, LargeItem, Saving, Suggestion
 from private_sync.layers import (
     EVERYTHING_ELSE,
@@ -88,6 +89,12 @@ def render_short_preview(preview: Preview) -> str:
     if links:
         verb = "leads" if links == 1 else "lead"
         counts.append(f"{count(links, 'symlink')} that {verb} outside")
+    with_extras = preview.worktrees_with_extras
+    linked = len(with_extras.worktrees) + with_extras.more
+    if linked:
+        counts.append(
+            f"{count(linked, 'linked worktree')} with content in {EXTRAS.name}"
+        )
     if counts:
         lines.append(f"Not shown here: {', '.join(counts)}")
     lines += _notices(
@@ -119,7 +126,7 @@ def _project_facts(preview: Preview) -> list[str]:
             f"{_what_is_missing(only_here)}",
         ]
         if only_here is not None:
-            lines += _stashes_and_reflogs(only_here)
+            lines += _stashes_and_reflogs(only_here, plan.history_form)
     if plan.nested:
         commits = sum(nested.unpushed_commits or 0 for nested in plan.nested)
         lines.append(
@@ -142,13 +149,16 @@ def _what_is_missing(only_here: OnlyHere | None) -> str:
     return f" (the repository has no commits{remote})"
 
 
-def _stashes_and_reflogs(only_here: OnlyHere) -> list[str]:
+def _stashes_and_reflogs(only_here: OnlyHere, form: HistoryForm | None) -> list[str]:
     lines = []
     if only_here.stashes != 0:
         lines.append(f"Stashes: {_number(only_here.stashes)}")
     if only_here.only_in_reflogs != 0:
         number = _number(only_here.only_in_reflogs)
-        lines.append(f"Commits that only a reflog has, which aren't saved: {number}")
+        saved = "which aren't saved"
+        if form is HistoryForm.OBJECT_FILES:
+            saved = "saved only among git's object files"
+        lines.append(f"Commits that only a reflog has, {saved}: {number}")
     return lines
 
 
@@ -278,7 +288,7 @@ def _nested(plan: Plan, top: int) -> list[str]:
             "on a remote"
         )
     lines += left_out
-    if any(nested.has_remote for nested in plan.nested):
+    if any(nested.leaves_out_pushed for nested in plan.nested):
         lines += [
             "Their commits and unchanged files that are on a remote aren't saved. A "
             "restore gets",
@@ -292,8 +302,16 @@ def _nested_history(nested: NestedPlan) -> str:
     size = f" (~{format_size(nested.history_size or 0)})"
     if nested.git_error is not None:
         return f"git can't use it, so all of its git directory{size}"
-    if not nested.has_remote:
-        return f"no remote, so all of its history{size}"
+    record = nested.record
+    if record is not None and not record.has_commits:
+        but = f", but stashes or staged content{size}" if nested.history_size else ""
+        return f"no commits{but}"
+    if not nested.leaves_out_pushed:
+        if record is not None and record.remotes:
+            why = "git doesn't know what its remote has"
+        else:
+            why = "no remote"
+        return f"{why}, so all of its history{size}"
     if nested.unpushed_commits:
         return f"{count(nested.unpushed_commits, 'commit')} on no remote{size}"
     if nested.history_size:
