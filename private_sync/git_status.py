@@ -8,12 +8,16 @@ import re
 import signal
 import stat
 import subprocess
-from collections.abc import Collection, Iterable, Mapping
-from contextlib import suppress
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
+from private_sync.discovery import dot_git_target
+from private_sync.exclusive_run import private_directory
 from private_sync.paths import quote_path
+from private_sync.sparse_index import TreeEntry, expand, may_be_sparse
 
 # Set when running inside a git hook or `git rebase -x`, and would override `-C`.
 _GIT_REPO_ENV = (
@@ -40,11 +44,8 @@ _SETTINGS = (
 )
 
 
-# The exit code of git for an option it doesn't know.
-_USAGE = 129
 # The mode of an entry in an index that stands for the commit of a submodule.
 GITLINK = "160000"
-_DIRECTORY = "040000"
 
 # For repositories made from an Archive, whose content may come from anyone.
 _ISOLATED_SETTINGS = (
@@ -71,6 +72,8 @@ _ISOLATED_ENV = {
 
 
 _NO_SETTINGS: Mapping[str, str] = {}
+# git can also write tree objects to put directories in the place of entries in memory.
+WITHOUT_SHORTENING = {"index.sparse": "false"}
 
 
 class GitError(Exception):
@@ -96,6 +99,7 @@ def run_git(
     settings: Mapping[str, str] = _NO_SETTINGS,
     allow_files: bool = False,
     in_english: bool = False,
+    reads_index: bool = False,
 ) -> str:
     """Run git in a repository without changing it, and return what it printed.
 
@@ -105,6 +109,9 @@ def run_git(
     `settings` take the place of those in any config file. git fetches from nowhere, or
     only from files with `allow_files`, as reading a bundle counts as that. `in_english`
     is for messages that the caller looks into.
+
+    Every command that looks at the index of a source needs `reads_index`. git may
+    otherwise write tree objects to expand or shorten the index of a sparse checkout.
     """
     # --no-optional-locks keeps `git status` from refreshing the index.
     command = ["git", "--no-optional-locks"]
@@ -130,11 +137,16 @@ def run_git(
         env["GIT_ALLOW_PROTOCOL"] = "file"
     if fatal_warning is not None or in_english:
         env["LC_ALL"] = "C"
+    if reads_index:
+        settings = {**settings, **WITHOUT_SHORTENING}
     _add_settings(env, settings)
-    try:
-        exit_code, stdout, stderr = _run(command, stdin, env)
-    except OSError as exc:
-        raise GitError(f"could not run git: {exc}") from exc
+    with _index_to_read(repo_path) if reads_index else nullcontext() as index:
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)
+        try:
+            exit_code, stdout, stderr = _run(command, stdin, env)
+        except OSError as exc:
+            raise GitError(f"could not run git: {exc}") from exc
     errors = stderr.decode(errors="replace").strip()
     if exit_code != 0 or (fatal_warning and fatal_warning in errors):
         # `git fsck` reports missing objects on its standard output.
@@ -143,6 +155,71 @@ def run_git(
         output = hide_credentials(reason)
         raise GitError(hide_credentials(message), exit_code, output)
     return os.fsdecode(stdout)
+
+
+@contextmanager
+def _index_to_read(repo_path: Path) -> Iterator[Path | None]:
+    """A copy of the index that has an entry for each file, or None if git can read the
+    one that is there. Raises GitError."""
+    directory = dot_git_target(repo_path / ".git") or repo_path
+    index = directory / "index"
+    if not has_sparse_index(directory):
+        yield None
+        return
+    try:
+        info = index.stat()
+        content = _whole_index(repo_path, index, info.st_ino, info.st_mtime_ns)
+        with private_directory(_places(repo_path, directory)) as temporary:
+            copy = temporary / "index"
+            copy.write_bytes(content)
+            # git reads files again that may have changed after the index was written.
+            os.utime(copy, ns=(info.st_mtime_ns, info.st_mtime_ns))
+            yield copy
+    except (OSError, ValueError) as exc:
+        raise GitError(f"the index of a sparse checkout can't be read: {exc}") from exc
+
+
+def _places(repo_path: Path, git_directory: Path) -> list[Path]:
+    """The Checkout and git directories that a git directory belongs to, as far as they
+    are known. Raises OSError."""
+    places = [repo_path, git_directory]
+    try:
+        # What git has in the git directory of a linked worktree.
+        dot_git = os.fsdecode((git_directory / "gitdir").read_bytes()).rstrip("\n")
+        shared = os.fsdecode((git_directory / "commondir").read_bytes()).rstrip("\n")
+        places += [(git_directory / dot_git).parent, git_directory / shared]
+    except FileNotFoundError:
+        pass
+    resolved = [Path(os.path.realpath(place)) for place in places]
+    return resolved + [it.parent for it in resolved if it.name == ".git"]
+
+
+# Several commands in a row read the same one.
+@lru_cache(maxsize=2)
+def _whole_index(repo_path: Path, index: Path, inode: int, modified_ns: int) -> bytes:
+    """`inode` and `modified_ns` tell a new index from an old one."""
+    object_format = run_git(repo_path, "rev-parse", "--show-object-format").strip()
+    return expand(
+        index.read_bytes(),
+        20 if object_format == "sha1" else 32,
+        lambda tree: _files_of_tree(repo_path, tree),
+    )
+
+
+def _files_of_tree(repo_path: Path, tree: str) -> Iterator[TreeEntry]:
+    listed = run_git(repo_path, "ls-tree", "-r", "-z", "--full-tree", tree)
+    for record in filter(None, listed.split("\0")):
+        details, _, path = record.partition("\t")
+        mode, _, object_id = details.split(" ")
+        yield int(mode, 8), bytes.fromhex(object_id), os.fsencode(path)
+
+
+def has_sparse_index(git_directory: Path) -> bool:
+    """Whether the index of a Checkout may have whole directories as entries."""
+    try:
+        return may_be_sparse((git_directory / "index").read_bytes())
+    except OSError:
+        return False
 
 
 def _has_lost_its_checkout(git_directory: Path) -> bool:
@@ -226,6 +303,7 @@ def git_status(repo_path: Path, filters: Collection[str] = ()) -> dict[str, str]
         # A damaged submodule makes `git status` fail for the outer repository.
         "--ignore-submodules=all",
         settings=without_filters(filters),
+        reads_index=True,
     )
     return {entry[3:]: entry[:2] for entry in output.split("\0") if entry}
 
@@ -252,45 +330,23 @@ class IndexEntry:
 
 
 def index_entries(repo_path: Path, *, isolated: bool = False) -> list[IndexEntry]:
-    """The index of a Checkout, which can also be named by its own git directory."""
+    """The index of a Checkout, which can also be named by its own git directory.
+
+    `isolated` is for repositories made from an Archive, into which git may write.
+    """
     entries: list[IndexEntry] = []
     options = ("-v", "--stage", "-z")
-    try:
-        # Without this, git writes tree objects into the repository to expand an index
-        # that has whole directories as entries.
-        output = run_git(repo_path, "ls-files", "--sparse", *options, isolated=isolated)
-    except GitError as exc:
-        if exc.exit_code != _USAGE:  # git before 2.35 doesn't have it.
-            raise
-        output = run_git(repo_path, "ls-files", *options, isolated=isolated)
+    output = run_git(
+        repo_path, "ls-files", *options, isolated=isolated, reads_index=not isolated
+    )
     for record in filter(None, output.split("\0")):
         details, _, path = record.partition("\t")
         tag, mode, object_id, stage = details.split(" ")
-        if mode == _DIRECTORY:
-            entries += _entries_of_tree(repo_path, path, object_id, isolated)
-            continue
         # Lower case means `assume-unchanged`, and S means `skip-worktree`.
         entries.append(
             IndexEntry(
                 path, mode, object_id, int(stage), tag in ("S", "s"), tag.islower()
             )
-        )
-    return entries
-
-
-def _entries_of_tree(
-    repo_path: Path, directory: str, tree: str, isolated: bool
-) -> list[IndexEntry]:
-    """The entries for a directory outside of a sparse checkout. It ends in "/"."""
-    output = run_git(
-        repo_path, "ls-tree", "-r", "-z", "--full-tree", tree, isolated=isolated
-    )
-    entries = []
-    for record in filter(None, output.split("\0")):
-        details, _, path = record.partition("\t")
-        mode, _, object_id = details.split(" ")
-        entries.append(
-            IndexEntry(directory + path, mode, object_id, skip_worktree=True)
         )
     return entries
 
@@ -404,7 +460,7 @@ def filter_attributes(
     names = "".join(f"{path}\0" for path in paths)
     output = run_git(
         repo_path, "check-attr", "-z", "--stdin", "filter", stdin=os.fsencode(names),
-        isolated=isolated,
+        isolated=isolated, reads_index=not isolated,
     )  # fmt: skip
     fields = output.split("\0")
     return {
@@ -461,6 +517,7 @@ def gitignore_rules(
             "-z",
             "--stdin",
             stdin=os.fsencode(names),
+            reads_index=True,
         )
     except GitError as exc:
         if exc.exit_code == 1:  # Nothing is ignored.

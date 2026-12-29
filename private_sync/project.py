@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.checkout import GIT_FAILED, Notice
-from private_sync.discovery import is_git_directory, is_repo
+from private_sync.discovery import dot_git_target, is_git_directory, is_repo
 from private_sync.errors import GIT_NOT_FOUND, CodedError, path_error_code
 from private_sync.git_status import GitError, run_git
 from private_sync.paths import absolute_path, display_path
@@ -224,7 +224,7 @@ def _resolve_repository(start: Path) -> Project:
 def _resolve_without_git(start: Path, *, has_git: bool) -> Project:
     """The same as `_resolve_repository` as far as files show it, so that a damaged
     repository is still the same Project from each of its Checkouts."""
-    own = _dot_git_target(start / ".git") if has_git else start
+    own = dot_git_target(start / ".git") if has_git else start
     if own is None:
         # Nothing is left of the repository but what leads there.
         return Project(start, start / ".git", Checkout(start))
@@ -249,19 +249,6 @@ def _resolve_without_git(start: Path, *, has_git: bool) -> Project:
     if has_git and all(start != item.path for item in project.checkouts):
         project.problems.append(_unlisted(start))
     return project
-
-
-def _dot_git_target(dot_git: Path) -> Path | None:
-    """The git directory that a `.git` stands for, or None if there is none."""
-    if not dot_git.is_dir():
-        try:
-            content = os.fsdecode(dot_git.read_bytes())
-        except OSError:
-            return None
-        if not content.startswith("gitdir: "):
-            return None
-        dot_git = dot_git.parent / content.removeprefix("gitdir: ").rstrip("\n")
-    return _real(dot_git) if dot_git.is_dir() else None
 
 
 def _bare_root(git_directory: Path) -> Path:
@@ -395,7 +382,7 @@ def _unusable(path: Path) -> str | None:
 
 def _linked_git_directory(checkout: Path) -> Path | None:
     """The existing git directory that the `.git` of a Checkout stands for."""
-    target = _dot_git_target(checkout / ".git")
+    target = dot_git_target(checkout / ".git")
     return target if target is not None and (target / "HEAD").exists() else None
 
 

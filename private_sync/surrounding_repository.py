@@ -98,12 +98,8 @@ def _has_tracked_files(checkout: Path, path: str) -> bool:
     with suppress(GitError):
         if run_git(checkout, *_LITERALLY, "ls-tree", "-z", "HEAD", "--", path):
             return True
-    # git expands a sparse index, and may write tree objects for that, if it isn't told
-    # otherwise or is asked about a single path. git before 2.35 doesn't know the
-    # option, and then only commits count.
-    settings = {"sparse.expectFilesOutsideOfPatterns": "true"}
     with suppress(GitError):
-        listed = run_git(checkout, "ls-files", "-z", "--sparse", settings=settings)
+        listed = run_git(checkout, "ls-files", "-z", reads_index=True)
         return listed.startswith(path) or f"\0{path}" in listed
     return False
 

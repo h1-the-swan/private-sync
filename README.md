@@ -523,7 +523,9 @@ yourself.
 
 Temporary files go to `~/.cache/private-sync`, or `private-sync` in `$XDG_CACHE_HOME`. During a
 backup it needs room for about twice the size of the git history. Set `XDG_CACHE_HOME` to use
-another drive. A Target can't be in this directory, or the other way round.
+another drive. A Target can't be in this directory, or the other way round. `preview` and
+`explain` use it only for a sparse checkout with a sparse index, to give git a copy of the index.
+git could otherwise write into the repository while it reads the original.
 
 ## Scheduled Backups
 

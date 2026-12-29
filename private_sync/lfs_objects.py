@@ -291,7 +291,7 @@ def _staged(directory: Path) -> set[str]:
     """The blobs in the index of a Checkout that HEAD doesn't have at their paths."""
     changes = run_git(
         directory, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z",
-        "--no-ext-diff", "--ignore-submodules=all",
+        "--no-ext-diff", "--ignore-submodules=all", reads_index=True,
     )  # fmt: skip
     # Each path follows ":<mode> <new mode> <id> <new id> <status>".
     found = {fields.split(" ")[3] for fields in changes.split("\0")[:-1:2]}

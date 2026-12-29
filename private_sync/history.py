@@ -8,7 +8,13 @@ from enum import StrEnum
 from pathlib import Path
 
 from private_sync.git_history import GitRecord
-from private_sync.git_status import GitError, index_entries, run_git
+from private_sync.git_status import (
+    WITHOUT_SHORTENING,
+    GitError,
+    has_sparse_index,
+    index_entries,
+    run_git,
+)
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     find_object_files,
@@ -144,7 +150,7 @@ def _size_of_objects(
     directories = git_directories(git_directory).values()
     if not with_index:
         indexed = []
-    elif any(map(_has_sparse_index, directories)):
+    elif any(map(has_sparse_index, directories)):
         # git would write objects into the repository to expand such an index.
         names = {
             entry.object_id
@@ -154,11 +160,11 @@ def _size_of_objects(
             if not entry.is_submodule
         }
         indexed, staged = [], "".join(f"{name}\n" for name in sorted(names))
-    options, settings = ["--use-bitmap-index"], {}
+    options, settings = ["--use-bitmap-index"], WITHOUT_SHORTENING
     if form is HistoryForm.OBJECT_FILES or (
         form is HistoryForm.UNPUSHED_OBJECTS and record.is_partial
     ):
-        options, settings = ["--missing=allow-promisor"], MAY_LACK_OBJECTS
+        options, settings = ["--missing=allow-promisor"], settings | MAY_LACK_OBJECTS
     everything, but, of_nested = ["--all"], [], ""
     if form in _ONLY_UNPUSHED:
         but = not_on(tracked_remotes(record.refs, record.remotes))
@@ -187,15 +193,6 @@ def _size_of_objects(
         settings=settings,
     )
     return int(size)
-
-
-def _has_sparse_index(git_directory: Path) -> bool:
-    """Whether the index of a Checkout may have whole directories as entries."""
-    try:
-        # The name of the extension that such an index has.
-        return b"sdir" in (git_directory / "index").read_bytes()
-    except OSError:
-        return False
 
 
 def directory_size(directory: Path, leave_out: Collection[Path] = ()) -> int:

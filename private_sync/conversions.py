@@ -73,7 +73,7 @@ class Conversions:
             self._root, "check-attr", "--cached", "-z", "--stdin",
             "eol", *_CHANGE_CONTENT,
             stdin=os.fsencode("".join(f"{path}\0" for path in self._ids)),
-            isolated=True, settings=_SETTINGS,
+            isolated=True, settings=_SETTINGS, reads_index=True,
         )  # fmt: skip
         fields = iter(output.split("\0"))
         found: dict[str, bool] = {}

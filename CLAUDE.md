@@ -390,9 +390,8 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `create_borrowing_repository` makes a second repository for new objects, which borrows
   nothing. git sets the modification time of an existing object when it is about to write the
   same one, also if it is borrowed.
-- Most git commands that read the index of a sparse checkout write tree objects into the
-  repository to expand it. `index_entries` uses `ls-files --sparse`, `_intended` uses
-  `git diff`, and `estimate_history_size` avoids `--indexed-objects` for such an index.
+- `estimate_history_size` avoids `--indexed-objects` if any Checkout has a sparse index,
+  because `reads_index` replaces the index of only one (see "Running git").
 - `git rev-list -g` doesn't fill in the fields of a reflog. Use `git log -g`. A `refs/stash`
   without a reflog is saved as one stash.
 - git takes a reflog that it can't read for an empty one, and skips damaged entries and those
@@ -569,9 +568,12 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   all of its commits to find that out, which took about 2 seconds for 300,000 small ones.
 - Any other `.git` that git rejects makes `run_git` raise `GitError`, which must be reported as a
   problem.
-- git expands a sparse index as it reads it if there are files outside of the sparse checkout, or
-  if a command names a path there, even with `ls-files --sparse`. That can write tree objects.
-  `_has_tracked_files` in `surrounding_repository.py` avoids both.
+- git writes tree objects, or sets their times, when it expands a sparse index, and when it
+  shortens a whole one in memory because of `index.sparse`. Settings prevent that only for some
+  commands. So every command that looks at the index of a source needs `reads_index` in
+  `run_git`. It gives git a whole copy, which `expand` in `sparse_index.py` makes and which is in
+  a private directory while the command runs. The copy keeps the file times of the entries and of
+  the index itself, by which git knows unchanged files without reading them or running filters.
 - Run git through `run_git`. It passes `--no-optional-locks` so `git status` doesn't write
   the index, turns off `core.fsmonitor`, whose daemon or hook can write into `.git`, and
   blocks every transport, because a partial clone fetches missing objects on demand. It

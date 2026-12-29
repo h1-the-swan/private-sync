@@ -38,6 +38,20 @@ def is_git_directory(path: Path) -> bool:
     )
 
 
+def dot_git_target(dot_git: Path) -> Path | None:
+    """The git directory that a `.git` stands for, or None if there is none."""
+    # Unlike Path.resolve, `realpath` accepts a loop of symlinks.
+    if not dot_git.is_dir():
+        try:
+            content = os.fsdecode(dot_git.read_bytes())
+        except OSError:
+            return None
+        if not content.startswith("gitdir: "):
+            return None
+        dot_git = dot_git.parent / content.removeprefix("gitdir: ").rstrip("\n")
+    return Path(os.path.realpath(dot_git)) if dot_git.is_dir() else None
+
+
 def discover_repos(source: Path) -> Discovery:
     """Find git repositories under a Repos Root, stopping at the first `.git`.
 

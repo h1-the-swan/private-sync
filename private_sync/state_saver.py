@@ -297,7 +297,7 @@ class _CheckoutSaver:
                 *(["--no-renames"] if self._saver.record.is_partial else []),
                 # A damaged submodule makes `git status` fail.
                 "--ignore-submodules=all",
-                settings=without_filters(self._scan.filters),
+                settings=without_filters(self._scan.filters), reads_index=True,
             )  # fmt: skip
             self._saver.write(f"{self._directory}/{STATUS}", os.fsencode(status))
 
@@ -350,11 +350,11 @@ class _CheckoutSaver:
         }
         if not candidates:
             return set()
-        # `git diff-index` would write objects to expand the index of a sparse checkout.
         really_staged = run_git(
             self._source,
             "diff", "--no-ext-diff", "--cached", "--name-only", "-z",
             "--no-renames", "--ita-invisible-in-index", self._empty_id(b"tree"),
+            reads_index=True,
         )  # fmt: skip
         return candidates.difference(really_staged.split("\0"))
 
