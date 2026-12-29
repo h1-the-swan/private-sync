@@ -264,7 +264,7 @@ def test_each_message_about_a_copied_git_directory_names_its_repository(
     assert f"\n{text}when it was saved.\n{places(repo, '  ')}" in compared.out
     assert "without its git history" not in compared.out
     not_included = run.unpack(tmp_path / "unpacked").not_included
-    copied = "the git directory is copied as it is, "
+    copied = "all files are split by size, and an Archive that includes history"
     assert f"\n- {copied}" in not_included
     assert f"\n  - {repo}\n  - main/first\n  - main/second\n" in not_included
     for output in (preview(repo), run, outcome, verified, compared):

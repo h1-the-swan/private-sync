@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,16 @@ from backup_helpers import Backups
 from project_helpers import git, make_repo, write
 
 from private_sync.cli import main
-from private_sync.equal_problems import Problem, group_equal
+from private_sync.equal_problems import (
+    Problem,
+    describe_problems,
+    group_equal,
+)
 
-COPIED = "the git directory is copied as it is, and all files are split by size. "
+COPIED = (
+    "all files are split by size, and an Archive that includes history has a copy of "
+    "the git directory. "
+)
 NAMES = [f"lib{number:02}" for number in range(12)]
 
 
@@ -45,14 +53,13 @@ def test_preview_and_backup_show_equal_problems_once(
     counted, run = preview(dozen), backups.run(dozen)
 
     assert (counted.code, run.code) == (1, 1)
-    in_archive = ", all listed in NOT-INCLUDED.md in the Archive"
-    for output, where in ((counted, ""), (run, in_archive)):
+    # Nothing else lists those of `preview`, so more of them are shown.
+    more = "  and 7 more, all listed in NOT-INCLUDED.md in the Archive"
+    all_places = [f"  - {name}" for name in NAMES]
+    for output, shown in ((counted, all_places), (run, [*all_places[:5], more])):
         problem, *places = lines(output_section(output.out, "Problems"))
         assert problem.startswith(f"{COPIED}git failed: `git ")
-        assert places == [
-            *(f"  - {name}" for name in NAMES[:5]),
-            f"  and 7 more{where}",
-        ]
+        assert places == shown
     unpacked = run.unpack(tmp_path / "unpacked")
     # The documents and data for programs have every one.
     assert len(unpacked.problems) == 12
@@ -125,7 +132,7 @@ def test_missing_worktrees_with_the_same_reason(
         shutil.rmtree(tmp_path / name)
 
     assert lines(output_section(preview(repo).out, "Problems")) == [
-        "its directory doesn't exist",
+        "its files can't be saved, because its directory doesn't exist",
         f"  - missing worktree one at {tmp_path / 'one'}",
         f"  - missing worktree two at {tmp_path / 'two'}",
     ]
@@ -156,6 +163,9 @@ def test_message_of_git_that_names_the_repository(
         ("in /p/one/.git. More", "in /p/two/.git. More", True),
         ("/p/one/../.git/modules/one", "/p/two/../.git/modules/two", True),
         ("../.git/modules/one", "../.git/modules/two", True),
+        ("../../.git/modules/p/one/objects", ".git/modules/two/objects", True),
+        (".git/modules/one-old", ".git/modules/two-old", False),
+        (".git/modules/other/one", ".git/modules/other/two", False),
         ("in /p/one-old", "in /p/two-old", False),
         ("in /p/one", "in /p/other", False),
         ("bad ref refs/heads/one", "bad ref refs/heads/two", False),
@@ -217,3 +227,82 @@ def test_archive_with_the_messages_of_an_older_version(
     assert message == old.format(first).replace("\x1b", "\\033")
     assert others.endswith("The others have their own:")
     assert places[0] == f"  - main/{NAMES[0]}"
+
+
+@pytest.mark.parametrize("text", [".git/modules/", "../", "{path}", "aa/", "a" * 40])
+def test_time_for_a_forged_problem(text: str) -> None:
+    path = "/a" * 100_000
+    message = text.format(path=path) * (2 if text == "{path}" else 100_000)
+    start = time.monotonic()
+
+    describe_problems([Problem(message, "a", path) for _ in range(5)])
+
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("cut_off", ["unsaved", "history"])
+def test_repository_that_git_cannot_use_at_a_cut_off(
+    cut_off: str, repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    broken(repo)
+
+    run = backups.run(repo, "--through", cut_off)
+    unpacked = run.unpack(tmp_path / "unpacked")
+    verified = backups.verify(run.archive)
+
+    # The copy is only in the second, and the text is true for both.
+    is_copied = cut_off == "history"
+    assert (unpacked.root / "git" / "directory").exists() is is_copied
+    where = f"{repo}: " if is_copied else ""
+    assert f"\n- {where}{COPIED}git failed: " in unpacked.not_included
+    for output in (run, verified):
+        assert f"\n  {where}{COPIED}git failed: " in output.out
+
+
+def test_document_has_every_message_in_full(
+    repo: Path, tmp_path: Path, backups: Backups, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("one", "two"):
+        make_repo(repo / name, {"b.txt": name})
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+    run = backups.run(repo)
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER")
+
+    document = run.unpack(tmp_path / "unpacked").not_included
+    assert "The others have their own" in run.out
+    assert "The others have their own" not in document
+    for root in (repo, repo / "one", repo / "two"):
+        assert f"safe.directory {root}\n" in document
+
+
+def test_git_state_that_is_not_saved() -> None:
+    def shown(*problems: tuple[str, str]) -> list[str]:
+        found = [
+            Problem(f"{what} isn't saved: it broke", place, code="git-state-not-saved")
+            for place, what in problems
+        ]
+        (item,) = describe_problems(found)
+        return item.splitlines()
+
+    assert shown(("one", "staged content"), ("two", "staged content")) == [
+        "staged content isn't saved: it broke",
+        "- one",
+        "- two",
+    ]
+    assert shown(("", "hooks/a"), ("two", "hooks/b")) == [
+        "some of git's state isn't saved: it broke",
+        "- hooks/a",
+        "- two: hooks/b",
+    ]
+
+
+def test_old_message_about_missing_worktrees() -> None:
+    old = "missing worktree {0} at /w/{0}: its directory doesn't exist"
+    problems = [Problem(old.format(it), code="missing-worktree") for it in "ab"]
+
+    assert describe_problems(problems) == [
+        "its directory doesn't exist\n"
+        "- missing worktree a at /w/a\n"
+        "- missing worktree b at /w/b"
+    ]

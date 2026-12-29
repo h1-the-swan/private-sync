@@ -138,7 +138,7 @@ def test_missing_worktree_is_a_problem_named_as_git_names_it(
     assert result.code == 1
     assert "main checkout and 1 linked worktree\n" in result.out
     problems = result.section("Problems")
-    assert f"missing worktree same1 at {gone}: its directory doesn't" in problems
+    assert f"missing worktree same1 at {gone}: its files can't be saved" in problems
     assert "Commits on no remote: 2" in result.out
     assert result.layer("unsaved") == ("1", "1 B")
 
@@ -204,7 +204,10 @@ def test_damaged_record_of_a_worktree_is_reported(tmp_path: Path, preview) -> No
     result = preview(repo)
 
     assert result.code == 1
-    assert "missing worktree linked: git's record" in result.section("Problems")
+    assert (
+        "missing worktree linked: its files can't be saved, because git's record"
+        in result.section("Problems")
+    )
 
 
 def test_moved_main_checkout(tmp_path: Path, preview) -> None:

@@ -9,6 +9,10 @@ import pytest
 from backup_helpers import Backups, Run
 from project_helpers import make_repo, tree_state, write
 
+from private_sync.archive import CopyResult, SavedFile
+from private_sync.checkout import Notice
+from private_sync.git_crypt import save_keys
+
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("age") is None,
     reason="git or age not installed",
@@ -130,6 +134,30 @@ def test_key_that_cannot_be_saved_is_a_problem(
     assert "git-crypt/keys/link" in run.out and "git-crypt/keys/odd name" in run.out
     assert backups.restore(run.archive, tmp_path / "new").code == 1
     check_keys(tmp_path / "new" / "repo" / ".git")
+
+
+@pytest.mark.parametrize(
+    "code, message, is_saved, shown",
+    [
+        ("unreadable", "can't be read: no", False, "isn't saved: it can't be read: no"),
+        ("vanished", "was deleted", False, "isn't saved: it was deleted"),
+        ("changed", "isn't saved, because", False, "isn't saved, because"),
+        ("changed", "may mix old and new", True, "may mix old and new"),
+        ("unreadable", "ends with zeros", True, "ends with zeros"),
+    ],
+)
+def test_message_about_a_key_that_was_not_copied_whole(
+    code: str, message: str, is_saved: bool, shown: str, repo: Path
+) -> None:
+    class Writer:
+        def copy(self, root: Path, path: str, into: str) -> CopyResult:
+            saved = SavedFile(1, "0" * 64) if is_saved else None
+            return CopyResult(saved, Notice(code, path, message))
+
+    messages = [it.message for it in save_keys(repo / ".git", Writer()).problems]
+
+    path = "git-crypt/keys/default in the git directory"
+    assert f"{path} {shown}" in messages
 
 
 def test_cut_off_without_history(repo: Path, tmp_path: Path, backups: Backups) -> None:

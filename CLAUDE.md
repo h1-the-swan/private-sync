@@ -102,9 +102,11 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `equal_problems.py` shows problems and notes that differ only in their place once, in the output
   of every command and in `NOT-INCLUDED.md`. JSON output and the manifest have each of them. In
   git's messages, only the path of the place itself and full object ids don't count as a
-  difference. Start a message with what it means for the backup, and end it with git's own text.
-  The codes in `_AFTER_SUBJECT` have messages that start with what they are about, up to a fixed
-  separator.
+  difference, and `NOT-INCLUDED.md` still has every such message in full. Messages and paths can
+  come from an Archive, so don't build patterns from them.
+- Start a message with what it means for the backup, and end it with git's own text. It has to be
+  true for `preview` and for every Cut-off. The codes in `_AFTER_SUBJECT` have messages that start
+  with what they are about, up to a fixed separator, which Archives of older versions have too.
 - `preview_plan` in `preview.py` adds what only `preview` needs, as data with stable codes.
 - `find_only_here` in `only_here.py` finds facts about unpushed work for `preview`. A failure there
   makes a value unknown and is no problem of the plan. What it counts as only in a reflog has to

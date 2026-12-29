@@ -719,7 +719,7 @@ def render_backup(backup: Backup) -> str:
         plan.problems,
         backup.problems,
         document,
-        is_copied=plan.git_error is not None,
+        is_copied=backup.git_copy is not None,
     )
     lines += old_archives_lines(backup.old_archives)
     return "\n".join(lines) + "\n"

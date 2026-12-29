@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from private_sync.archive import ArchiveWriter, SavedFile
+from private_sync.archive import CHANGED, ArchiveWriter, SavedFile
 from private_sync.checkout import Notice
 from private_sync.paths import display_path
 from private_sync.saved_state import GIT_CRYPT_KEYS, GIT_DIRECTORY, GIT_STATE
@@ -86,8 +86,16 @@ def save_keys(
         if copied.saved is not None:
             result.files[path] = copied.saved
         if copied.notice is not None:
-            result.problems.append(_problem(path, copied.notice.message))
+            result.problems.append(_not_copied(path, copied.notice, copied.saved))
     return result
+
+
+def _not_copied(path: str, notice: Notice, saved: SavedFile | None) -> Notice:
+    """`notice` says what happened to the file, after its name."""
+    if saved is None and notice.code != CHANGED:
+        return _problem(path, f"it {notice.message}")
+    message = f"{display_path(path)} in the git directory {notice.message}"
+    return Notice(GIT_STATE, "", message)
 
 
 def _problem(path: str, reason: str) -> Notice:

@@ -15,7 +15,6 @@ from private_sync.compare import Comparison, RepositoryComparison
 from private_sync.compare_commits import MissingRef
 from private_sync.compare_files import Difference, Status
 from private_sync.equal_problems import (
-    MAX_PLACES_ONLY_HERE,
     Problem,
     describe_problems,
     problem_of_project,
@@ -489,7 +488,7 @@ def _from_notices(manifest: Manifest, notices: Iterable[SavedNotice]) -> list[Pr
 
 def _problems_now(title: str, problems: Iterable[Problem]) -> list[str]:
     """What this run found. Nothing else has a list of it."""
-    items = describe_problems(problems, limit=MAX_PLACES_ONLY_HERE)
+    items = describe_problems(problems)
     return _section(title, items, whole=True)
 
 
@@ -629,7 +628,7 @@ def _warnings(comparison: Comparison) -> list[str]:
     limits = [] if manifest.git_copy is None else _limits_of_copy(comparison)
     for nested in comparison.nested:
         limits += _limits_of_nested(nested)
-    lines += describe_problems(limits, limit=MAX_PLACES_ONLY_HERE)
+    lines += describe_problems(limits)
     return ["", *(line.replace("\n", "\n  ") for line in lines)] if lines else []
 
 

@@ -524,11 +524,15 @@ def _missing_checkout(checkout: MissingCheckout) -> Notice:
     where = f" at {display_path(str(checkout.path))}" if checkout.path else ""
     reason = checkout.reason
     if checkout.worktree is None:
-        reason += ". Any Rules in it aren't applied"
-        message = f"missing main checkout{where}: {reason}"
+        message = (
+            f"missing main checkout{where}: its files can't be saved, because "
+            f"{reason}. Any Rules in it aren't applied"
+        )
         return Notice(MISSING_MAIN_CHECKOUT, "", message)
     name = display_path(checkout.worktree)
-    message = f"missing worktree {name}{where}: {reason}"
+    message = (
+        f"missing worktree {name}{where}: its files can't be saved, because {reason}"
+    )
     return Notice(MISSING_WORKTREE, "", message)
 
 
@@ -633,7 +637,7 @@ def _add_history(plan: Plan, git_errors: Mapping[Path, GitError]) -> None:
     leave_out = project.separate_directories
     plan.history_size = git_directory_size(git_directory, leave_out)
     message = (
-        "the git directory is copied as it is, and all files are split by size. git "
-        f"failed: {git_error}"
+        "all files are split by size, and an Archive that includes history has a copy "
+        f"of the git directory. git failed: {git_error}"
     )
     plan.problems.append(Notice(GIT_FAILED, "", message))

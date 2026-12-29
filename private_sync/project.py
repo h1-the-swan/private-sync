@@ -312,7 +312,7 @@ def _find_main(
         return MissingCheckout(
             None,
             None,
-            "git doesn't record where it is, because its git directory is kept "
+            "git doesn't record where it is if its git directory is kept "
             "elsewhere. Name the main checkout to include it",
         )
     reason = _unusable(path)
