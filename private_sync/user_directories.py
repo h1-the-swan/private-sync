@@ -22,6 +22,14 @@ def cache_directory(outside_of: Collection[Path] = ()) -> Path:
 
     Raises OSError, also if it is inside one of the directories in `outside_of`.
     """
+    check_cache_place(outside_of)
+    parent = cache_place()
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return parent
+
+
+def check_cache_place(outside_of: Collection[Path]) -> None:
+    """Raise OSError if temporary files would go into one of these directories."""
     parent = cache_place()
     for directory in outside_of:
         if parent.resolve().is_relative_to(directory.resolve()):
@@ -29,8 +37,6 @@ def cache_directory(outside_of: Collection[Path] = ()) -> Path:
                 f"the directory for temporary files, {parent}, is inside {directory}, "
                 "where nothing may be written. Set XDG_CACHE_HOME to another place"
             )
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return parent
 
 
 def _base(variable: str, default: str) -> Path:

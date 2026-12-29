@@ -138,6 +138,7 @@ def _count_unpushed_commits(checkout: Path, path: str) -> int:
     changed = run_git(
         checkout, *_LITERALLY, "diff-tree", "--stdin", "-r", "-c", "--name-only", "-z",
         "--", path, stdin="".join(f"{commit}\n" for commit in merges).encode(),
+        reads_index=True,
     )  # fmt: skip
     # Each merge is named, followed by the paths that differ from all its parents.
     names = [name for name in changed.split("\0") if name]

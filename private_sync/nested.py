@@ -24,9 +24,12 @@ from private_sync.checkout import (
 )
 from private_sync.discovery import is_git_directory
 from private_sync.git_history import GitRecord, try_git_record
+from private_sync.git_status import GitError, has_sparse_index
 from private_sync.layers import GitState
 from private_sync.project import Checkout, Project, ProjectError, resolve_project
 from private_sync.rules import Rules
+from private_sync.saved_state import git_directories
+from private_sync.user_directories import check_cache_place
 
 
 @dataclass
@@ -114,6 +117,7 @@ def _look_at(
     except ProjectError as exc:
         nothing.problems.append(Notice(UNREADABLE, "", str(exc)))
         return None, nothing
+    refuse_cache_in(project, [outer.root, *leave_out])
     nested = NestedCheckout(place.path, project, try_git_record(project))
     if place.is_bare:
         inside = [item.path for item in project.worktrees if root in item.path.parents]
@@ -153,6 +157,23 @@ def _look_at(
     if known or not project.is_bare:
         nested.scan = scan
     return nested, scan
+
+
+def refuse_cache_in(nested: Project, places: Collection[Path]) -> None:
+    """Count a nested repository as one that git can't use if git needs a copy of its
+    index, which would be in one of these places. They belong to the outer Project."""
+    if nested.git_directory is None or nested.git_error is not None:
+        return
+    try:
+        check_cache_place(places)
+    except OSError as exc:
+        try:
+            if any(
+                map(has_sparse_index, git_directories(nested.git_directory).values())
+            ):
+                nested.git_error = GitError(str(exc))
+        except GitError:
+            pass  # The index is damaged, which the scan reports.
 
 
 def _merge(outer: CheckoutScan, own: CheckoutScan) -> list[NestedPlace]:

@@ -35,6 +35,7 @@ from private_sync.lfs_objects import (
 )
 from private_sync.nested import (
     NestedCheckout,
+    refuse_cache_in,
     scan_with_nested,
     submodule_git_directories,
 )
@@ -437,6 +438,8 @@ def _submodules_without_checkout(
             project = resolve_project(directory)
         except ProjectError:
             continue
+        roots = [scan.root for scan in plan.checkouts]
+        refuse_cache_in(project, [*roots, *plan.project.separate_directories])
         outer = _checkout_around(plan, around, directory)
         was_at = project.main or next(
             (item for item in project.missing if item.worktree is None), None

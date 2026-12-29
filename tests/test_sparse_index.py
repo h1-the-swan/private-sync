@@ -4,6 +4,7 @@ git writes tree objects into a repository to expand such an index, or sets the t
 those that are there. Nothing here may do that in the source.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 from backup_helpers import Backups
 from json_helpers import run_json
+from nested_helpers import add_submodule
 from project_helpers import git, make_repo, tree_state, write
 
 from private_sync.git_status import index_entries
@@ -266,14 +268,111 @@ def test_index_formats(
     assert preview(repo).code == 0
 
 
-def test_damaged_index(repo: Path, preview) -> None:
+def replace_index(repo: Path, change: Callable[[bytes], bytes]) -> None:
+    """Change what comes before the checksum of an index, and write a new checksum."""
+    content = change(index_of(repo).read_bytes()[:-20])
+    index_of(repo).write_bytes(content + hashlib.sha1(content).digest())
+
+
+def an_unknown_extension(repo: Path) -> None:
+    replace_index(repo, lambda content: content + b"abcd" + bytes(4))
+
+
+def a_split_index(repo: Path) -> None:
+    replace_index(repo, lambda content: content + b"link" + bytes((0, 0, 0, 20)) * 6)
+
+
+def another_byte(repo: Path) -> None:
+    content = bytearray(index_of(repo).read_bytes())
+    content[60] ^= 1  # In the object id of the first entry.
+    index_of(repo).write_bytes(content)
+
+
+def a_missing_end(repo: Path) -> None:
+    index_of(repo).write_bytes(index_of(repo).read_bytes()[:100] + b"sdir")
+
+
+def no_extensions(repo: Path) -> None:
     content = index_of(repo).read_bytes()
-    index_of(repo).write_bytes(content[:100] + b"sdir")
+    # The first one, which comes right after the entries.
+    replace_index(repo, lambda _: content[: content.index(b"TREE")])
+    assert b"sdir" not in index_of(repo).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [an_unknown_extension, a_split_index, another_byte, a_missing_end, no_extensions],
+)
+def test_index_that_cannot_be_expanded(
+    damage: Callable[[Path], None], repo: Path, preview
+) -> None:
+    damage(repo)
+    set_old_times(repo)
+    before = tree_state(repo)
 
     result = preview(repo)
 
+    assert tree_state(repo) == before
     assert result.code == 1
-    assert "the index of a sparse checkout can't be read" in result.out
+    assert "the index can't be read" in result.out
+
+
+def test_index_without_a_checksum(repo: Path, preview) -> None:
+    git(repo, "config", "index.skipHash", "true")
+    git(repo, "update-index", "--force-write-index")
+    index_of(repo).write_bytes(index_of(repo).read_bytes()[:-20] + bytes(20))
+
+    assert preview(repo).code == 0
+
+
+@pytest.mark.parametrize("is_split", [False, True])
+def test_name_that_looks_like_a_sparse_index(
+    is_split: bool, home: Path, tmp_path: Path, preview, backups: Backups
+) -> None:
+    repo = make_repo(home / "code" / "api", {"a.txt": "a", "usdir.txt": "b"})
+    if is_split:
+        git(repo, "config", "splitIndex.maxPercentChange", "100")
+        git(repo, "update-index", "--split-index")
+    write(repo / "addsdir.txt", "staged")
+    git(repo, "add", "addsdir.txt")
+    assert b"sdir" in index_of(repo).read_bytes()
+    assert (b"link" in index_of(repo).read_bytes()) == is_split
+
+    result = preview(repo)
+
+    assert result.code == 0
+    assert result.layer("unsaved")[0] == "1"
+    # git can read the original.
+    assert not (home / ".cache").exists()
+    archive = backups.run(repo).archive
+    assert backups.restore(archive, tmp_path / "new").code == 0
+    copy = tmp_path / "new" / "api"
+    assert git(copy, "ls-files", "--stage") == git(repo, "ls-files", "--stage")
+
+
+@pytest.mark.parametrize("is_checked_out", [True, False])
+def test_cache_beside_a_nested_repository(
+    is_checked_out: bool, home: Path, preview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = make_repo(home / "library", FILES)
+    outer = make_repo(home / "code" / "outer", {"a.txt": "a"})
+    lib = add_submodule(outer, library, "lib")
+    make_sparse(lib)
+    write(lib / "in" / "a.txt", "mine")
+    git(lib, "commit", "-q", "-a", "-m", "mine")
+    if not is_checked_out:
+        git(outer, "submodule", "--quiet", "deinit", "--force", "lib")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(outer / "cache"))
+    before = tree_state(outer)
+
+    result = preview(outer)
+
+    assert tree_state(outer) == before
+    assert result.code == 1
+    assert "Set XDG_CACHE_HOME to another place" in result.out
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / "cache"))
+    assert preview(outer).code == 0
+    assert tree_state(outer) == before
 
 
 @pytest.mark.parametrize("is_linked", [False, True])

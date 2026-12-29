@@ -162,21 +162,20 @@ def _index_to_read(repo_path: Path) -> Iterator[Path | None]:
     """A copy of the index that has an entry for each file, or None if git can read the
     one that is there. Raises GitError."""
     directory = dot_git_target(repo_path / ".git") or repo_path
-    index = directory / "index"
-    if not has_sparse_index(directory):
+    found = _whole_index(directory)
+    if found is None:
         yield None
         return
+    content, modified_ns = found
     try:
-        info = index.stat()
-        content = _whole_index(repo_path, index, info.st_ino, info.st_mtime_ns)
         with private_directory(_places(repo_path, directory)) as temporary:
             copy = temporary / "index"
             copy.write_bytes(content)
             # git reads files again that may have changed after the index was written.
-            os.utime(copy, ns=(info.st_mtime_ns, info.st_mtime_ns))
+            os.utime(copy, ns=(modified_ns, modified_ns))
             yield copy
-    except (OSError, ValueError) as exc:
-        raise GitError(f"the index of a sparse checkout can't be read: {exc}") from exc
+    except OSError as exc:
+        raise GitError(f"the index can't be read: {exc}") from exc
 
 
 def _places(repo_path: Path, git_directory: Path) -> list[Path]:
@@ -194,16 +193,38 @@ def _places(repo_path: Path, git_directory: Path) -> list[Path]:
     return resolved + [it.parent for it in resolved if it.name == ".git"]
 
 
+def has_sparse_index(git_directory: Path) -> bool:
+    """Whether the index of a Checkout has whole directories as entries. Raises GitError
+    if it is damaged."""
+    return _whole_index(git_directory) is not None
+
+
+def _whole_index(git_directory: Path) -> tuple[bytes, int] | None:
+    """The index of a Checkout with an entry for each file, and the time of the
+    original. None if that has no directories as entries, or if there is none."""
+    index = git_directory / "index"
+    try:
+        info = index.stat()
+        content = _expanded(git_directory, info.st_ino, info.st_mtime_ns, info.st_size)
+    except OSError:
+        return None  # git says what is wrong.
+    except ValueError as exc:
+        raise GitError(f"the index can't be read: {exc}") from exc
+    return None if content is None else (content, info.st_mtime_ns)
+
+
 # Several commands in a row read the same one.
 @lru_cache(maxsize=2)
-def _whole_index(repo_path: Path, index: Path, inode: int, modified_ns: int) -> bytes:
-    """`inode` and `modified_ns` tell a new index from an old one."""
-    object_format = run_git(repo_path, "rev-parse", "--show-object-format").strip()
-    return expand(
-        index.read_bytes(),
-        20 if object_format == "sha1" else 32,
-        lambda tree: _files_of_tree(repo_path, tree),
-    )
+def _expanded(
+    git_directory: Path, inode: int, modified_ns: int, size: int
+) -> bytes | None:
+    """What `expand` returns. All but the first tell a new index from an old one."""
+    index = (git_directory / "index").read_bytes()
+    if not may_be_sparse(index):
+        return None
+    object_format = run_git(git_directory, "rev-parse", "--show-object-format")
+    id_size = 20 if object_format == "sha1\n" else 32
+    return expand(index, id_size, lambda tree: _files_of_tree(git_directory, tree))
 
 
 def _files_of_tree(repo_path: Path, tree: str) -> Iterator[TreeEntry]:
@@ -212,14 +233,6 @@ def _files_of_tree(repo_path: Path, tree: str) -> Iterator[TreeEntry]:
         details, _, path = record.partition("\t")
         mode, _, object_id = details.split(" ")
         yield int(mode, 8), bytes.fromhex(object_id), os.fsencode(path)
-
-
-def has_sparse_index(git_directory: Path) -> bool:
-    """Whether the index of a Checkout may have whole directories as entries."""
-    try:
-        return may_be_sparse((git_directory / "index").read_bytes())
-    except OSError:
-        return False
 
 
 def _has_lost_its_checkout(git_directory: Path) -> bool:

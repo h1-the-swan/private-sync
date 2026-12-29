@@ -299,6 +299,23 @@ def test_sparse_index_is_not_expanded(tmp_path: Path, preview) -> None:
     assert tree_state(repo) == before
 
 
+def test_merge_with_a_sparse_index(tmp_path: Path, preview) -> None:
+    repo = make_repo(tmp_path / "repo", {"in/a.txt": 10, "out/deep/b.txt": 10})
+    git(repo, "switch", "-q", "-c", "side")
+    commit(repo, "out/deep/side.txt")
+    git(repo, "switch", "-q", "main")
+    commit(repo, "out/deep/main.txt")
+    git(repo, "merge", "-q", "--no-edit", "side")
+    git(repo, "sparse-checkout", "set", "--cone", "--sparse-index", "in")
+    write(repo / "in" / "a.txt", 20)
+    git(repo, "add", "in")
+    write(repo / "out" / "deep" / "untracked.txt", 10)
+    before = tree_state(repo)
+
+    assert around(preview(repo / "out" / "deep"), repo) == commits(3)
+    assert tree_state(repo) == before
+
+
 def test_other_worktrees_are_not_looked_at(
     tmp_path: Path, preview, monkeypatch: pytest.MonkeyPatch
 ) -> None:

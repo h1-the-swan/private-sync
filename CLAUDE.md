@@ -574,6 +574,14 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   `run_git`. It gives git a whole copy, which `expand` in `sparse_index.py` makes and which is in
   a private directory while the command runs. The copy keeps the file times of the entries and of
   the index itself, by which git knows unchanged files without reading them or running filters.
+  To find commands that read the index, look for `do_read_index` in the output of
+  `GIT_TRACE2_EVENT`: `git diff-tree` is one of them.
+- `expand` leaves out the extensions of the index, so it raises an error for any that git must
+  understand, such as that of a split index. It also checks the checksum, because git doesn't and
+  the copy gets a new one. It refuses directories in an index that lacks the extension for them,
+  as one that was cut off can. git is given any index without directories as it is.
+- A cache directory inside the Project would get that copy. `_places` in `git_status.py` prevents
+  that for a repository by itself, and `refuse_cache_in` in `nested.py` for nested ones.
 - Run git through `run_git`. It passes `--no-optional-locks` so `git status` doesn't write
   the index, turns off `core.fsmonitor`, whose daemon or hook can write into `.git`, and
   blocks every transport, because a partial clone fetches missing objects on demand. It

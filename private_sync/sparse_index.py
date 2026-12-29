@@ -8,8 +8,9 @@ copy of the index that is already whole. gitformat-index(5) describes the format
 from __future__ import annotations
 
 import hashlib
+import os
 import struct
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 
 # The extension that such an index has.
 _MARK = b"sdir"
@@ -17,6 +18,7 @@ _HEADER = struct.Struct(">4sII")
 # Two times, device, inode, mode, user, group and size.
 _MODE = struct.Struct(">24xI12x")
 _FLAGS = struct.Struct(">H")
+_EXTENSION = struct.Struct(">4sI")
 _DIRECTORY = 0o040000
 _EXTENDED = 0x4000
 _LONGEST_NAME = 0x0FFF
@@ -27,47 +29,66 @@ _SKIP_WORKTREE = _FLAGS.pack(0x4000)
 TreeEntry = tuple[int, bytes, bytes]
 
 
+# What comes before the path of an entry, its extended flags, and the path.
+_Entry = tuple[bytes, bytes, bytes]
+
+
 def may_be_sparse(index: bytes) -> bool:
-    """Whether an index may have directories as entries. A path can hold the same text,
-    and then expanding it changes nothing of importance."""
-    return _MARK in index
+    """A quick look that finds every index with directories as entries. `expand` tells
+    whether it is one, since other data can hold the same bytes."""
+    return _MARK in index or _DIRECTORY.to_bytes(4) in index
 
 
 def expand(
     index: bytes, id_size: int, read_tree: Callable[[str], Iterable[TreeEntry]]
-) -> bytes:
+) -> bytes | None:
     """The same index with an entry for each file, as git would expand it in memory.
+    None if it has no directories as entries.
 
     Entries keep what they say about the file on disk, so git needs to read no more
     files than with the original. `id_size` is the length of an object id in bytes, and
-    `read_tree` lists what is below the tree with an id. Raises ValueError if this isn't
-    an index in a known format.
+    `read_tree` lists what is below the tree with an id. Raises ValueError if the index
+    is damaged, or if it has an extension that git must understand and this doesn't.
     """
-    entries: list[bytes] = []
     try:
-        for start, extended, path in _entries(index, id_size):
-            (mode,) = _MODE.unpack_from(start)
-            if mode != _DIRECTORY:
-                entries.append(_padded(start + extended, path))
-                continue
-            tree = start[_MODE.size : _MODE.size + id_size].hex()
-            for file_mode, object_id, name in read_tree(tree):
-                full = path + name
-                flags = _EXTENDED | min(len(full), _LONGEST_NAME)
-                new = _MODE.pack(file_mode) + object_id + _FLAGS.pack(flags)
-                entries.append(_padded(new + _SKIP_WORKTREE, full))
+        found, extensions = _read(index, id_size)
     except (struct.error, IndexError) as exc:
         raise ValueError("it ends too early") from exc
-    content = _HEADER.pack(b"DIRC", 3, len(entries)) + b"".join(entries)
+    if _MARK not in extensions:
+        if any(_MODE.unpack_from(start)[0] == _DIRECTORY for start, _, _ in found):
+            raise ValueError("it has directories as entries, but not the mark for that")
+        return None
+    for name in extensions:
+        # The others are only there to make git faster.
+        if name != _MARK and not b"A" <= name[:1] <= b"Z":
+            raise ValueError(f"it has the extension {os.fsdecode(name)!r} as well")
     algorithm = hashlib.sha1 if id_size == 20 else hashlib.sha256
+    # With `index.skipHash`, git writes zeros.
+    if index[-id_size:] not in (algorithm(index[:-id_size]).digest(), bytes(id_size)):
+        raise ValueError("it is damaged, because its checksum is wrong")
+
+    entries: list[bytes] = []
+    for start, extended, path in found:
+        (mode,) = _MODE.unpack_from(start)
+        if mode != _DIRECTORY:
+            entries.append(_padded(start + extended, path))
+            continue
+        tree = start[_MODE.size : _MODE.size + id_size].hex()
+        for file_mode, object_id, name in read_tree(tree):
+            full = path + name
+            flags = _EXTENDED | min(len(full), _LONGEST_NAME)
+            new = _MODE.pack(file_mode) + object_id + _FLAGS.pack(flags)
+            entries.append(_padded(new + _SKIP_WORKTREE, full))
+    content = _HEADER.pack(b"DIRC", 3, len(entries)) + b"".join(entries)
     return content + algorithm(content).digest()
 
 
-def _entries(index: bytes, id_size: int) -> Iterator[tuple[bytes, bytes, bytes]]:
-    """What comes before the path of each entry, its extended flags, and the path."""
+def _read(index: bytes, id_size: int) -> tuple[list[_Entry], list[bytes]]:
+    """The entries, and the names of the extensions after them."""
     signature, version, number = _HEADER.unpack_from(index)
     if signature != b"DIRC" or version not in (2, 3, 4):
         raise ValueError("it has an unknown format")
+    entries: list[_Entry] = []
     place, path = _HEADER.size, b""
     fixed = _MODE.size + id_size + _FLAGS.size
     for _ in range(number):
@@ -89,7 +110,16 @@ def _entries(index: bytes, id_size: int) -> Iterator[tuple[bytes, bytes, bytes]]
         place = end + 1
         if version != 4:
             place = begin + _padded_size(end - begin)
-        yield start, extended, path
+        entries.append((start, extended, path))
+    extensions = []
+    last = len(index) - id_size  # Then comes the checksum.
+    while place < last:
+        name, size = _EXTENSION.unpack_from(index, place)
+        extensions.append(name)
+        place += _EXTENSION.size + size
+    if place != last:
+        raise ValueError("it ends too early")
+    return entries, extensions
 
 
 def _read_number(index: bytes, place: int) -> tuple[int, int]:
