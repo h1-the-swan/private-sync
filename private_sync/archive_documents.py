@@ -10,7 +10,7 @@ from private_sync.checkout import CheckoutScan, Notice
 from private_sync.conversions import CHECKOUT_SETTINGS
 from private_sync.damaged_repository import object_format
 from private_sync.git_crypt import saved_keys
-from private_sync.git_directory_copy import GitDirectoryCopy
+from private_sync.git_directory_copy import ABOUT_GIT_DIRECTORY, GitDirectoryCopy
 from private_sync.git_history import INDEX, GitRecord, Head, KeptRef
 from private_sync.layers import HISTORY, Assignment, Layer
 from private_sync.missing_content import WHOLE_HISTORY
@@ -732,7 +732,8 @@ def not_included_document(backup: Backup) -> str:
             *ignored,
         ]
     lines += _outside_links(backup)
-    lines += _notices("Problems", backup.plan.problems, backup.problems)
+    copied = "" if backup.git_copy is None else f"{display_path(str(project.root))}: "
+    lines += _notices("Problems", backup.plan.problems, backup.problems, copied)
     lines += _notices("Notes", project.notes, backup.notes)
     return _document(lines)
 
@@ -956,8 +957,14 @@ def _notices(
     title: str,
     of_project: Iterable[Notice],
     of_checkouts: Iterable[tuple[CheckoutScan, Notice]],
+    copied: str = "",
 ) -> list[str]:
-    lines = [f"- {notice.message}" for notice in of_project]
+    """`copied` starts what is about the git directory of the Project, if that is
+    copied."""
+    lines = [
+        f"- {copied if notice.code in ABOUT_GIT_DIRECTORY else ''}{notice.message}"
+        for notice in of_project
+    ]
     lines += [
         f"- {_place(scan, notice.path)}: {notice.message}"
         for scan, notice in of_checkouts

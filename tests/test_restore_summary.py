@@ -225,7 +225,7 @@ def test_restoring_some_files_says_nothing_of_the_project(
 
 
 def test_each_message_about_a_copied_git_directory_names_its_repository(
-    repo: Path, tmp_path: Path, backups: Backups
+    repo: Path, tmp_path: Path, backups: Backups, preview
 ) -> None:
     for name in ("first", "second"):
         broken(make_repo(repo / name, {"b.txt": name}))
@@ -254,6 +254,12 @@ def test_each_message_about_a_copied_git_directory_names_its_repository(
     compared = backups.outcome("compare", str(run.archive), str(repo), *key)
     for place in (repo, repo / "first", repo / "second"):
         assert f"{place}: Staged content isn't compared, because git " in compared.out
+    assert "without its git history" not in compared.out
+    not_included = run.unpack(tmp_path / "unpacked").not_included
+    assert f"- {repo}: git failed: " in not_included
+    for output in (preview(repo), run, outcome, verified, compared):
+        assert f"\n  {repo}: git failed: " in output.out
+        assert "\n  git failed: " not in output.out
 
 
 @pytest.mark.parametrize("options", [("--depth=2",), ("--filter=blob:none",)])
@@ -289,23 +295,51 @@ def test_shallow_or_partial_clone_is_nowhere_called_damaged(
             assert "damage" not in text.lower()
 
 
-def test_content_of_git_lfs_that_was_not_here(
-    repo: Path, library: Path, tmp_path: Path, backups: Backups
+@pytest.mark.parametrize(
+    "code, start",
+    [
+        ("lfs-object-not-saved", RESTORED),
+        ("lfs-objects-on-remote", RESTORED),
+        ("git-crypt-key-not-saved", RESTORED),
+        ("outside-checkouts", RESTORED),
+        ("inside-repository", RESTORED),
+        ("special-file", RESTORED),
+        ("of-another-version", RESTORED),
+        ("moved-worktree", COMPLETE),
+        ("unused-ignore-file", COMPLETE),
+        ("setting-without-effect", COMPLETE),
+    ],
+)
+def test_notes_on_content_that_is_not_saved(
+    code: str, start: str, repo: Path, library: Path, tmp_path: Path, backups: Backups
 ) -> None:
-    """It is only a note if a remote may have it. For the Project, it still matters."""
+    """Also with one that this version doesn't know."""
     clone(library, repo / "lib")
     backups.without_encryption()
     archive = backups.run(repo).archive
-    for place, start in (("lib", COMPLETE), (None, RESTORED)):
+    for place, expected in ((None, start), ("lib", COMPLETE)):
         note = {
-            "code": "lfs-object-not-saved", "message": "one object isn't here",
-            "checkout": place and "main", "path": place,
+            "code": code, "message": "a note", "checkout": place and "main",
+            "path": place,
         }  # fmt: skip
         forgery = Forgery(archive)
         forgery.change_manifest(lambda it, note=note: it.update(notes=[note]))
         changed = forgery.write(tmp_path / f"{place}.tar.gz")
         outcome = backups.outcome("restore", str(changed), str(tmp_path / f"{place}"))
-        assert summary(outcome) == f"{start}{ONE_NEEDS_REMOTE}\n"
+        assert summary(outcome) == f"{expected}{ONE_NEEDS_REMOTE}\n"
+
+
+def test_key_that_an_unencrypted_archive_leaves_out(
+    repo: Path, library: Path, tmp_path: Path, backups: Backups
+) -> None:
+    clone(library, repo / "lib")
+    write(repo / ".git" / "git-crypt" / "keys" / "default", "key")
+    backups.without_encryption()
+
+    archive = backups.run(repo).archive
+    outcome = backups.outcome("restore", str(archive), str(tmp_path / "new"))
+
+    assert summary(outcome) == f"{RESTORED}{ONE_NEEDS_REMOTE}\n"
 
 
 def test_copied_git_directory_is_never_called_complete(

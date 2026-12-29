@@ -10,6 +10,7 @@ from private_sync.backup_record import NOT_INCLUDED, Backup
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
 from private_sync.databases import SEARCH_LIMIT, Databases
 from private_sync.explain import Explanation
+from private_sync.git_directory_copy import ABOUT_GIT_DIRECTORY
 from private_sync.large_items import LEAVE_OUT, LargeItem, Saving, Suggestion
 from private_sync.layers import (
     EVERYTHING_ELSE,
@@ -60,6 +61,7 @@ def render_preview(preview: Preview) -> str:
         "Problems, which leave a backup incomplete",
         plan.problems,
         plan.checkout_problems,
+        copied=_copied(plan),
     )
     return "\n".join(lines) + "\n"
 
@@ -90,6 +92,7 @@ def render_short_preview(preview: Preview) -> str:
         "Problems, which leave a backup incomplete",
         plan.problems,
         plan.checkout_problems,
+        copied=_copied(plan),
     )[1:]
     return "\n".join(lines) + "\n"
 
@@ -602,13 +605,16 @@ def _notices(
     of_project: Iterable[Notice],
     of_checkouts: Iterable[tuple[CheckoutScan, Notice]],
     all_listed_in: str | None = None,
+    *,
+    copied: str = "",
 ) -> list[str]:
     """A section of notices, where the same one in several Checkouts takes one line.
 
     So do many paths with the same message in the same Checkouts. What affects the most
     Checkouts comes first.
 
-    `all_listed_in` is where to look for those that are cut off.
+    `all_listed_in` is where to look for those that are cut off. `copied` names the
+    Project if its git directory is copied.
     """
     places: dict[Notice, list[CheckoutScan]] = {}
     for scan, notice in of_checkouts:
@@ -624,7 +630,10 @@ def _notices(
         else:
             rows += [(checkouts, [notice]) for notice in notices]
 
-    lines = [(_notice("", notice), 1) for notice in of_project]
+    lines = [
+        (_notice(copied if notice.code in ABOUT_GIT_DIRECTORY else "", notice), 1)
+        for notice in of_project
+    ]
     for checkouts, notices in sorted(rows, key=lambda row: -len(row[0])):
         path = display_path(notices[0].path) if notices[0].path else ""
         if len(notices) > 1:
@@ -645,6 +654,10 @@ def _notices(
         place = f", all listed in {all_listed_in}" if all_listed_in else ""
         shown.append(f"  and {more:,} more{place}")
     return ["", f"{title}:", *shown]
+
+
+def _copied(plan: Plan) -> str:
+    return "" if plan.git_error is None else display_path(str(plan.project.root))
 
 
 def _notice(where: str, notice: Notice) -> str:
@@ -715,6 +728,7 @@ def render_backup(backup: Backup) -> str:
         plan.problems,
         backup.problems,
         document,
+        copied=_copied(plan),
     )
     lines += old_archives_lines(backup.old_archives)
     return "\n".join(lines) + "\n"

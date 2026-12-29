@@ -13,12 +13,20 @@ from pathlib import Path
 from private_sync.compare import Comparison, RepositoryComparison
 from private_sync.compare_commits import MissingRef
 from private_sync.compare_files import Difference, Status
+from private_sync.git_directory_copy import ABOUT_GIT_DIRECTORY
 from private_sync.git_settings import is_harmless_url
 from private_sync.grouped_paths import group_paths
-from private_sync.lfs_objects import LFS_NOT_SAVED
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
 from private_sync.missing_content import for_people
 from private_sync.paths import display_path, printable, shell_word
+from private_sync.plan import (
+    CONFIG_UNUSABLE,
+    NOTHING_TO_SAVE,
+    ONLY_UNPUSHED,
+    SETTING_UNUSED,
+    UNUSED_IGNORE_FILE,
+)
+from private_sync.project import MOVED_WORKTREE
 from private_sync.quantities import count, format_date, format_size, format_time
 from private_sync.rebuild import BaseMissing
 from private_sync.restore import Restoration, RestoredRepository
@@ -28,6 +36,19 @@ from private_sync.state_restorer import HOW_TO_TURN_ON, LEFTOVERS
 from private_sync.verify import Verification
 
 _MAX_ITEMS = 20
+# Notes that don't mean that something of the Project is missing in the Archive. Any
+# other may do so, also one from another version. A restore that lacks what is on a
+# remote has a problem of its own.
+_HARMLESS_NOTES = frozenset(
+    {
+        CONFIG_UNUSABLE,
+        MOVED_WORKTREE,
+        NOTHING_TO_SAVE,
+        ONLY_UNPUSHED,
+        SETTING_UNUSED,
+        UNUSED_IGNORE_FILE,
+    }
+)
 # How many files or directories `compare` lists for a Layer.
 _MAX_DIFFERENCES = 50
 _MAX_EXAMPLES = 3
@@ -149,7 +170,7 @@ def _has_whole_project(manifest: Manifest) -> bool:
         not manifest.layers_left_out
         and all(checkout.is_included for checkout in manifest.checkouts)
         and not (git is not None and git.is_incomplete)
-        and all(note.code != LFS_NOT_SAVED for note in notes)
+        and all(note.code in _HARMLESS_NOTES for note in notes)
     )
 
 
@@ -417,8 +438,15 @@ def _saved_notices(manifest: Manifest) -> list[str]:
     title = "Problems from when it was saved, which leave the Archive incomplete"
     return [
         *_section("Notes from when it was saved", map(_notice, manifest.notes)),
-        *_section(title, map(_notice, manifest.problems)),
+        *_section(title, [_problem(manifest, it) for it in manifest.problems]),
     ]
+
+
+def _problem(manifest: Manifest, problem: SavedNotice) -> str:
+    is_about_copy = manifest.git_copy and problem.code in ABOUT_GIT_DIRECTORY
+    if is_about_copy and not (problem.checkout or problem.path):
+        return f"{display_path(manifest.path)}: {problem.message}"
+    return _notice(problem)
 
 
 def _notice(notice: SavedNotice) -> str:
@@ -551,7 +579,7 @@ def _warnings(comparison: Comparison) -> list[str]:
             "listed",
             history.base_missing,
         )
-    if manifest.is_repository and not manifest.includes_history:
+    if manifest.is_repository and not (manifest.includes_history or manifest.git_copy):
         lines.append(
             "The Archive was made without its git history, so its commits can't be "
             "listed."

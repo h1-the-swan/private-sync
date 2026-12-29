@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from private_sync.archive import ArchiveWriter, CopyResult, SavedFile
-from private_sync.checkout import Notice
+from private_sync.checkout import GIT_FAILED, Notice
 from private_sync.git_names import is_git_name
 from private_sync.git_settings import (
     read_settings,
@@ -40,6 +40,9 @@ from private_sync.saved_state import (
 )
 
 GIT_DIRECTORY_CHANGED = "git-directory-changed"
+# If the git directory is copied, problems with these codes are about it. Those of the
+# Project itself name no place, so its path is printed with them.
+ABOUT_GIT_DIRECTORY = frozenset({GIT_DIRECTORY_CHANGED, GIT_FAILED, GIT_STATE})
 
 _UNFINISHED = re.compile(r".*\.lock|.*\.sw[op]")
 _CACHES = re.compile(

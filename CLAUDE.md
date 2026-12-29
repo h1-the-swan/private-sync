@@ -452,6 +452,7 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   exit code 1. `Restoration.is_project_restored` decides that, so a new reason for exit code 1
   has to be in it, or in the `problems` of the repository that it concerns. `own_notices` in
   `manifest_reader.py` tells by their places which saved problems are about nested ones.
+  A note that isn't in `_HARMLESS_NOTES` in `archive_report.py` leads to a weaker sentence.
 - git also refuses repositories that are whole, and a clone may only be shallow or partial. So
   output says that git couldn't use a repository, never that the repository is damaged.
 - `link_worktree` writes git's record of a worktree by hand, since `git worktree add` picks the
