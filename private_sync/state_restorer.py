@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -323,6 +323,17 @@ def staged_entries(changes: bytes) -> Iterator[tuple[str, str, int, str]]:
             yield mode, object_id, int(stage), path
 
 
+@dataclass(frozen=True)
+class CheckedOut:
+    """The paths of files that should be in a Checkout and aren't: those whose content
+    a partial clone doesn't have, those that git refuses, and those in the place of
+    another repository."""
+
+    lacking: list[str]
+    refused: list[str]
+    kept_out: list[str]
+
+
 def check_out(
     place: Path,
     head: Head,
@@ -330,16 +341,24 @@ def check_out(
     saved: Collection[str],
     *,
     is_partial: bool = False,
-) -> tuple[list[str], list[str]]:
-    """Fill the index and the empty directory of a Checkout.
+    is_taken: Callable[[str], bool] = lambda path: False,
+) -> CheckedOut:
+    """Fill the index and the directory of a Checkout.
 
     `saved` are the paths of files that the Archive has a copy of. Those are left out
-    here, as are files that weren't there when the Archive was made. Returns the paths
-    of files that should be there, but whose content a partial clone doesn't have, and
-    those that git refuses.
+    here, as are files that weren't there when the Archive was made. `is_taken` says
+    whether writing to a path would change what belongs to another repository.
     """
     index = load_index(place, head, files, is_partial=is_partial)
     left_out = {*saved, *_paths(files / NOT_ON_DISK), *_paths(files / INTENT_TO_ADD)}
+    kept_out = {
+        entry.path
+        for entry in index.entries
+        if not entry.is_submodule
+        and entry.path not in left_out
+        and is_taken(entry.path)
+    }
+    left_out |= kept_out
     lacking = sorted(index.missing - left_out)
     left_out |= index.missing
     from_history = [
@@ -364,7 +383,7 @@ def check_out(
         _change_index(
             place, _paths(files / name), "update-index", "-z", f"--{name}", "--stdin"
         )
-    return lacking, index.refused
+    return CheckedOut(lacking, index.refused, sorted(kept_out))
 
 
 def accept_filtered(place: Path, files: Path, saved: Collection[str]) -> None:

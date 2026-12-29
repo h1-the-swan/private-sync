@@ -6,7 +6,7 @@ import os
 import shutil
 import stat
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -58,6 +58,7 @@ from private_sync.saved_state import (
     operations,
 )
 from private_sync.state_restorer import (
+    CheckedOut,
     SetAside,
     TreeMissing,
     accept_filtered,
@@ -279,7 +280,7 @@ def _restore(
         if not repository.manifest.has_content:
             continue
         nested = RestoredRepository(
-            repository.manifest, places.find_root(repository.manifest)
+            repository.manifest, places.find_root(repository.manifest, manifest)
         )
         result.nested.append(nested)
         restorer = _Restorer(repository, nested, places, sources, bases)
@@ -345,12 +346,14 @@ class _Places:
     """Where the parts of a Project go in the new directory.
 
     `moves` maps directories of the Project to where they are now, and
-    `git_directories` are those of the restored repositories.
+    `git_directories` are those of the restored repositories, and `checkouts` the
+    places of their Checkouts.
     """
 
     def __init__(self, new: NewDirectory) -> None:
         self.moves: dict[str, Path] = {}
         self.git_directories: list[Path] = []
+        self.checkouts: list[Path] = []
         self._new = new
         self._taken = {_folded(UNFINISHED)}
         self._not_in_effect: Path | None = None
@@ -375,11 +378,17 @@ class _Places:
             self._not_in_effect = self.new_sibling([f"{root.name}-not-in-effect"])
         return self._not_in_effect
 
-    def find_root(self, nested: Manifest) -> Path:
+    def find_root(self, nested: Manifest, project: Manifest) -> Path:
         """Where a nested repository goes: to its place in the Project, or beside the
         Project if it has none there."""
-        is_git_directory = nested.git_directory == nested.path
-        place = self.inside(nested.path, may_have_files=not is_git_directory)
+        may_have_files = nested.git_directory != nested.path and (
+            # Nothing is written over the files beside a bare one.
+            nested.is_bare
+            or _is_where_its_files_were(nested, project)
+        )
+        place = self.inside(nested.path, may_have_files=may_have_files)
+        if place is not None and os.path.lexists(place / ".bare"):
+            place = None  # A symlink there could lead git to another directory.
         if place is None:
             is_named = not nested.is_bare or nested.name.endswith(".git")
             place = self.new_sibling([nested.name + ("" if is_named else ".git")])
@@ -416,6 +425,60 @@ class _Places:
         return place
 
 
+def _is_where_its_files_were(nested: Manifest, project: Manifest) -> bool:
+    """Whether the path of a nested repository agrees with the place of its files in the
+    Archive. Otherwise it could replace files of another repository."""
+    return any(
+        checkout.worktree is None
+        and checkout.is_included
+        and checkout.directory.startswith(f"{outer.directory}/")
+        and nested.path
+        == f"{outer.path}/{checkout.directory.removeprefix(f'{outer.directory}/')}"
+        for checkout in nested.checkouts
+        for outer in project.checkouts
+    )
+
+
+class _OtherPlaces:
+    """What belongs to other repositories in a directory that gets the files of one.
+
+    They are compared by what the file system says, which may know them by other names.
+    """
+
+    def __init__(self, place: Path, others: Iterable[Path]) -> None:
+        self._place = place
+        inside = [path for path in others if place in path.parents]
+        self._others = {_identity(path) for path in inside}
+        self._above = {
+            _identity(directory)
+            for path in inside
+            for directory in path.parents
+            if place in directory.parents
+        }
+
+    def has(self, path: str, *, is_directory: bool = False) -> bool:
+        """Whether something new at a relative path would be in one, or replace it."""
+        if not self._others:
+            return False
+        at, found = self._place, None
+        for part in path.split("/"):
+            at = at / part
+            found = _identity(at)
+            if found is None:
+                return False
+            if found in self._others:
+                return True
+        return not is_directory and found in self._above
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_dev, info.st_ino
+
+
 class _Restorer:
     """Restores the Project without its nested repositories, or one of those."""
 
@@ -435,6 +498,8 @@ class _Restorer:
         self._sources = sources
         self._git_directory: Path | None = None
         self._record: GitRecord | None = None
+        # Files of the Checkout in work whose place another repository has.
+        self._kept_out: set[str] = set()
         # In place of `git` in the manifest, if git couldn't use the repository.
         self._damaged: DamagedRepository | None = None
 
@@ -554,7 +619,13 @@ class _Restorer:
             repository = rebuild_repository(self._archive, directory, self._bases)
         except BaseMissing as exc:
             self._result.base_missing = exc
-            shutil.rmtree(root, ignore_errors=True)
+            if manifest.directory:
+                self._add_problem(f"the history isn't restored: {exc}")
+            # The git directory is gone. There may be files of another repository.
+            if directory == root / ".bare":
+                (root / ".git").unlink()
+            with suppress(OSError):
+                root.rmdir()
             return
         move_lfs_objects(
             self._archive.root / GIT_DIRECTORY / LFS_OBJECTS, directory, is_checked=True
@@ -586,30 +657,32 @@ class _Restorer:
         assert self._git_directory is not None and checkout.head is not None
         assert self._record is not None
         files = self._archive.root / git_files_directory(checkout.worktree)
-        lacking, refused = [], []
+        found = CheckedOut([], [], [])
         try:
-            lacking, refused = check_out(
+            found = check_out(
                 place,
                 checkout.head,
                 files,
                 self._manifest.files_of(checkout),
                 is_partial=self._record.is_partial,
+                is_taken=self._other_places(place).has,
             )
         except TreeMissing as exc:
             where = display_path(str(place))
             self._add_problem(f"{where} has only the saved files: {exc}")
-        if refused:
-            self._add_problem(refused_files(refused))
-        if lacking:
-            missing = MissingFiles(place, git_directory, lacking)
+        self._kept_out.update(found.kept_out)
+        if found.refused:
+            self._add_problem(refused_files(found.refused))
+        if found.lacking:
+            missing = MissingFiles(place, git_directory, found.lacking)
             missing.write_list()
             if self._result.incomplete is not None:
                 self._result.incomplete.missing.append(missing)
             else:
                 self._add_problem(
                     "files that aren't here, because this is a partial clone and only "
-                    f"its remote has their content: {name_some(lacking)}. This gets "
-                    f"them from there: `{for_people(missing.command)}`"
+                    f"its remote has their content: {name_some(found.lacking)}. This "
+                    f"gets them from there: `{for_people(missing.command)}`"
                 )
         for ref in checkout.extra_refs:
             if ref.stands_for not in (None, INDEX):
@@ -667,9 +740,18 @@ class _Restorer:
         self._put_files(checkout, place)
         self._accept_filtered(checkout, place)
 
+    def _other_places(self, place: Path) -> _OtherPlaces:
+        places = self._places
+        git_directories = [
+            path for path in places.git_directories if path != self._git_directory
+        ]
+        return _OtherPlaces(place, [*places.checkouts, *git_directories])
+
     def _put_files(self, checkout: SavedCheckout, place: Path) -> None:
         """Move the unpacked files of a Checkout over what is there from git."""
         self._result.places[checkout.directory] = place
+        others = self._other_places(place)
+        self._places.checkouts.append(place)
         source = self._sources.get(checkout.directory)
         if source is None:
             source = self._archive.unpacked.root / checkout.directory
@@ -679,6 +761,10 @@ class _Restorer:
             for entry in list(os.scandir(directory)):
                 new = target / entry.name
                 is_directory = entry.is_dir(follow_symlinks=False)
+                name = str(new.relative_to(place))
+                if others.has(name, is_directory=is_directory):
+                    self._kept_out.add(name)
+                    continue
                 if _is_directory(new):
                     if is_directory:
                         to_merge.append((Path(entry.path), new))
@@ -688,6 +774,12 @@ class _Restorer:
                     new.unlink()
                 # This replaces a symlink, and doesn't write to where it leads.
                 os.replace(entry.path, new)
+        if self._kept_out:
+            self._add_problem(
+                "files that aren't restored, because another repository is in their "
+                f"place: {name_some(sorted(self._kept_out))}"
+            )
+            self._kept_out.clear()
 
     def _remove_extra_refs(self) -> None:
         """Remove the refs that only the bundle had, but keep those for worktrees that

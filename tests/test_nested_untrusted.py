@@ -248,3 +248,161 @@ def test_remote_name_that_git_takes_for_an_option(
     script = next((tmp_path / "new").glob("*.sh"))
     subprocess.run(["sh", str(script)], capture_output=True)
     assert not ran.exists()
+
+
+# Places that belong to another repository of the same Archive.
+
+
+def without_history(forgery: Forgery) -> None:
+    """Make the nested repository one that needs its remote for anything at all."""
+    dropped = ("git/objects/", "git/shallow")
+
+    def change(nested: dict) -> None:
+        nested["git"].update(
+            only_unpushed=True, leaves_out_pushed=False, is_shallow=False,
+            is_partial=False,
+        )  # fmt: skip
+        files = nested["git"]["files"]
+        files[:] = [it for it in files if not it["path"].startswith(dropped)]
+
+    names = [entry.name for entry, _ in forgery.entries]
+    for name in names:
+        if name.startswith(tuple(f"nested/1/{it}" for it in dropped)):
+            forgery.remove(name)
+    change_nested(forgery, change)
+
+
+def move_nested(forgery: Forgery, path: Path, directory: str | None = None) -> None:
+    def change(nested: dict) -> None:
+        nested["project"]["path"] = nested["checkouts"][0]["path"] = str(path)
+        if directory is not None:
+            nested["checkouts"][0]["directory"] = directory
+
+    change_nested(forgery, change)
+
+
+@pytest.fixture
+def with_source(repo: Path) -> Path:
+    """The Project with a directory of its own."""
+    write(repo / "src" / "code.py", "of the project")
+    write(repo / "src" / "local.txt", "of the project")
+    git(repo, "add", "src")
+    git(repo, "commit", "-q", "-m", "source")
+    write(repo / "src" / "new.txt", "new")
+    return repo
+
+
+def test_kinds_of_history_that_no_backup_makes(
+    repo: Path, forgery: Forgery, tmp_path: Path, backups: Backups
+) -> None:
+    nested = forgery.manifest["nested_repositories"][0]
+    without_history(forgery)
+    needs_all = forgery.write(tmp_path / "needs-all")
+
+    project = Forgery(backups.run(repo).archive)
+    project.entries = [
+        item for item in project.entries if not item[0].name.startswith("git/")
+    ]
+    for entry, content in Forgery(backups.run(repo).archive).entries:
+        if entry.name.startswith("nested/1/git/") and entry.isreg():
+            project.add(entry.name.removeprefix("nested/1/"), content)
+
+    def swap(manifest: dict) -> None:
+        manifest["git"] = nested["git"]
+        for key in ("head", "extra_refs"):
+            manifest["checkouts"][0][key] = nested["checkouts"][0][key]
+
+    project.change_manifest(swap)
+    for archive in (needs_all, project.write(tmp_path / "project")):
+        for outcome in (
+            backups.verify(archive), backups.restore(archive, tmp_path / "new")
+        ):  # fmt: skip
+            assert outcome.code == 2
+            assert "leaves out commits" in outcome.err
+        assert not (tmp_path / "new").exists()
+
+
+def test_nested_repository_in_a_directory_of_the_project(
+    with_source: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """Its path isn't where the manifest has its files."""
+    forgery = Forgery(backups.run(with_source).archive)
+    move_nested(forgery, with_source / "src")
+
+    outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
+
+    assert outcome.code == 1
+    source = tmp_path / "new" / "api" / "src"
+    assert sorted(os.listdir(source)) == ["code.py", "local.txt", "new.txt"]
+    assert (source / "local.txt").read_text() == "of the project"
+    assert (tmp_path / "new" / "lib" / "local.txt").read_text() == "mine"
+
+
+def test_directory_of_a_repository_without_its_history_stays(
+    with_source: Path, tmp_path: Path, backups: Backups, monkeypatch
+) -> None:
+    """Even if the manifest were accepted, nothing of the Project would be deleted."""
+    monkeypatch.setattr(
+        "private_sync.manifest_reader._check_left_out_commits", lambda manifest: None
+    )
+    forgery = Forgery(backups.run(with_source).archive)
+    without_history(forgery)
+    move_nested(forgery, with_source / "src", "main/src")
+    archive = forgery.write(tmp_path / "forged")
+
+    outcome = backups.restore(archive, tmp_path / "new")
+
+    source = tmp_path / "new" / "api" / "src"
+    assert (source / "code.py").read_text() == "of the project"
+    assert outcome.code == 1
+    (problem,) = outcome.section("Problems while restoring")
+    assert problem.startswith(f"{source}: the history isn't restored")
+    verified = backups.verify(archive)
+    assert verified.code == 1
+    assert "the history can't be checked" in verified.out
+
+
+@pytest.mark.parametrize(
+    "place",
+    ["local.txt", "local.txt/deep", "post-checkout", "post-checkout/deep", "dir"],
+)
+def test_worktree_where_a_nested_repository_has_files(
+    place: str, repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    commit(repo / "lib", "dir/x.txt", "x")
+    git(repo, "worktree", "add", "-q", str(repo / "linked"))
+    write(repo / "linked" / "new.txt", "new")
+    forgery = Forgery(backups.run(repo).archive)
+    path = str(repo / "lib" / place)
+    forgery.change_manifest(lambda it: it["checkouts"][1].update(path=path))
+
+    outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
+
+    assert outcome.code == 1
+    linked = tmp_path / "new" / "api" / "lib" / place
+    assert sorted(os.listdir(linked)) == [".git", "a.txt", "new.txt"]
+    name = "dir/x.txt" if place == "dir" else place.partition("/")[0]
+    (problem,) = outcome.section("Problems while restoring")
+    assert "another repository is in their place" in problem and name in problem
+
+
+def test_symlink_in_the_place_of_a_git_directory(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    own = make_repo(tmp_path / "own", {"b.txt": "b"})
+    holder = repo / "holder"
+    holder.mkdir()
+    git(holder, "clone", "-q", "--bare", str(own), ".bare")
+    git(holder / ".bare", "remote", "remove", "origin")
+    write(holder / ".git", "gitdir: ./.bare\n")
+    git(holder, "worktree", "add", "-q", str(holder / "main"))
+    forgery = Forgery(backups.run(repo).archive)
+    forgery.add_symlink("main/holder/.bare", str(outside))
+
+    outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
+
+    assert list(outside.iterdir()) == []
+    assert outcome.code == 1
+    assert (tmp_path / "new" / "holder.git" / ".bare" / "HEAD").is_file()

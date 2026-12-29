@@ -391,6 +391,7 @@ def _any_checkout(data: dict, directory: str, length: int) -> SavedCheckout:
 
 def _check_consistency(manifest: Manifest) -> None:
     _check_repository(manifest)
+    _check_left_out_commits(manifest)
     directories = {it.directory for it in manifest.checkouts if it.is_included}
     if any(_checkout_of(path) not in directories for path in manifest.files):
         raise _Invalid("a file belongs to no Checkout")
@@ -421,6 +422,17 @@ def _check_consistency(manifest: Manifest) -> None:
         of_checkout[path.removeprefix(f"{directory}/")] = saved
     for nested in manifest.nested:
         nested.files_by_checkout = by_checkout
+
+
+def _check_left_out_commits(manifest: Manifest) -> None:
+    """The Project and nested repositories have different ways to leave out commits that
+    are on a remote. A restore of one that has the other's would be incomplete without a
+    word about it."""
+    if (manifest.git is not None and manifest.git.leaves_out_pushed) or any(
+        nested.git is not None and nested.git.only_unpushed
+        for nested in manifest.nested
+    ):
+        raise _Invalid("a repository leaves out commits in a way that it can't")
 
 
 def _check_repository(manifest: Manifest) -> None:

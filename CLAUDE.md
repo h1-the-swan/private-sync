@@ -436,6 +436,12 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `is_git_name` keeps files out of `.git`, and `_Places.inside` in `restore.py` keeps worktrees
   and nested repositories out of git directories, where a file could become a hook.
   `CheckedArchive.left_out` has the files that this concerns. The rest is still restored.
+- What one repository of an Archive restores must not change what another one did. `find_root`
+  lets a nested one into a directory with files only if its path agrees with the place of its
+  files in the Archive, and `_OtherPlaces` keeps its files out of Checkouts that are inside it.
+  After a failure, remove only what the same step has created.
+- `_check_left_out_commits` in `manifest_reader.py` refuses `only_unpushed` for a nested repository
+  and `leaves_out_pushed` for the Project, since only the other one has code that reports it.
 - git takes any directory with `HEAD`, `objects` and `refs` for a repository, and its config can
   name programs. `disarm_repositories` in `bare_repositories.py` looks for those among the
   restored files, with `--only` too.

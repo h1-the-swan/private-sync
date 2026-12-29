@@ -113,6 +113,9 @@ def _add(result: Verification, manifest: Manifest, found: _Verified) -> None:
     if found.odd_objects is not None:
         lines = found.odd_objects.splitlines()
         result.odd_objects += [where + line for line in lines]
+    if manifest.directory and found.base_missing is not None:
+        problem = f"the history can't be checked: {found.base_missing}"
+        result.problems.append(where + problem)
     directories = {item.worktree: item.directory for item in manifest.checkouts}
     for worktree, operations_there in found.in_progress.items():
         name = directories[worktree] or f"{where}{checkout_directory(worktree)}"
