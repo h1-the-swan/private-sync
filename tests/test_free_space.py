@@ -1,5 +1,6 @@
 """What `backup` says about the free space on the Target."""
 
+import errno
 import resource
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ from lfs_helpers import Store
 from project_helpers import git, make_repo, random_bytes, tree_state, write
 
 from private_sync import contents, free_space
+from private_sync.stop_signals import Stopped
 
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("age") is None,
@@ -93,14 +95,64 @@ def test_content_that_fits_uncompressed_needs_no_estimate(
         return sample_files(files)
 
     monkeypatch.setattr(contents, "sample_files", sample)
-    disk.free = 2 * MB
+    disk.free = 2 * MB + KB
     assert backups.run(project).err == ""
     assert sampled == []
 
     # Now only compression makes it fit.
-    disk.free = 2 * MB - 1
+    disk.free = 2 * MB
     assert backups.run(project).err == ""
     assert len(sampled) == 2
+
+
+def test_estimate_that_fails_causes_no_warning(
+    project: Path, backups: Backups, disk: Disk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(files: list[tuple[str, int]]) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(contents, "sample_files", fail)
+    disk.free = KB
+
+    run = backups.run(project)
+
+    assert (run.code, run.err) == (0, "")
+    assert run.archive.exists()
+
+
+@pytest.mark.parametrize("stop", [Stopped, KeyboardInterrupt])
+def test_estimate_can_be_stopped(
+    stop: type[BaseException],
+    project: Path,
+    backups: Backups,
+    disk: Disk,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def interrupt(files: list[tuple[str, int]]) -> None:
+        raise stop("stopped by a test")
+
+    monkeypatch.setattr(contents, "sample_files", interrupt)
+    disk.free = KB
+
+    if stop is Stopped:
+        assert "stopped by a test" in backups.fail(project)
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            backups.run(project)
+    assert backups.files() == []
+
+
+def test_many_files_take_space_even_if_they_are_empty(
+    home: Path, backups: Backups, disk: Disk
+) -> None:
+    for number in range(2000):
+        write(home / "many" / f"{number}.txt", "")
+    disk.free = 20 * KB
+
+    run = backups.run(home / "many")
+
+    assert run.archive.stat().st_size > disk.free
+    assert "warning" in run.err
 
 
 def test_only_layers_up_to_the_cut_off_count(
@@ -111,7 +163,7 @@ def test_only_layers_up_to_the_cut_off_count(
 
     small = backups.run(project, "--through", "small-private")
 
-    assert "about 3.0 KB, and 2.0 KB are free" in small.err
+    assert "about 3.1 KB, and 2.0 KB are free" in small.err
     disk.free = 4 * KB
     assert backups.run(project, "--through", "small-private").err == ""
     assert "warning" in backups.run(project).err
@@ -201,6 +253,27 @@ def test_target_that_fails_to_answer(
 
     assert (run.code, run.err) == (0, "")
     assert "Free on" not in run.out
+
+
+def test_target_that_drops_out_before_the_question(
+    project: Path, backups: Backups, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    is_dir = Path.is_dir
+
+    def fail_in_thread(path: Path, **options: bool) -> bool:
+        if threading.current_thread() is not threading.main_thread():
+            raise OSError(errno.EIO, "Input/output error")
+        return is_dir(path, **options)
+
+    uncaught: list[object] = []
+    monkeypatch.setattr(threading, "excepthook", uncaught.append)
+    monkeypatch.setattr(Path, "is_dir", fail_in_thread)
+
+    run = backups.run(project)
+
+    assert (run.code, run.err) == (0, "")
+    assert "Free on" not in run.out
+    assert uncaught == []
 
 
 @pytest.fixture

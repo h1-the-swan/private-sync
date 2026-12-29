@@ -232,7 +232,9 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   has its name. Never let its answer, or the lack of one, change the exit code. It asks in the
   Repo Folder, which can have a limit of its own.
 - `_find_low_space` in `backup.py` samples files only if the content wouldn't fit uncompressed, so
-  that other runs stay fast. The finished bundle counts with its real size.
+  that other runs stay fast. The finished bundle counts with its real size, and each file with
+  `_SIZE_BESIDE_CONTENT`, which the estimates of `preview` leave out. An estimate that fails means
+  no warning.
 - `exclusive_run` in `exclusive_run.py` locks the Project with `flock` on a file in the cache
   directory. The file also lists the `.partial` files the run has created. Only those are
   removed after a killed run, so files of other users, Machines or Projects are never

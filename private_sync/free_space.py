@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+from contextlib import suppress
 from pathlib import Path
 
 # A drive that sleeps can take several seconds to answer.
@@ -19,18 +20,17 @@ def free_space(directory: Path, target: Path) -> int | None:
     answer: list[int] = []
 
     def ask() -> None:
-        place = directory
-        while not place.is_dir():
-            if place == target:
-                return
-            place = place.parent
-        try:
+        # Python would print whatever leaves the thread.
+        with suppress(Exception):
+            place = directory
+            while not place.is_dir():
+                if place == target:
+                    return
+                place = place.parent
             usage = shutil.disk_usage(place)
-        except OSError:
-            return
-        # Some network and FUSE file systems report zeros or made-up numbers.
-        if usage.total > 0 and 0 <= usage.free <= usage.total:
-            answer.append(usage.free)
+            # Some network and FUSE file systems report zeros or made-up numbers.
+            if usage.total > 0 and 0 <= usage.free <= usage.total:
+                answer.append(usage.free)
 
     # A Target that no longer responds can block the call for good, and no signal would
     # end it. The process doesn't wait for a daemon thread when it exits.

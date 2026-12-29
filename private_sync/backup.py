@@ -98,6 +98,10 @@ _CANNOT_WRITE = re.compile(
 
 MISSING_CHECKOUT = "missing-checkout"
 
+# About how many bytes a file takes in an Archive for its tar header and its entry in
+# the manifest. It was 40 to 150 in measurements, depending mostly on the names.
+_SIZE_BESIDE_CONTENT = 80
+
 # How often a history is saved anew because a repository has changed meanwhile.
 _ATTEMPTS = 3
 
@@ -322,19 +326,25 @@ def _find_low_space(
     """Compare the free space with an estimate, if the content might not fit.
 
     An estimate reads parts of every file, so there is none if the content would fit
-    even without compression.
+    even without compression. One that fails means no warning.
     """
     free = free_space(folder, target.path)
     if free is None:
         return None
     history = _known_history_size(plan, cut_off, saved)
-    if files_size(plan, cut_off) + history + plan.lfs_size(cut_off) <= free:
-        return None
+    layers = layers_through(cut_off)
+    files = sum(it.files for it in plan.layer_totals() if it.layer in layers)
     # What git stores is compressed already.
-    estimate = history + estimate_files_size(plan.checkouts, layers_through(cut_off))
-    for lfs in plan.all_lfs:
-        lfs.sample()
-        estimate += lfs.compressed_size(lfs.to_save(cut_off))
+    fixed = history + files * _SIZE_BESIDE_CONTENT
+    if files_size(plan, cut_off) + plan.lfs_size(cut_off) + fixed <= free:
+        return None
+    try:
+        estimate = fixed + estimate_files_size(plan.checkouts, layers)
+        for lfs in plan.all_lfs:
+            lfs.sample()
+            estimate += lfs.compressed_size(lfs.to_save(cut_off))
+    except Exception:
+        return None
     return LowSpace(plan.project.root, estimate, free) if estimate > free else None
 
 
