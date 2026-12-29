@@ -371,7 +371,7 @@ def test_compare_a_damaged_repository(repo: Path, home: Path, backups: Backups) 
     empty = make_repo(home / "empty", {"other.txt": "other"})
     outcome = backups.outcome("compare", archive, str(empty), *key)
     assert outcome.code == 1
-    assert "keeps its commits from being compared" in outcome.out
+    assert "Its commits can't be compared" in outcome.out
 
 
 def missing_commit_before_head(repo: Path) -> None:

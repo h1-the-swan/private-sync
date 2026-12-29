@@ -442,6 +442,12 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `restore` works in the destination, because moving within a file system needs no extra room
   and git records absolute paths of worktrees. The directory `UNFINISHED` is there until the
   end, and a failure removes everything that was created.
+- `restore` says first that the Project itself is complete if only nested repositories make the
+  exit code 1. `Restoration.is_project_restored` decides that, so a new reason for exit code 1
+  has to be in it, or in the `problems` of the repository that it concerns. `own_notices` in
+  `manifest_reader.py` tells by their places which saved problems are about nested ones.
+- git also refuses repositories that are whole, and a clone may only be shallow or partial. So
+  output says that git couldn't use a repository, never that the repository is damaged.
 - `link_worktree` writes git's record of a worktree by hand, since `git worktree add` picks the
   name itself.
 - `check_objects` accepts what `git fsck` says about whole objects that break a rule of git's

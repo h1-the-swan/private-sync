@@ -60,7 +60,7 @@ STORED_CONTENT = "git cat-file blob :%f"
 _ANY_LINE_ENDING = {"core.autocrlf": "input"}
 
 HOW_TO_TURN_ON = "HOW-TO-TURN-ON.txt"
-# Has what git couldn't use of a damaged repository.
+# Has the rest of a git directory that git couldn't use.
 LEFTOVERS = "git-directory"
 
 
@@ -70,7 +70,7 @@ class SetAside:
 
     `settings` are those for the whole repository. `worktree_settings` maps the git
     directory of a Checkout to its own, with the name of the file that has them.
-    `leftovers` is a directory with what git couldn't use of a damaged repository.
+    `leftovers` is a directory with the rest of a git directory that git couldn't use.
     """
 
     settings: list[Setting] = field(default_factory=list)
@@ -457,9 +457,12 @@ def _paths(file: Path) -> list[str]:
 
 
 def write_set_aside(
-    set_aside: SetAside, files: Path, repository: Path, directory: Path
+    set_aside: SetAside, files: Path, repository: Path, root: Path, directory: Path
 ) -> None:
-    """Put everything that isn't in effect into a new directory, with instructions."""
+    """Put everything that isn't in effect into a new directory, with instructions.
+
+    `repository` is the git directory of the restored repository at `root`.
+    """
     directory.mkdir(parents=True)
     set_aside.directory = directory
     commands = set_aside.commands
@@ -492,7 +495,8 @@ def write_set_aside(
         text += _HOW_TO_USE + "".join(f"    {command}\n" for command in commands)
     if set_aside.leftovers is not None:
         os.replace(set_aside.leftovers, directory / LEFTOVERS)
-        text += _LEFTOVERS if not commands else f"\n{_LEFTOVERS}"
+        text += "\n" * bool(commands) + _LEFTOVERS
+        text += f"The repository is in {display_path(str(root))}.\n"
     (directory / HOW_TO_TURN_ON).write_bytes(text.encode())
 
 

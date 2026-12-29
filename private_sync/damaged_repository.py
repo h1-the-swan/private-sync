@@ -214,8 +214,8 @@ def _restore_refs(result: DamagedRepository, objects: set[str]) -> None:
             record.symbolic_refs[name] = target
     if lost:
         result.problems.append(
-            "refs that were damaged, or whose objects are missing, aren't restored: "
-            + name_some(lost)
+            "refs that git couldn't read, or whose objects are missing, aren't "
+            f"restored: {name_some(lost)}"
         )
     # The reflogs may show where a lost ref was.
     for name in _files_below(copy / _LOGS):

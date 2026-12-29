@@ -735,11 +735,15 @@ def _saved_nested(backup: Backup) -> list[str]:
         for nested in backup.nested
     )
     if from_remote:
+        start = "A restore"
+        if len(backup.nested) > 1:
+            start = f"For {from_remote:,} of them, a restore"
+        remote = "its remote" if from_remote == 1 else "their remotes"
+        what = "it" if from_remote == 1 else "them"
         lines += [
-            f"  For {from_remote:,} of them, a restore also needs their remote, or "
-            "another clone. It has the older",
+            f"  {start} also needs {remote}, or another clone, for the older",
             f"  commits and the unchanged files. {NOT_INCLUDED} in the Archive lists "
-            "them.",
+            f"{what}.",
         ]
     return lines + _nested_left_out(backup.plan)
 

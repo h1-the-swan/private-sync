@@ -15,6 +15,7 @@ from private_sync.compare_commits import MissingRef
 from private_sync.compare_files import Difference, Status
 from private_sync.git_settings import is_harmless_url
 from private_sync.grouped_paths import group_paths
+from private_sync.lfs_objects import LFS_NOT_SAVED
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
 from private_sync.missing_content import for_people
 from private_sync.paths import display_path, printable, shell_word
@@ -61,7 +62,11 @@ def render_verification(verification: Verification) -> str:
 
 def render_restoration(restoration: Restoration) -> str:
     manifest = restoration.manifest
-    lines = [f"Restored: {_path(restoration.root)}", *_facts(manifest)]
+    lines = [
+        *_completeness(restoration),
+        f"Restored: {_path(restoration.root)}",
+        *_facts(manifest),
+    ]
     lines += _section("Linked worktrees", _restored_worktrees(restoration), whole=True)
     lines += _section(
         "Checkouts that aren't in the Archive",
@@ -95,6 +100,7 @@ def render_restoration(restoration: Restoration) -> str:
             if directory in repository.places
         },
     )
+    lines += _leftovers(restoration)
     for repository in (restoration, *restoration.nested):
         lines += _set_aside(repository)
     title = "Settings that were saved without a password or token"
@@ -112,8 +118,39 @@ def render_restoration(restoration: Restoration) -> str:
     lines += _incomplete(restoration)
     lines += _links(restoration)
     lines += _saved_notices(manifest)
-    lines += _section("Problems while restoring", restoration.problems)
+    lines += _section("Problems while restoring", restoration.all_problems)
     return "\n".join(lines) + "\n"
+
+
+def _completeness(restoration: Restoration) -> list[str]:
+    """Says that the exit code is only about nested repositories, if that is so."""
+    if not (restoration.has_problems and restoration.is_project_restored):
+        return []
+    line = "Everything that the Archive has of the Project itself is restored."
+    if _has_whole_project(restoration.manifest):
+        line = "The Project itself is complete."
+    number = len(restoration.incomplete_nested)
+    if number == 1:
+        line += " 1 nested repository still needs its remote."
+    elif number:
+        line += f" {number:,} nested repositories still need their remotes."
+    lines = [line]
+    if restoration.manifest.problems or restoration.all_problems:
+        lines.append("The problems listed below concern only nested repositories.")
+    return lines
+
+
+def _has_whole_project(manifest: Manifest) -> bool:
+    """Whether nothing of the Project was left out or lacking that an Archive can have,
+    although that was no problem."""
+    git = manifest.git
+    notes = manifest.own_notices(manifest.notes)
+    return (
+        not manifest.layers_left_out
+        and all(checkout.is_included for checkout in manifest.checkouts)
+        and not (git is not None and git.is_incomplete)
+        and all(note.code != LFS_NOT_SAVED for note in notes)
+    )
 
 
 def _without_secrets(restoration: Restoration, *, of_copy: bool) -> list[str]:
@@ -168,7 +205,7 @@ def _incomplete(restoration: Restoration) -> list[str]:
         "or later:",
         f"  {for_people(['sh', str(restoration.script)])}",
         "Until then, git shows these files as deleted and can't commit.",
-        "For the first of them, it runs:",
+        "It runs:" if len(found) == 1 else "For the first of them, it runs:",
         *(f"  {for_people(command)}" for command in first.commands),
         "Without the remotes, run this again for a new directory, with --history-from "
         "and the path of",
@@ -252,8 +289,9 @@ def _facts(manifest: Manifest) -> list[str]:
         lines.append(f"Nested repositories: {len(manifest.nested):,}")
     if manifest.git_copy is not None:
         lines.append(
-            "git couldn't use the repository when it was saved, so the Archive has a "
-            f"copy of its git directory: {manifest.git_copy.reason}"
+            f"{display_path(manifest.path)}: git couldn't use the repository when it "
+            "was saved, so the Archive has a copy of its git directory: "
+            f"{manifest.git_copy.reason}"
         )
     return [printable(line) for line in lines]
 
@@ -274,6 +312,18 @@ def _in_progress(title: str, found: Mapping[str, list[Operation]]) -> list[str]:
     return _section(title, items)
 
 
+def _leftovers(restoration: Restoration) -> list[str]:
+    """Where the rest of each copied git directory is, by the repository."""
+    items = []
+    for repository in (restoration, *restoration.nested):
+        set_aside = repository.set_aside
+        if set_aside.leftovers is not None and set_aside.directory is not None:
+            place = _path(set_aside.directory / LEFTOVERS)
+            items.append(f"{_path(repository.root)}: {place}")
+    title = "What is left of git directories that git couldn't use, by repository"
+    return _section(title, items, whole=True)
+
+
 def _set_aside(repository: RestoredRepository) -> list[str]:
     set_aside = repository.set_aside
     if not set_aside or set_aside.directory is None:
@@ -289,14 +339,9 @@ def _set_aside(repository: RestoredRepository) -> list[str]:
     items += [f"hook {display_path(name)}" for name in set_aside.hooks]
     if set_aside.has_attributes:
         items.append("info/attributes, which chooses programs for some files")
-    leftovers = []
-    if set_aside.leftovers is not None:
-        place = _path(set_aside.directory / LEFTOVERS)
-        leftovers = ["", f"The rest of the damaged git directory is in {place}."]
     if not items:
-        return leftovers
+        return []
     return [
-        *leftovers,
         *_section(
             f"{_of_nested(repository)}Not in effect, because these can make git run "
             "programs",
@@ -498,12 +543,7 @@ def _warnings(comparison: Comparison) -> list[str]:
             "or one with a new history."
         )
     if manifest.git_copy is not None:
-        lines.append("Staged content of the damaged repository isn't compared.")
-    if history.damage is not None:
-        lines.append(
-            "The damage keeps its commits from being compared: "
-            + printable(history.damage)
-        )
+        lines += _limits_of_copy(manifest, history.damage)
     if history.base_missing:
         lines += _section(
             "The Archive has only the commits that were on no remote, and what they "
@@ -530,12 +570,7 @@ def _warnings_of_nested(nested: RepositoryComparison) -> list[str]:
     history, where = nested.history, _where(nested.manifest)
     lines = []
     if nested.manifest.git_copy is not None:
-        lines.append(f"{where}Staged content of the damaged repository isn't compared.")
-    if history.damage is not None:
-        lines.append(
-            f"{where}The damage keeps its commits from being compared: "
-            + printable(history.damage)
-        )
+        lines += _limits_of_copy(nested.manifest, history.damage)
     if history.is_unrelated:
         lines.append(
             f"{where}No commit in the Archive is here. The one here may be another "
@@ -546,6 +581,18 @@ def _warnings_of_nested(nested: RepositoryComparison) -> list[str]:
             f"{where}The repository here is a shallow clone. Older commits that it "
             "lacks can count as missing."
         )
+    return lines
+
+
+def _limits_of_copy(manifest: Manifest, damage: str | None) -> list[str]:
+    """What can't be compared of a repository that git couldn't use."""
+    where = f"{display_path(manifest.path)}: "
+    lines = [
+        f"{where}Staged content isn't compared, because git couldn't use the "
+        "repository when it was saved."
+    ]
+    if damage is not None:
+        lines.append(f"{where}Its commits can't be compared: {printable(damage)}")
     return lines
 
 

@@ -105,10 +105,10 @@ class _Verified:
 
 def _add(result: Verification, manifest: Manifest, found: _Verified) -> None:
     where = ""
-    if manifest.directory:
+    if manifest.directory or manifest.git_copy is not None:
         where = f"{display_path(manifest.path)}: "
-        if found.needs_remote:
-            result.need_remotes.append(manifest)
+    if manifest.directory and found.needs_remote:
+        result.need_remotes.append(manifest)
     result.problems += [where + problem for problem in found.problems]
     if found.odd_objects is not None:
         lines = found.odd_objects.splitlines()

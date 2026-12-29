@@ -90,7 +90,8 @@ class RestoredRepository:
     operation in progress needs. `set_aside` is what isn't in effect, and `in_progress`
     is by the directory of a Checkout in the Archive. `base_missing` is why the history
     isn't restored, if it needs commits from a remote. `incomplete` is what a nested
-    repository still needs from one.
+    repository still needs from one. `problems` are what differs from the original in
+    ways that a user has to know of.
     """
 
     manifest: Manifest
@@ -102,18 +103,17 @@ class RestoredRepository:
     in_progress: dict[str, list[Operation]] = field(default_factory=dict)
     base_missing: BaseMissing | None = None
     incomplete: Incomplete | None = None
+    problems: list[str] = field(default_factory=list)
 
 
 @dataclass(kw_only=True)
 class Restoration(RestoredRepository):
-    """A restored Project. `problems` are what differs from the original in ways that a
-    user has to know of, in any repository. `script` completes the nested repositories
-    that need their remotes."""
+    """A restored Project. Its `problems` include those that may concern any repository.
+    `script` completes the nested repositories that need their remotes."""
 
     destination: Path
     nested: list[RestoredRepository] = field(default_factory=list)
     links: RestoredLinks = field(default_factory=RestoredLinks)
-    problems: list[str] = field(default_factory=list)
     script: Path | None = None
 
     @property
@@ -121,12 +121,30 @@ class Restoration(RestoredRepository):
         return [it for it in self.nested if it.incomplete is not None]
 
     @property
+    def all_problems(self) -> list[str]:
+        """Those of the Project, and then those of each nested repository."""
+        return [it for of in (self, *self.nested) for it in of.problems]
+
+    @property
     def has_problems(self) -> bool:
         return bool(
             self.manifest.problems
-            or self.problems
+            or self.all_problems
             or self.base_missing
             or self.incomplete_nested
+        )
+
+    @property
+    def is_project_restored(self) -> bool:
+        """Whether nothing is wrong with the Project, apart from its nested
+        repositories. The Archive can still have less than all of it."""
+        manifest = self.manifest
+        return not (
+            manifest.own_notices(manifest.problems)
+            or manifest.git_copy is not None
+            or self.problems
+            or self.base_missing
+            or self.incomplete
         )
 
 
@@ -252,7 +270,7 @@ def _restore(
     result.problems += archive.left_out
     archive.forget_left_out()
     sources = _set_nested_aside(archive)
-    restorer = _Restorer(archive, result, places, sources, bases, result.problems)
+    restorer = _Restorer(archive, result, places, sources, bases)
     restorer.run()
     restorers = [restorer]
     # In this order, one that is nested in another comes after it.
@@ -264,9 +282,7 @@ def _restore(
             repository.manifest, places.find_root(repository.manifest)
         )
         result.nested.append(nested)
-        restorer = _Restorer(
-            repository, nested, places, sources, bases, result.problems
-        )
+        restorer = _Restorer(repository, nested, places, sources, bases)
         restorer.run()
         restorers.append(restorer)
     for restorer in restorers:
@@ -410,7 +426,6 @@ class _Restorer:
         places: _Places,
         sources: Mapping[str, Path],
         bases: Sequence[Path],
-        problems: list[str],
     ) -> None:
         self._bases = bases
         self._archive = archive
@@ -418,7 +433,6 @@ class _Restorer:
         self._result = result
         self._places = places
         self._sources = sources
-        self._problems = problems
         self._git_directory: Path | None = None
         self._record: GitRecord | None = None
         # In place of `git` in the manifest, if git couldn't use the repository.
@@ -471,14 +485,15 @@ class _Restorer:
                 result.set_aside,
                 damaged.files if damaged else self._archive.root / GIT_DIRECTORY,
                 self._git_directory or result.root / ".git",
+                result.root,
                 self._places.not_in_effect(root) / self._manifest.directory,
             )
 
     def _add_problem(self, problem: str) -> None:
         where = ""
-        if self._manifest.directory:
+        if self._manifest.directory or self._manifest.git_copy is not None:
             where = f"{display_path(str(self._result.root))}: "
-        self._problems.append(where + problem)
+        self._result.problems.append(where + problem)
 
     def _make_git_directory(self) -> Path:
         """The new place of the git directory, which is like the old one."""

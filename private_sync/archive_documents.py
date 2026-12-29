@@ -117,7 +117,7 @@ def restore_document(backup: Backup) -> str:
         ]
     elif backup.git_copy is not None:
         lines += [
-            "## The files and the damaged repository",
+            "## The files and the repository that git couldn't use",
             "",
             *_damaged_repository(_Place(backup), backup.git_copy),
         ]
@@ -214,7 +214,7 @@ def _damaged_repository(place: _Place, copy: GitDirectoryCopy) -> list[str]:
         commands = [
             f"git init --quiet --bare --object-format={object_format(git_directory)} "
             f"{root}/.git",
-            "# What git reads as mere data. It is as damaged as it was.",
+            "# What git reads as mere data, in the state that it was in.",
             *(
                 f"cp -R {source}/{name} {root}/.git/"
                 for name in _PLAIN_DATA
@@ -849,8 +849,8 @@ def _git_state_left_out(backup: Backup) -> list[str]:
     if backup.git_copy is not None:
         lines = [
             "git couldn't use the repository, so the Archive has a copy of the git "
-            "directory. Whatever was damaged or missing is so in the copy too. These "
-            "are left out:",
+            "directory. What git couldn't read or find there is the same in the copy. "
+            "These are left out:",
             "",
             "- locks, unfinished files and caches, which git makes again",
             "- hooks whose name ends in `.sample`",

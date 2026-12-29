@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from private_sync.archive import SavedFile
@@ -73,6 +74,7 @@ class SavedCheckout:
 class SavedNotice:
     """A problem or note from the run that made the Archive, in its own words."""
 
+    code: str
     checkout: str | None
     path: str | None
     message: str
@@ -134,6 +136,31 @@ class Manifest:
         while directory not in self.files_by_checkout:
             directory = directory.rpartition("/")[0]
         del self.files_by_checkout[directory][path.removeprefix(f"{directory}/")]
+
+    def own_notices(self, notices: Iterable[SavedNotice]) -> list[SavedNotice]:
+        """Those that aren't about a nested repository or something in one."""
+        checkouts = {item.directory: item.path for item in self.checkouts}
+        # One without a Checkout in the Archive only has its path.
+        paths = {nested.path for nested in self.nested}
+        directories = {
+            checkout.directory
+            for nested in self.nested
+            for checkout in nested.checkouts
+            if checkout.is_included
+        }
+
+        def is_nested(notice: SavedNotice) -> bool:
+            if not notice.checkout or not notice.path:
+                return False
+            around = checkouts.get(notice.checkout)
+            if around and posixpath.normpath(f"{around}/{notice.path}") in paths:
+                return True
+            place = f"{notice.checkout}/{notice.path}"
+            while place and place not in directories:
+                place = place.rpartition("/")[0]
+            return bool(place)
+
+        return [notice for notice in notices if not is_nested(notice)]
 
     @property
     def is_repository(self) -> bool:
@@ -502,6 +529,7 @@ def _saved_file(data: dict) -> SavedFile:
 
 def _notice(data: dict) -> SavedNotice:
     return SavedNotice(
+        _text(data["code"]),
         _optional(_text, data["checkout"]),
         _optional(_text, data["path"]),
         _text(data["message"]),

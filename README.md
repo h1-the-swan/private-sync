@@ -703,7 +703,7 @@ which parts they don't bring back. An Archive holds:
 |---|---|
 | `main/`, `worktrees/<name>/` | the saved files of each checkout, also of nested repositories |
 | `git/history.bundle` | a [git bundle](https://git-scm.com/docs/git-bundle) with all commits, branches, tags, stashes and staged content |
-| the rest of `git/` | config, hooks, and what git knows of each checkout. Shallow, partial and damaged repositories have git's own files here in place of the bundle |
+| the rest of `git/` | config, hooks, and what git knows of each checkout. Shallow and partial clones, and repositories that git can't use, have git's own files here in place of the bundle |
 | `nested/<number>/git/` | the same for each nested repository |
 | `RESTORE.md`, `NOT-INCLUDED.md` | how to restore, and what was left out and why |
 | `manifest.json` | the Layer, reason and SHA-256 checksum of each file, the refs, and problems. The format is in [`schemas/private-sync-manifest.schema.json`](schemas/private-sync-manifest.schema.json) |
@@ -797,10 +797,11 @@ names the remotes that have it.
 points at it, belongs to the Project of that directory, together with its worktrees. Loose files
 beside it, in no worktree, are listed in a note and not saved.
 
-**A damaged repository** is a problem with exit code 1. The Archive then has a copy of the git
-directory without passwords, and all files, split by size like gitignored ones. `restore`
-recovers the commits, branches and staged content that are usable, and puts the rest beside the
-Project. The same happens if git refuses a repository because another user owns it, which
+**A repository that git can't use**, for example because it is damaged, is a problem with exit
+code 1. The Archive then has a copy of the git directory without passwords, and all files, split
+by size like gitignored ones. `restore` recovers the commits, branches and staged content that
+are usable, and puts the rest beside the Project. The output lists the place for each repository.
+The same happens if git refuses a repository because another user owns it, which
 `git config --global --add safe.directory <path>` changes. A submodule that has lost its `.git`
 file is a problem too, and its files are split in the same way.
 
@@ -872,6 +873,10 @@ older commits and the files you hadn't changed are missing until you get them fr
 ```bash
 sh ~/restored/api-get-from-remotes.sh
 ```
+
+If nothing else is missing, the output starts by saying that the Project itself is complete. When
+the Archive has less than the whole Project, because of a Cut-off for example, it says that
+everything the Archive has of the Project is restored.
 
 The script needs git 2.36 or later and access to the remotes. If you don't know where the
 Archive comes from, look at the URLs in it first. It keeps the files that are there, so you can
