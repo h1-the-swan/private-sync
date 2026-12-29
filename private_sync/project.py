@@ -274,6 +274,12 @@ def _real(path: str | Path) -> Path:
     return Path(os.path.realpath(path))
 
 
+def is_in_main_checkout(git_directory: Path) -> bool:
+    """Whether a git directory, given by its resolved path, belongs to a main checkout
+    with an index around it. If `core.bare` is set there, that is a mistake."""
+    return git_directory.name == ".git" and (git_directory / "index").exists()
+
+
 def _find_main(
     git_directory: Path, start: Path | None
 ) -> Checkout | MissingCheckout | None:
@@ -285,11 +291,7 @@ def _find_main(
     is_bare = run_git(git_directory, "rev-parse", "--is-bare-repository") == "true\n"
     if setting.strip():
         path = _real(git_directory / setting.removesuffix("\n"))
-    elif is_bare and not (
-        # `core.bare` was set by mistake on a repository with a main checkout.
-        git_directory.name == ".git"
-        and (git_directory / "index").exists()
-    ):
+    elif is_bare and not is_in_main_checkout(git_directory):
         return None
     elif git_directory.name == ".git":
         path = git_directory.parent

@@ -13,6 +13,7 @@ from private_sync.checkout import (
     IGNORED_REPOSITORY,
     UNREADABLE,
     CheckoutScan,
+    checkout_name,
 )
 from private_sync.contents import CheckoutContents, Content
 from private_sync.ignored_content import walk_ignored
@@ -366,20 +367,24 @@ def _choose(sizes: Counter[str], larger_than: int | None = None) -> Iterator[str
         ]
 
 
-def add_suggestions(
-    item: LargeItem,
-    checkouts: list[CheckoutContents],
-    rules: Rules,
-    separate_directories: Collection[str],
-    nested: Collection[NestedPlan],
-    lfs: Collection[LfsObjects],
-) -> None:
-    """Suggest Rules for an item, or say why not.
+@dataclass(frozen=True)
+class Surroundings:
+    """What decides, beside an item itself, whether a Rule for it can be suggested.
 
     `separate_directories` is as for `walk_ignored`, and `nested` are the nested
     repositories of the plan. `lfs` has the objects that the history of each repository
     may have to have instead of a file.
     """
+
+    checkouts: list[CheckoutContents]
+    rules: Rules
+    separate_directories: Collection[str]
+    nested: Collection[NestedPlan]
+    lfs: Collection[LfsObjects]
+
+
+def add_suggestions(item: LargeItem, around: Surroundings) -> None:
+    """Suggest Rules for an item, or say why not."""
     pattern = exact_pattern(item.path)
     if pattern is None:
         item.withheld += [
@@ -394,12 +399,9 @@ def add_suggestions(
     saved_by_move = sum(sizes.values()) - sizes[EXTRAS.name]
     if saved_by_move * _MIN_MOVE_SHARE >= item.size:
         try:
-            back, archive_back = _brought_back(
-                item, checkouts, rules, separate_directories
-            )
+            back, archive_back = _brought_back(item, around)
         except _TooMuchBroughtBack as exc:
-            path = display_path(exc.path)
-            reason = f"it would bring back Ignored content, such as {path}"
+            reason = _brings_back(display_path(exc.path))
             item.withheld.append(Withheld(MOVE_TO_EXTRAS, BRINGS_BACK_IGNORED, reason))
         else:
             # Everything is still in the last Layer.
@@ -408,7 +410,7 @@ def add_suggestions(
             archive_moved = {**archive_sizes}
             archive_moved[EXTRAS.name] -= sum(archive_sizes.values()) + archive_back
             savings = _with_history(
-                item, _savings(moved, archive_moved), EXTRAS.name, lfs
+                item, _savings(moved, archive_moved), EXTRAS.name, around.lfs
             )
             if savings is None:
                 item.withheld.append(
@@ -419,8 +421,8 @@ def add_suggestions(
                 item.suggestions.append(
                     Suggestion(MOVE_TO_EXTRAS, rule, savings, needs_confirmation=False)
                 )
-    withheld = _reason_to_keep(item, nested, lfs)
-    savings = _with_history(item, _savings(sizes, archive_sizes), None, lfs)
+    withheld = _reason_to_keep(item, around)
+    savings = _with_history(item, _savings(sizes, archive_sizes), None, around.lfs)
     if withheld is None and savings is None:
         withheld = Withheld(LEAVE_OUT, SAVED_WITH_HISTORY, _SAVED_WITH_HISTORY)
     if withheld is not None:
@@ -432,16 +434,9 @@ def add_suggestions(
         )
 
 
-def suggest_everything_else(
-    item: LargeItem,
-    checkouts: list[CheckoutContents],
-    rules: Rules,
-    separate_directories: Collection[str],
-    nested: Collection[NestedPlan],
-    lfs: Collection[LfsObjects],
-) -> None:
+def suggest_everything_else(item: LargeItem, around: Surroundings) -> None:
     """Suggest a Rule that moves an item from `extras` to `everything-else`, or say why
-    not. The options are those of `add_suggestions`.
+    not.
 
     The line would apply to everything at the path, in every Checkout, so it must not
     move anything there to a later Layer.
@@ -453,15 +448,14 @@ def suggest_everything_else(
         )
         item.withheld.append(withheld)
         return
-    withheld = _reason_not_to_move_up(item, checkouts, rules, nested)
+    withheld = _reason_not_to_move_up(item, around)
     if withheld is not None:
         item.withheld.append(withheld)
         return
     try:
-        back, archive_back = _brought_back(item, checkouts, rules, separate_directories)
+        back, archive_back = _brought_back(item, around)
     except _TooMuchBroughtBack as exc:
-        place = _place(exc.path, exc.scan)
-        reason = f"it would bring back Ignored content, such as {place}"
+        reason = _brings_back(_place(exc.path, exc.scan))
         item.withheld.append(
             Withheld(MOVE_TO_EVERYTHING_ELSE, BRINGS_BACK_IGNORED, reason)
         )
@@ -472,7 +466,7 @@ def suggest_everything_else(
     sizes[EVERYTHING_ELSE.name] = -sizes[EXTRAS.name] - back
     archive_sizes[EVERYTHING_ELSE.name] = -archive_sizes[EXTRAS.name] - archive_back
     savings = _add_history(
-        moved, _savings(sizes, archive_sizes), EVERYTHING_ELSE.name, lfs
+        moved, _savings(sizes, archive_sizes), EVERYTHING_ELSE.name, around.lfs
     )
     rule = f"{EVERYTHING_ELSE.name} {pattern}"
     item.suggestions.append(
@@ -480,22 +474,15 @@ def suggest_everything_else(
     )
 
 
-def _checkout_name(scan: CheckoutScan) -> str:
-    if scan.worktree is None:
-        return "the main checkout"
-    return f"worktree {display_path(scan.worktree)}"
+def _brings_back(place: str) -> str:
+    return f"it would bring back Ignored content, such as {place}"
 
 
 def _place(path: str, scan: CheckoutScan) -> str:
-    return f"{display_path(path)} in {_checkout_name(scan)}"
+    return f"{display_path(path)} in {checkout_name(scan.worktree)}"
 
 
-def _reason_not_to_move_up(
-    item: LargeItem,
-    checkouts: list[CheckoutContents],
-    rules: Rules,
-    nested: Collection[NestedPlan],
-) -> Withheld | None:
+def _reason_not_to_move_up(item: LargeItem, around: Surroundings) -> Withheld | None:
     """Why `everything-else` may be a later Layer for some of the item, or against what
     the user's own Rules say, or None."""
     files = [
@@ -512,11 +499,11 @@ def _reason_not_to_move_up(
                 f"later Layer, such as {_place(file.path, scan)}"
             )
             return Withheld(MOVE_TO_EVERYTHING_ELSE, HOLDS_EARLIER_LAYERS, reason)
-    if any(rule.layer is None for rule in rules.rules):
+    if any(rule.layer is None for rule in around.rules.rules):
         # A file that `never` leaves to the history can become a copy with another Rule.
         files += [
             (file, checkout.scan)
-            for checkout in checkouts
+            for checkout in around.checkouts
             for file in checkout.scan.files
             if file.assignment.layer == HISTORY.name
             and file.facts.rule is not None
@@ -531,18 +518,14 @@ def _reason_not_to_move_up(
                 f"matches {_place(file.path, scan)}"
             )
             return Withheld(MOVE_TO_EVERYTHING_ELSE, OVERRIDES_RULE, reason)
-    return _reason_to_doubt_layers(item, checkouts, nested)
+    return _reason_to_doubt_layers(item, around)
 
 
-def _reason_to_doubt_layers(
-    item: LargeItem,
-    checkouts: list[CheckoutContents],
-    nested: Collection[NestedPlan],
-) -> Withheld | None:
+def _reason_to_doubt_layers(item: LargeItem, around: Surroundings) -> Withheld | None:
     """Why some of the item may belong in an earlier Layer than the plan says."""
     for checkout, _ in item.contents:
         if checkout.scan.git_failed:
-            name = _checkout_name(checkout.scan)
+            name = checkout_name(checkout.scan.worktree)
             reason = f"it may hold unsaved content, because git failed in {name}"
             return Withheld(MOVE_TO_EVERYTHING_ELSE, GIT_STATE_UNKNOWN, reason)
 
@@ -550,14 +533,14 @@ def _reason_to_doubt_layers(
         directory = f"{path.removesuffix('/')}/"
         return _is_matched(directory, item.path) or item.path.startswith(directory)
 
-    scans = [checkout.scan for checkout in checkouts]
+    scans = [checkout.scan for checkout in around.checkouts]
     problems = [(it, scan) for scan in scans for it in scan.problems]
     failed = [
         (it.path, scan) for it, scan in problems if it.code == GIT_FAILED and it.path
     ]
     failed += [
         (repository.path, repository.outer)
-        for repository in nested
+        for repository in around.nested
         if repository.git_error is not None
         or any(scan.git_failed for scan in repository.checkouts)
     ]
@@ -642,13 +625,11 @@ def _savings(
     return tuple(savings)
 
 
-def _reason_to_keep(
-    item: LargeItem, nested: Collection[NestedPlan], lfs: Collection[LfsObjects]
-) -> Withheld | None:
+def _reason_to_keep(item: LargeItem, around: Surroundings) -> Withheld | None:
     """Why the item may hold work that isn't saved anywhere else, or None."""
     if any(
         is_unsaved(content.file.facts, content.file.assignment)
-        or any(content.file.lfs_object in of_one.lacking for of_one in lfs)
+        or any(content.file.lfs_object in of_one.lacking for of_one in around.lfs)
         for content in item.all_contents
     ):
         return Withheld(LEAVE_OUT, HOLDS_UNSAVED, "it holds unsaved content")
@@ -662,7 +643,7 @@ def _reason_to_keep(
                 reason = f"{path} can't be read, and may hold unsaved content"
                 return Withheld(LEAVE_OUT, HOLDS_UNREADABLE, reason)
     scans = [checkout.scan for checkout, _ in item.contents]
-    for repository in nested:
+    for repository in around.nested:
         # `never` would leave out its history as well.
         is_inside = _is_matched(f"{repository.path}/", item.path)
         if is_inside and repository.outer in scans and repository.may_be_only_here:
@@ -683,21 +664,16 @@ class _TooMuchBroughtBack(Exception):
         self.scan = scan
 
 
-def _brought_back(
-    item: LargeItem,
-    checkouts: list[CheckoutContents],
-    rules: Rules,
-    separate_directories: Collection[str],
-) -> tuple[int, int]:
+def _brought_back(item: LargeItem, around: Surroundings) -> tuple[int, int]:
     """The size of the Ignored files that a Rule for the item puts in a Layer, and an
     estimate of it compressed."""
     path = item.path.removesuffix("/")
-    rule = rules.match(path, is_directory=path != item.path)
+    rule = around.rules.match(path, is_directory=path != item.path)
     is_kept_by_rule = rule is not None and rule.layer is not None
     limit = item.size // _BROUGHT_BACK_SHARE
     found: list[tuple[str, int]] = []
     total = 0
-    for checkout in checkouts:
+    for checkout in around.checkouts:
         for note in checkout.scan.notes:
             # With a Rule, it would be saved with its history.
             if note.code == IGNORED_REPOSITORY and _is_matched(note.path, item.path):
@@ -707,7 +683,7 @@ def _brought_back(
                 if ignored.assignment.rule_line is not None:
                     raise _TooMuchBroughtBack(ignored.path, checkout.scan)
                 for file, info in walk_ignored(
-                    checkout.scan, ignored.path, separate_directories
+                    checkout.scan, ignored.path, around.separate_directories
                 ):
                     # What can't be read, or is a repository, may become a problem.
                     if info is None or os.path.basename(file) == ".git":

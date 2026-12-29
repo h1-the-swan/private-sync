@@ -7,11 +7,17 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from private_sync.backup_record import NOT_INCLUDED, Backup
-from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
+from private_sync.checkout import (
+    CheckoutScan,
+    IgnoredPath,
+    Notice,
+    ScannedFile,
+    checkout_name,
+)
 from private_sync.databases import SEARCH_LIMIT, Databases
 from private_sync.equal_problems import (
-    Problem,
     describe_problems,
+    problem_of_checkout,
     problem_of_project,
 )
 from private_sync.explain import Explanation
@@ -279,7 +285,7 @@ def _nested(plan: Plan, top: int) -> list[str]:
         where = display_path(path) + _in_checkouts(len(found))
         worktree = found[0].outer.worktree
         if len(found) == 1 and worktree is not None:
-            where = f"worktree {display_path(worktree)}, {where}"
+            where = f"{checkout_name(worktree)}, {where}"
         lines.append(f"  {where}: {history}")
     if len(ordered) > top:
         pushed = sum(not found[0].may_be_only_here for _, found in ordered[top:])
@@ -577,7 +583,7 @@ def _outside_links(
 def _link(path: str, scans: list[CheckoutScan]) -> str:
     name, worktree = display_path(path), scans[0].worktree
     if len(scans) == 1 and worktree is not None:
-        return f"{name} in worktree {display_path(worktree)}"
+        return f"{name} in {checkout_name(worktree)}"
     return name + _in_checkouts(len(scans))
 
 
@@ -646,13 +652,7 @@ def _notices(
         for it in of_project
     ]
     problems += [
-        Problem(
-            notice.message,
-            _place(notice, scans),
-            path=str(scans[0].root / notice.path),
-            code=notice.code,
-            number=len(scans),
-        )
+        problem_of_checkout(notice, scans[0], _place(notice, scans), len(scans))
         for notice, scans in sorted(places.items(), key=lambda item: -len(item[1]))
     ]
     items = describe_problems(problems, all_listed_in=all_listed_in)
@@ -667,7 +667,7 @@ def _place(notice: Notice, scans: list[CheckoutScan]) -> str:
     worktree = scans[0].worktree
     if worktree is None:
         return path
-    name = f"worktree {display_path(worktree)}"
+    name = checkout_name(worktree)
     return f"{name}, {path}" if path else name
 
 

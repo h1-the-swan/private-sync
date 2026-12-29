@@ -10,7 +10,7 @@ from private_sync.checkout import CheckoutScan, Notice
 from private_sync.conversions import CHECKOUT_SETTINGS
 from private_sync.damaged_repository import object_format
 from private_sync.equal_problems import (
-    Problem,
+    problem_of_checkout,
     problem_of_project,
     problems_in_markdown,
 )
@@ -970,12 +970,7 @@ def _notices(
         for it in of_project
     ]
     problems += [
-        Problem(
-            notice.message,
-            _place(scan, notice.path),
-            path=str(scan.root / notice.path),
-            code=notice.code,
-        )
+        problem_of_checkout(notice, scan, _place(scan, notice.path))
         for scan, notice in of_checkouts
     ]
     lines = problems_in_markdown(problems)

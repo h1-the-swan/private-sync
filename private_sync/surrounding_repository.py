@@ -15,6 +15,7 @@ from pathlib import Path
 from private_sync.discovery import is_git_directory, is_repo
 from private_sync.git_status import GitError, check_checkout, run_git
 from private_sync.history import TIPS_ON_NO_REMOTE
+from private_sync.project import is_in_main_checkout
 
 # The path of a directory is taken as it is, whatever characters are in it.
 _LITERALLY = ("--literal-pathspecs", "--no-replace-objects")
@@ -79,11 +80,7 @@ def _checkout_around(directory: Path) -> Path | None:
 def _is_bare_by_mistake(checkout: Path) -> bool:
     """Whether `core.bare` is set although this is a main checkout with an index, as
     `resolve_project` sees it."""
-    dot_git = checkout / ".git"
-    if (
-        os.path.basename(os.path.realpath(dot_git)) != ".git"
-        or not (dot_git / "index").exists()
-    ):
+    if not is_in_main_checkout(Path(os.path.realpath(checkout / ".git"))):
         return False
     options = ("--is-bare-repository", "--git-dir")
     # git names it like this only if it didn't skip it for one further up.

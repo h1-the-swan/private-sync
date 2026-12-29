@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from private_sync.checkout import CheckoutScan, Notice
 from private_sync.git_directory_copy import ABOUT_GIT_DIRECTORY
 from private_sync.paths import display_path, printable
 from private_sync.plan import MISSING_WORKTREE
@@ -69,6 +70,14 @@ def problem_of_project(
     path = str(root)
     names_it = is_copied and code in ABOUT_GIT_DIRECTORY
     return Problem(message, display_path(path) if names_it else "", path, code)
+
+
+def problem_of_checkout(
+    notice: Notice, scan: CheckoutScan, place: str, number: int = 1
+) -> Problem:
+    """What concerns a Checkout or something in it. `place` is as in `Problem`."""
+    path = str(scan.root / notice.path)
+    return Problem(notice.message, place, path, notice.code, number)
 
 
 def join_places(*places: str) -> str:

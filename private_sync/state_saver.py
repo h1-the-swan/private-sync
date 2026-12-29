@@ -11,7 +11,7 @@ import stat
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
-from private_sync.checkout import CheckoutScan, Notice
+from private_sync.checkout import CheckoutScan, Notice, checkout_name
 from private_sync.file_modes import modes_document, umask_of, usual_mode
 from private_sync.git_history import (
     INDEX,
@@ -185,10 +185,8 @@ class _StateSaver:
         self, worktree: str | None, head: Head, source: Path, scan: CheckoutScan | None
     ) -> None:
         """Save the state of one Checkout. `scan` is None if its files aren't saved."""
-        what = "the main checkout"
+        what = checkout_name(worktree)
         directory = checkout_directory(worktree)
-        if worktree is not None:
-            what = f"worktree {display_path(worktree)}"
         saver = _CheckoutSaver(self, worktree, head, source, scan, directory)
         self._try(f"staged content of {what}", saver.save_index)
         self._try(f"an operation in progress in {what}", saver.save_state)

@@ -36,6 +36,7 @@ from private_sync.layers import (
     depends_on_text,
 )
 from private_sync.lfs_pointers import Pointer, has_content_of, pointers_of
+from private_sync.paths import display_path
 from private_sync.rules import Rules
 
 _TEXT_CHECK_BYTES = 8000
@@ -133,6 +134,13 @@ class CheckoutScan:
     nested: list[NestedPlace] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
     empty_submodules: list[str] = field(default_factory=list)
+
+
+def checkout_name(worktree: str | None) -> str:
+    """What to call a Checkout in a sentence, given git's name for the worktree."""
+    if worktree is None:
+        return "the main checkout"
+    return f"worktree {display_path(worktree)}"
 
 
 def scan_checkout(
