@@ -127,6 +127,17 @@ class Restoration(RestoredRepository):
         return [it for it in self.nested if it.incomplete is not None]
 
     @property
+    def misplaced(self) -> dict[str, Path]:
+        """The new places of nested Checkouts that aren't where their files were in the
+        Project, by directory in the Archive."""
+        return {
+            directory: place
+            for repository in self.nested
+            for directory, place in repository.places.items()
+            if place != _new_path(directory, self.places)
+        }
+
+    @property
     def all_problems(self) -> list[str]:
         """Those of the Project, and then those of each nested repository."""
         return [it for of in (self, *self.nested) for it in of.problems]
@@ -339,6 +350,13 @@ def _set_nested_aside(archive: CheckedArchive) -> dict[str, Path]:
     return sources
 
 
+def _name_of_files(checkout: SavedCheckout) -> str:
+    """The name of the directory that the files of a nested Checkout were in. Its path
+    can have another name if the Checkout was copied."""
+    name = PurePosixPath(checkout.directory).name
+    return "repository" if is_git_name(name) else name
+
+
 def _new_path(name: str, places: Mapping[str, Path]) -> Path | None:
     """Where a path in the Archive is now, if it is in a Checkout."""
     directory = name
@@ -405,19 +423,21 @@ class _Places:
         """Where a nested repository goes: to its place in the Project, or beside the
         Project if it has none there."""
         main = [it for it in nested.checkouts if it.is_included and not it.worktree]
-        is_known = all(is_where_its_files_are(it, nested, project) for it in main)
-        # Nothing is written over the files beside a bare one.
-        may_have_files = nested.git_directory != nested.path and (
-            nested.is_bare or bool(main)
+        # Without a main checkout, git may name a place that is another repository's.
+        is_known = (nested.is_bare or bool(main)) and all(
+            is_where_its_files_are(it, nested, project) for it in main
         )
+        # Nothing is written over the files beside a bare one.
+        may_have_files = nested.git_directory != nested.path
         place = None
         if is_known:
             place = self.inside(nested.path, may_have_files=may_have_files)
         if place is not None and os.path.lexists(place / ".bare"):
             place = None  # A symlink there could lead git to another directory.
         if place is None:
-            is_named = not nested.is_bare or nested.name.endswith(".git")
-            place = self.new_sibling([nested.name + ("" if is_named else ".git")])
+            name = _name_of_files(main[0]) if main else nested.name
+            is_named = not nested.is_bare or name.endswith(".git")
+            place = self.new_sibling([name + ("" if is_named else ".git")])
         else:
             place.mkdir(parents=True, exist_ok=True)
         if is_known:
@@ -761,7 +781,8 @@ class _Restorer:
         )
         place = self._places.inside(checkout.path) if is_known else None
         if place is None:
-            name = PurePosixPath(checkout.path).name
+            path_name = PurePosixPath(checkout.path).name
+            name = path_name if is_known else _name_of_files(checkout)
             place = self._places.new_sibling([name, checkout.worktree])
         place.mkdir(parents=True, exist_ok=True)
         if is_known:

@@ -445,7 +445,10 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   real one does so if both track the same files. They stay in that history, and show as modified.
 - If a Checkout was copied with its `.git` file, the path in the manifest can be that of one copy
   and the files those of the other. `is_where_its_files_are` finds these, and they are restored
-  beside the Project.
+  beside the Project. `Restoration.misplaced` lists them for the output.
+- The path of a nested repository that isn't bare and has no main checkout in the Archive comes
+  from `core.worktree`, and another repository can be there. So it isn't a known place, for
+  `check_places` or for `find_root`, and the repository goes beside the Project.
 - After a failure, remove only what the same step has created, and reach nothing through a symlink
   (`leads_through_symlink`).
 - `_check_left_out_commits` in `manifest_reader.py` refuses `only_unpushed` for a nested repository

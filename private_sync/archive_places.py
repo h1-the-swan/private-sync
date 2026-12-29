@@ -56,7 +56,9 @@ def check_places(manifest: Manifest, directories: Iterable[str]) -> None:
             if checkout.path in places:
                 raise _clash(checkout.path)
             places[checkout.path] = checkout.directory
-        if not has_main:
+        # The path of any other one without its main checkout only says where git would
+        # look for that, and another repository can be there. No restore uses it.
+        if not has_main and (repository is manifest or repository.is_bare):
             if repository.path in others:
                 raise _clash(repository.path)
             others.add(repository.path)

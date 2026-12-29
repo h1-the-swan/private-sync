@@ -182,7 +182,84 @@ def test_copies_of_a_checkout_with_its_git_file(
     outcome = backups.restore(run.archive, tmp_path / "new")
 
     assert (run.code, outcome.code) == (0, 0), run.out + outcome.out + outcome.err
-    found = [path.read_text() for path in (tmp_path / "new").rglob("new.txt")]
-    assert sorted(found) == ["in c1", "in c2"]
-    found = [path.read_text() for path in (tmp_path / "new").rglob("b.txt")]
-    assert {"changed in c1", "changed in c2"} <= set(found)
+    places = {
+        path.read_text().removeprefix("in "): path.parent
+        for path in (tmp_path / "new").rglob("new.txt")
+    }
+    assert places.keys() == {"c1", "c2"}
+    for name, place in places.items():
+        assert place.name == name
+        assert (place / "b.txt").read_text() == f"changed in {name}"
+    in_project = tmp_path / "new" / "repo"
+    misplaced = {
+        name: place for name, place in places.items() if place != in_project / name
+    }
+    assert misplaced
+    assert outcome.section("Checkouts of nested repositories that aren't in") == [
+        f"main/{name}: {place}" for name, place in sorted(misplaced.items())
+    ]
+    assert outcome.section("Nested repositories without a checkout") == []
+
+
+def copy_twice(repo: Path, library: Path) -> int:
+    """The submodule has no checkout any more, and both copies name its place."""
+    add_submodule(repo, library, "sub")
+    git(repo, "commit", "-q", "-m", "add a submodule")
+    for name in ("x.git", "y.git"):
+        shutil.copytree(repo / ".git" / "modules" / "sub", repo / name)
+    git(repo, "submodule", "deinit", "-q", "-f", "sub")
+    return 2
+
+
+def copy_beside_the_submodule(repo: Path, library: Path) -> int:
+    """The relative path in the copy leads to the submodule from there too."""
+    add_submodule(repo, library, "sub")
+    git(repo, "commit", "-q", "-m", "add a submodule")
+    write(repo / "sub" / "new.txt", "of the submodule")
+    copy = repo / "old" / "copies" / "sub"
+    shutil.copytree(repo / ".git" / "modules" / "sub", copy)
+    assert git(copy, "rev-parse", "--show-toplevel").strip() == str(repo / "sub")
+    return 1
+
+
+def damage_git_file(repo: Path, library: Path) -> int:
+    nested = make_repo(repo / "own", {"b.txt": "b"})
+    git(nested, "init", "-q", "--separate-git-dir", str(repo / "own.git"))
+    git(nested, "config", "core.worktree", str(nested))
+    write(nested / "new.txt", "of its own")
+    write(nested / ".git", "damaged")
+    return 1
+
+
+@pytest.mark.parametrize(
+    "prepare", [copy_twice, copy_beside_the_submodule, damage_git_file]
+)
+def test_git_directory_that_names_the_place_of_another(
+    prepare, repo: Path, library: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """`core.worktree` says where a main checkout is, but another repository, or none,
+    can be there."""
+    beside = prepare(repo, library)
+    contents = {
+        path.relative_to(repo): path.read_text() for path in repo.rglob("new.txt")
+    }
+
+    run = backups.run(repo)
+    archive = str(run.archive)
+    key = ("--key", str(backups.key_file))
+    verified = backups.outcome("verify", archive, *key)
+    restored = backups.restore(run.archive, tmp_path / "new")
+    if prepare is damage_git_file:  # Comparing with it needs a repository that works.
+        write(repo / "own" / ".git", f"gitdir: {repo / 'own.git'}\n")
+    compared = backups.outcome("compare", archive, str(repo), *key)
+
+    for outcome in (run, verified, restored, compared):
+        assert outcome.code in (0, 1), outcome.err
+    for path, content in contents.items():
+        assert (tmp_path / "new" / "repo" / path).read_text() == content
+    listed = restored.section("Nested repositories without a checkout")
+    assert len(listed) == beside
+    for line in listed:
+        place = Path(line.rpartition(": ")[2])
+        assert place.parent == tmp_path / "new"
+        git(place, "rev-parse", "--verify", "HEAD")

@@ -93,8 +93,21 @@ def render_restoration(restoration: Restoration) -> str:
         "Checkouts that aren't in the Archive",
         [_absent(item) for item in manifest.checkouts if not item.is_included],
     )
+    lines += _section(
+        "Checkouts of nested repositories that aren't in their place in the Project",
+        [
+            f"{display_path(directory)}: {_path(place)}"
+            for directory, place in sorted(restoration.misplaced.items())
+        ],
+        whole=True,
+    )
     beside = [
-        it for it in restoration.nested if it.root.parent == restoration.destination
+        it
+        for it in restoration.nested
+        if it.root.parent == restoration.destination
+        and not any(
+            item.is_included and item.worktree is None for item in it.manifest.checkouts
+        )
     ]
     lines += _section(
         "Nested repositories without a checkout, which are beside the Project now",
