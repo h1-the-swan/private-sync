@@ -395,6 +395,9 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   `git diff`, and `estimate_history_size` avoids `--indexed-objects` for such an index.
 - `git rev-list -g` doesn't fill in the fields of a reflog. Use `git log -g`. A `refs/stash`
   without a reflog is saved as one stash.
+- git takes a reflog that it can't read for an empty one, and skips damaged entries and those
+  whose commits are missing, all without a word. `stash_list_error` in `git_history.py` finds
+  that. `_add_history` makes it a problem of the plan, and `compare` reports it for the Project.
 - git reads an intent-to-add entry as an empty file. `git reset -N` makes one, but not in a
   bare repository, so `verify` only runs `load_index`.
 - `git update-index --index-info` skips a path in `.git` without an error. `load_index`

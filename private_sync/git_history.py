@@ -320,6 +320,29 @@ def read_stashes(directory: Path, extra: str) -> list[Stash]:
     return stashes
 
 
+def stash_list_error(directory: Path) -> str | None:
+    """Why `read_stashes` may lack older stashes, or None if it has all of them.
+
+    git takes a reflog that it can't read for an empty one, and goes on after a damaged
+    entry, or one whose commit is missing. Raises GitError.
+    """
+    try:
+        content = (directory / "logs" / _STASH).read_bytes()
+    except FileNotFoundError:
+        return None  # `read_stashes` has the one stash that there can be.
+    except OSError as exc:
+        reason = f"can't be read: {exc.strerror}"
+    else:
+        lines = sum(map(bool, content.split(b"\n")))
+        usable = len(_log(directory, "--walk-reflogs", "%H", "%gd")) if lines else 0
+        if usable >= lines:
+            return None
+        reason = f"is damaged: git can't use {lines - usable:,} of its {lines:,} lines"
+    if not run_git(directory, "for-each-ref", _STASH):
+        return None  # There is no stash at all.
+    return f"git's list of them, logs/{_STASH}, {reason}"
+
+
 def _log(directory: Path, option: str, *fields: str) -> list[list[str]]:
     """Fields of each commit of the stash. `rev-list` doesn't fill those of a reflog."""
     output = run_git(

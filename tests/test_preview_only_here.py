@@ -329,7 +329,9 @@ def test_what_cannot_be_read_is_unknown(
     finally:
         path.chmod(before)
 
-    assert result.code == 0
+    # Of these, only the reflog of the stashes has something that a backup saves.
+    assert result.code == (1 if stashes is None else 0)
+    assert ("Stashes: unknown\n" in result.out) == (stashes is None)
     assert "Commits that only a reflog has, which aren't saved: unknown" in result.out
     assert found["commits_only_in_reflogs"] is None
     assert found["stashes"] == stashes

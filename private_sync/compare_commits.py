@@ -18,6 +18,7 @@ from private_sync.git_history import (
     Head,
     Stash,
     read_refs,
+    stash_list_error,
 )
 from private_sync.git_status import GITLINK, GitError, index_entries, run_git
 from private_sync.object_files import (
@@ -90,6 +91,7 @@ class HistoryComparison:
     else is known. `on_remote` maps refs to commits that it doesn't have and that aren't
     here either.
 
+    `stash_error` is why some of what is listed may be here, in an older stash.
     `damage` is why the commits of a repository can't be compared that was damaged when
     it was saved.
     """
@@ -105,7 +107,19 @@ class HistoryComparison:
     is_shallow: bool = False
     base_missing: list[str] = field(default_factory=list)
     on_remote: dict[str, str] = field(default_factory=dict)
+    stash_error: str | None = None
     damage: str | None = None
+
+    @property
+    def lists_anything(self) -> bool:
+        return bool(
+            self.commits
+            or self.only_remote
+            or self.refs
+            or self.stashes
+            or self.staged
+            or self.not_saved
+        )
 
 
 def compare_history(
@@ -117,6 +131,15 @@ def compare_history(
     `directory` must not exist, but the one above it must. It borrows the objects of the
     Project, so git finds what is missing without copying any. Raises GitError.
     """
+    result = _compare(archive, project, directory)
+    if project.git_directory is not None and result.lists_anything:
+        result.stash_error = stash_list_error(project.git_directory)
+    return result
+
+
+def _compare(
+    archive: CheckedArchive, project: Project, directory: Path
+) -> HistoryComparison:
     if archive.manifest.git_copy is not None:
         return _compare_damaged(archive, project, directory)
     record = archive.manifest.git

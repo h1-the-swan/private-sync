@@ -104,7 +104,14 @@ def has_only_pushed_content(
 def _may_have_stashes(git_directory: Path) -> bool:
     # Only with "reftable" are the logs of refs elsewhere.
     places = ("logs/refs/stash", "refs/stash", "reftable")
-    return any((git_directory / name).exists() for name in places)
+    return any(_may_exist(git_directory / name) for name in places)
+
+
+def _may_exist(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:  # A directory above it can't be read.
+        return True
 
 
 def estimate_history_size(

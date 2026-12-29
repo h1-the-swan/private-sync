@@ -63,8 +63,8 @@ def find_only_here(plan: Plan) -> OnlyHere | None:
         except GitError:
             found.branches = found.on_no_branch = None
     try:
-        # git takes a reflog that it can't read for an empty one.
-        _check_readable(git_directory / "logs/refs/stash")
+        if plan.stash_error is not None:
+            return found
         stashes = [it.commit for it in read_stashes(git_directory, record.extra)]
         found.stashes = len(stashes)
         found.has_commits = found.has_commits or bool(stashes)

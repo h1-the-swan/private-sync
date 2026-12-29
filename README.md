@@ -262,7 +262,9 @@ branches, so all its commits are counted.
 The same line says if the repository has no remote at all, or no commits. Below it are two more
 numbers, unless they are 0:
 
-- **Stashes**, which are saved with the history.
+- **Stashes**, which are saved with the history. git knows older stashes only from a list in
+  `.git/logs/refs/stash`. If that is damaged or can't be read, the number is unknown and that is
+  a problem. `backup` then saves the stashes that git still finds, with the newest among them.
 - **Commits that only a reflog has**, such as those of a deleted branch or from before you amended
   a commit. **They aren't saved.** To keep one, find it with `git reflog` and give it a branch.
   An Archive of a [shallow or partial clone](#unusual-repositories) has all of git's object files,
@@ -722,7 +724,8 @@ another name or place here. The output has:
 - **commits** that no branch, tag, stash or worktree here leads to, by the branch they were on.
   The commits of a branch that was rebased here are listed, because the new ones are different
   commits
-- **stashes** and **staged content** that aren't here
+- **stashes** and **staged content** that aren't here. If git's list of the stashes here is
+  damaged or can't be read, the output says so, because older ones can then count as missing
 - **unsaved edits and private files** (the Layers `unsaved` and `small-private`) that are
   missing or different here, and which side is newer
 - the same for each nested repository

@@ -15,7 +15,7 @@ from private_sync.checkout import (
 )
 from private_sync.config import ConfigError, load_project_settings
 from private_sync.git_directory_copy import git_directory_size
-from private_sync.git_history import GitRecord, try_git_record
+from private_sync.git_history import GitRecord, stash_list_error, try_git_record
 from private_sync.git_names import is_git_name
 from private_sync.git_status import GitError
 from private_sync.history import (
@@ -96,9 +96,9 @@ class Plan:
     are None for a plain directory, and `lfs` also without such a store.
     `only_unpushed` is the user's setting to save only commits on no remote.
     `git_error` is why git can't use the repository, and `index_error` is why it can't
-    read staged content in one that it can use. `unpushed_commits` is None if git
-    couldn't count them. `problems` are about the Project as a whole, and each Checkout
-    has its own as well.
+    read staged content in one that it can use. `stash_error` is why older stashes may
+    be missing in one. `unpushed_commits` is None if git couldn't count them. `problems`
+    are about the Project as a whole, and each Checkout has its own as well.
 
     `record` is what git knew of the repository when it was planned.
     `nested` are the repositories inside the Checkouts. The files of those are among the
@@ -113,6 +113,7 @@ class Plan:
     lfs: LfsObjects | None = None
     git_error: GitError | None = None
     index_error: GitError | None = None
+    stash_error: str | None = None
     only_unpushed: bool = False
     unpushed_commits: int | None = None
     problems: list[Notice] = field(default_factory=list)
@@ -629,6 +630,10 @@ def _add_history(plan: Plan, git_errors: Mapping[Path, GitError]) -> None:
             plan.record, plan.unpushed_commits = record, unpushed
             plan.history_form, plan.history_size = form, size
             plan.index_error = index_error
+            plan.stash_error = stash_list_error(git_directory)
+            if plan.stash_error is not None:
+                message = f"older stashes may be missing, because {plan.stash_error}"
+                plan.problems.append(Notice(GIT_STATE, "", message))
             return
         except GitError as exc:
             git_error = exc

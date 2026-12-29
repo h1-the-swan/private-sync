@@ -73,12 +73,14 @@ class Comparison(RepositoryComparison):
 
     @property
     def has_problems(self) -> bool:
-        """Whether something could be missing from the comparison."""
+        """Whether the comparison could lack something, or list too much."""
         return bool(
             self.manifest.problems
             or self.files.unreadable
             or any(
-                it.history.base_missing or it.history.on_remote
+                it.history.base_missing
+                or it.history.on_remote
+                or it.history.stash_error
                 for it in (self, *self.nested)
             )
         )

@@ -266,6 +266,33 @@ def _merge(repo: Path, branch: str) -> str:
     return result.stdout
 
 
+def test_damaged_stash_list_in_a_copy(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    for text in ("one", "two", "three"):
+        write(repo / "a.txt", text)
+        git(repo, "stash", "push", "-q", "-m", text)
+    log = repo / ".git" / "logs" / "refs" / "stash"
+    lines = log.read_bytes().split(b"\n")
+    lines[1] = b"garbage"
+    write(log, b"\n".join(lines))
+    broken_ref(repo)
+    archive = backups.run(repo).archive
+
+    verified = backups.verify(archive)
+    outcome = backups.restore(archive, tmp_path / "new")
+
+    for problems in (
+        verified.section("Problems that a restore"),
+        outcome.section("Problems while"),
+    ):
+        text = "some stashes aren't restored"
+        assert text in "".join(problems)
+        assert "missing: 1 of 3" in "".join(problems)
+    listed = git(tmp_path / "new" / "repo", "stash", "list", "--format=%gs")
+    assert listed == "On main: three\nOn main: one\n"
+
+
 def test_credentials_and_caches_are_left_out(
     repo: Path, tmp_path: Path, backups: Backups
 ) -> None:

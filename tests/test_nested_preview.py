@@ -67,6 +67,28 @@ def test_clone_in_an_untracked_directory(repo: Path, library: Path, preview) -> 
     assert tree_state(repo) == before
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+@pytest.mark.parametrize("place", [".git/logs/refs/stash", ".git/logs"])
+def test_stashes_of_a_clone_that_cannot_be_read(
+    place: str, repo: Path, library: Path, preview
+) -> None:
+    nested = clone(library, repo / "lib")
+    for text in ("one", "two"):
+        write(nested / "code.py", text)
+        git(nested, "stash", "-q")
+    git(nested, "pack-refs", "--all")
+    before = (nested / place).stat().st_mode
+    (nested / place).chmod(0)
+    try:
+        result = preview(repo)
+    finally:
+        (nested / place).chmod(before)
+
+    assert result.code == 1
+    (problem,) = result.section("Problems").splitlines()
+    assert problem.startswith("  lib: older stashes may be missing")
+
+
 @pytest.mark.parametrize(
     "place", ["ignored/lib", "node_modules/x", "build", ".venv/src/x"]
 )

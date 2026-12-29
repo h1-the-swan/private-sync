@@ -222,20 +222,29 @@ def _restore_refs(result: DamagedRepository, objects: set[str]) -> None:
         if name == HEAD or is_ref_name(name):
             _move(copy / _LOGS / name, directory / _LOGS / name)
     read_refs(directory, isolated=True)  # Makes sure that git accepts them.
-    record.stashes = _read_stashes(directory, objects)
+    record.stashes = _read_stashes(result, objects)
     if record.stashes:
         record.refs.pop(_STASH, None)
 
 
-def _read_stashes(directory: Path, objects: set[str]) -> list[Stash]:
-    """The stash list from its reflog, without the entries that are damaged."""
-    lines = os.fsdecode(_plain(directory / _LOGS / _STASH) or b"").split("\n")
+def _read_stashes(result: DamagedRepository, objects: set[str]) -> list[Stash]:
+    """The stash list from its reflog. Entries that are damaged, or whose commits are
+    missing, are left out, which is a problem."""
+    assert result.directory is not None
+    content = _plain(result.directory / _LOGS / _STASH) or b""
+    lines = list(filter(None, os.fsdecode(content).split("\n")))
     found = []
     for line in reversed(lines):
         match = re.fullmatch(_STASH_ENTRY, line)
         if match is not None and match["commit"] in objects:
             saved_as = f"{_STASH}@{{{len(found)}}}"
             found.append(Stash(saved_as=saved_as, **match.groupdict("")))
+    damaged = len(lines) - len(found)
+    if damaged:
+        result.problems.append(
+            "some stashes aren't restored, because their entries in git's list are "
+            f"damaged or their commits are missing: {damaged:,} of {len(lines):,}"
+        )
     return found
 
 

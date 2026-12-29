@@ -2373,7 +2373,7 @@
         },
         {
           "const": "git-state-not-saved",
-          "description": "Staged content, an operation in progress, git's config or a hook couldn't be saved. The message says which"
+          "description": "Staged content, an operation in progress, git's config or a hook couldn't be saved, or older stashes may be missing. The message says which"
         },
         {
           "const": "name-like-git",

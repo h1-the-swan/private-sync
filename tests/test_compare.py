@@ -607,6 +607,34 @@ def test_plain_directories(
     assert "so it has no commits" in compare.archive(archive, here).out
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_stash_list_here_that_is_damaged(
+    nested: bool, upstream: Path, there: Path, here: Path, backups: Backups
+) -> None:
+    project, repo = here, here
+    if nested:
+        repo = clone(upstream, here / "lib")
+    for text in ("one", "two"):
+        write(repo / "a.txt", text)
+        git(repo, "stash", "push", "-q", "-m", text)
+    archive = backups.run(project).archive
+    key = ("--key", str(backups.key_file))
+    same = backups.outcome("compare", str(archive), str(project), *key)
+    assert (same.code, NOTHING in same.out) == (0, True), same.out
+    log = repo / ".git" / "logs" / "refs" / "stash"
+    write(log, b"garbage\n" + log.read_bytes().split(b"\n", 1)[1])
+    before = tree_state(project)
+
+    outcome = backups.outcome("compare", str(archive), str(project), *key)
+
+    assert tree_state(project) == before
+    assert outcome.code == 1
+    where = f"{repo}: " if nested else ""
+    text = f"{where}Older stashes here can count as missing, because git's list of them"
+    assert text in outcome.out
+    assert "stash@{1}: " in outcome.out
+
+
 def test_unreadable_files_here(there: Path, here: Path, compare: Compare) -> None:
     write(there / "a.txt", "b")
     write(here / "a.txt", "c")

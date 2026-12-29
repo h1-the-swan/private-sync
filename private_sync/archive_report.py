@@ -625,11 +625,16 @@ def _warnings(comparison: Comparison) -> list[str]:
             "The Project here is a shallow clone. Older commits that it lacks can "
             "count as missing."
         )
+    if history.stash_error is not None:
+        lines.append(_OLDER_STASHES.format(history.stash_error))
     limits = [] if manifest.git_copy is None else _limits_of_copy(comparison)
     for nested in comparison.nested:
         limits += _limits_of_nested(nested)
     lines += describe_problems(limits)
     return ["", *(line.replace("\n", "\n  ") for line in lines)] if lines else []
+
+
+_OLDER_STASHES = "Older stashes here can count as missing, because {}."
 
 
 def _limits_of_nested(nested: RepositoryComparison) -> list[Problem]:
@@ -645,6 +650,8 @@ def _limits_of_nested(nested: RepositoryComparison) -> list[Problem]:
             "The repository here is a shallow clone. Older commits that it lacks can "
             "count as missing."
         )
+    if history.stash_error is not None:
+        messages.append(_OLDER_STASHES.format(history.stash_error))
     return limits + [Problem(it, display_path(path), path) for it in messages]
 
 

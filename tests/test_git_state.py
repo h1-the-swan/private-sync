@@ -162,6 +162,92 @@ def _restore_without_comparing(round_trip) -> Copy:
         return round_trip()
 
 
+LOG = ".git/logs/refs/stash"
+
+
+def make_stashes(repo: Path) -> list[str]:
+    """Three stashes, whose commits are returned with the newest first."""
+    for text in ("one", "two", "three"):
+        write(repo / "a.txt", text)
+        git(repo, "stash", "push", "-q", "-m", text)
+    return git(repo, "log", "-g", "--format=%H", "refs/stash", "--").split()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+@pytest.mark.parametrize("place", [LOG, ".git/logs/refs", ".git/logs"])
+def test_stash_list_that_cannot_be_read(
+    place: str, repo: Path, preview, backups: Backups, tmp_path: Path
+) -> None:
+    commits = make_stashes(repo)
+    before = (repo / place).stat().st_mode
+    (repo / place).chmod(0)
+    try:
+        planned = preview(repo)
+        backup = backups.run(repo)
+    finally:
+        (repo / place).chmod(before)
+
+    for code, out in ((planned.code, planned.out), (backup.code, backup.out)):
+        assert code == 1
+        assert out.count("older stashes may be missing") == 1
+        assert "Permission denied" in out
+    unpacked = backup.unpack(tmp_path / "unpacked")
+    assert unpacked.problems == [("git-state-not-saved", None, None)]
+    assert "older stashes may be missing" in unpacked.not_included
+    restored = backups.restore(backup.archive, tmp_path / "new")
+    assert restored.code == 1
+    # Everything else is there, with the one that is a ref.
+    copy = tmp_path / "new" / "api"
+    assert git(copy, "rev-parse", "stash@{0}").strip() == commits[0]
+    assert git(copy, "for-each-ref") == git(repo, "for-each-ref")
+
+
+@pytest.mark.parametrize("damage", ["zeros", "text", "missing-commit", "cut-off"])
+def test_stash_list_that_is_damaged_in_part(
+    damage: str, repo: Path, preview, backups: Backups, tmp_path: Path
+) -> None:
+    newest, middle, oldest = make_stashes(repo)
+    lines = (repo / LOG).read_bytes().split(b"\n")
+    kept = [newest, oldest]
+    if damage == "zeros":
+        lines[1] = bytes(len(lines[1]))
+    elif damage == "text":
+        lines[1] = b"garbage"
+    elif damage == "missing-commit":
+        lines[1] = lines[1].replace(middle.encode(), b"1" * 40)
+    else:
+        lines = [*lines[:2], lines[2][:-5]]
+        kept = [newest, middle, oldest]
+    write(repo / LOG, b"\n".join(lines))
+    before = tree_state(repo)
+
+    planned = preview(repo)
+    backup = backups.run(repo)
+
+    assert tree_state(repo) == before
+    for code, out in ((planned.code, planned.out), (backup.code, backup.out)):
+        assert code == 1
+        assert "older stashes may be missing" in out
+        assert "git can't use 1 of its 3 lines" in out
+    assert "Stashes: unknown\n" in planned.out
+    backups.restore(backup.archive, tmp_path / "new")
+    saved = git(tmp_path / "new" / "api", "log", "-g", "--format=%H", "refs/stash")
+    assert saved.split() == kept
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_reflogs_that_cannot_be_read_without_a_stash(repo: Path, preview) -> None:
+    logs = repo / ".git" / "logs"
+    logs.chmod(0)
+    try:
+        result = preview(repo)
+    finally:
+        logs.chmod(0o755)
+
+    assert result.code == 0
+    assert "tash" not in result.out.partition("Problems")[2]
+
+
 # Staged content.
 
 
