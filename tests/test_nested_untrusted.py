@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,9 @@ from archive_forgery import Forgery
 from backup_helpers import Backups
 from nested_helpers import add_submodule, clone, commit, make_library
 from project_helpers import git, make_repo, tree_state, write
+
+from private_sync.archive_reader import Metadata, UnpackedArchive
+from private_sync.restore import finish_files
 
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("age") is None,
@@ -362,28 +366,128 @@ def test_directory_of_a_repository_without_its_history_stays(
     assert "the history can't be checked" in verified.out
 
 
-@pytest.mark.parametrize(
-    "place",
-    ["local.txt", "local.txt/deep", "post-checkout", "post-checkout/deep", "dir"],
-)
-def test_worktree_where_a_nested_repository_has_files(
-    place: str, repo: Path, tmp_path: Path, backups: Backups
-) -> None:
+@pytest.fixture
+def with_worktree(repo: Path) -> Path:
+    """The Project with a linked worktree beside it, and a directory of its own."""
+    write(repo / "src" / "code.py", "of the project")
+    git(repo, "add", "src")
+    git(repo, "commit", "-q", "-m", "source")
+    linked = repo.parent / "linked"
+    git(repo, "worktree", "add", "-q", str(linked))
+    write(linked / "src" / "new.txt", "of the worktree")
     commit(repo / "lib", "dir/x.txt", "x")
-    git(repo, "worktree", "add", "-q", str(repo / "linked"))
-    write(repo / "linked" / "new.txt", "new")
-    forgery = Forgery(backups.run(repo).archive)
-    path = str(repo / "lib" / place)
-    forgery.change_manifest(lambda it: it["checkouts"][1].update(path=path))
+    return repo
+
+
+def move_worktree(forgery: Forgery, path: Path) -> None:
+    forgery.change_manifest(lambda it: it["checkouts"][1].update(path=str(path)))
+
+
+def refused(archive: Path, new: Path, backups: Backups) -> None:
+    for outcome in (backups.verify(archive), backups.restore(archive, new)):
+        assert outcome.code == 2
+        assert "the same place" in outcome.err
+    assert not new.exists()
+
+
+@pytest.mark.parametrize(
+    "place, kind",
+    [
+        ("post-checkout", "the place itself"),
+        ("sub", "file"),
+        ("sub", "symlink"),
+        ("sub", "directory"),
+    ],
+)
+def test_files_at_the_place_of_another_checkout(
+    place: str, kind: str, with_worktree: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """A symlink in that Checkout could lead them out of the destination."""
+    outside = tmp_path / "outside"
+    (outside / "b").mkdir(parents=True)
+    (outside / "link").symlink_to(with_worktree / "a.txt")
+    before = tree_state(outside)
+    forgery = Forgery(backups.run(with_worktree).archive)
+    move_worktree(forgery, with_worktree / "lib" / place)
+    forgery.add_symlink("worktrees/linked/x", str(outside))
+    if kind == "file":
+        forgery.add_file("main/lib/sub/x/link")
+    elif kind == "symlink":
+        forgery.add_symlink("main/lib/sub/x/link", str(with_worktree / "a.txt"))
+    elif kind == "directory":
+        forgery.add("main/lib/sub/x/b", type=tarfile.DIRTYPE, mode=0o777, mtime=1)
+
+    refused(forgery.write(tmp_path / "forged"), tmp_path / "new", backups)
+
+    assert tree_state(outside) == before
+
+
+def test_two_checkouts_with_the_same_path(
+    with_worktree: Path, tmp_path: Path, backups: Backups
+) -> None:
+    forgery = Forgery(backups.run(with_worktree).archive)
+    original = json.dumps(forgery.manifest)
+    for path in (with_worktree, with_worktree / "lib"):
+        move_worktree(forgery, path)
+        refused(forgery.write(tmp_path / "forged"), tmp_path / "new", backups)
+        forgery.replace("manifest.json", original.encode())
+    forgery.change_manifest(lambda it: it["project"].update(path="/elsewhere"))
+    refused(forgery.write(tmp_path / "forged"), tmp_path / "new", backups)
+
+
+def test_worktree_at_a_path_of_the_history(
+    with_worktree: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """The manifest doesn't show it. Nothing of either repository is replaced."""
+    forgery = Forgery(backups.run(with_worktree).archive)
+    move_worktree(forgery, with_worktree / "lib" / "dir")
 
     outcome = backups.restore(forgery.write(tmp_path / "forged"), tmp_path / "new")
 
     assert outcome.code == 1
-    linked = tmp_path / "new" / "api" / "lib" / place
-    assert sorted(os.listdir(linked)) == [".git", "a.txt", "new.txt"]
-    name = "dir/x.txt" if place == "dir" else place.partition("/")[0]
+    linked = tmp_path / "new" / "api" / "lib" / "dir"
+    assert sorted(os.listdir(linked)) == [".git", "a.txt", "src"]
     (problem,) = outcome.section("Problems while restoring")
-    assert "another repository is in their place" in problem and name in problem
+    assert "another repository is in their place: dir/x.txt" in problem
+
+
+def test_link_of_the_history_behind_a_symlink(
+    with_worktree: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """What is at its path belongs to the directory that the symlink leads to."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "link").symlink_to(with_worktree / "a.txt")
+    (with_worktree / "d").mkdir()
+    (with_worktree / "d" / "link").symlink_to("../a.txt")
+    git(with_worktree, "add", "d")
+    git(with_worktree, "commit", "-q", "-m", "link")
+    shutil.rmtree(with_worktree / "d")
+    (with_worktree / "d").symlink_to(outside)
+
+    outcome = backups.restore(backups.run(with_worktree).archive, tmp_path / "new")
+
+    assert (tmp_path / "new" / "api" / "d").is_symlink()
+    assert "api/d/link" not in outcome.out
+
+
+def test_directories_and_links_are_not_reached_through_symlinks(
+    tmp_path: Path,
+) -> None:
+    """A second safeguard, for what no Archive should be able to ask for."""
+    outside = tmp_path / "outside"
+    (outside / "b").mkdir(parents=True)
+    new = tmp_path / "new"
+    new.mkdir()
+    (new / "x").symlink_to(outside)
+    unpacked = UnpackedArchive(tmp_path)
+    unpacked.directories["main/x/b"] = Metadata(0o777, 1)
+    before = tree_state(outside)
+
+    problems = finish_files(unpacked, new, lambda name: new / "x" / "b")
+
+    assert len(problems) == 1
+    assert tree_state(outside) == before
 
 
 def test_symlink_in_the_place_of_a_git_directory(

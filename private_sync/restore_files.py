@@ -62,7 +62,9 @@ def restore_files(
             new.created.append(new.destination / name)
             os.replace(new.unfinished / name, new.destination / name)
         problems = checked.left_out + disarm_repositories([new.destination], [])
-        problems += finish_files(checked.unpacked, new.destination.joinpath)
+        problems += finish_files(
+            checked.unpacked, new.destination, new.destination.joinpath
+        )
         files = checked.unpacked.files
         return RestoredFiles(
             checked.manifest,

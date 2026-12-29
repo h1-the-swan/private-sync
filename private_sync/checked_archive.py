@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from private_sync.archive import SavedFile
+from private_sync.archive_places import check_places
 from private_sync.archive_reader import ArchiveError, UnpackedArchive, unpack_archive
 from private_sync.backup_record import MANIFEST, NOT_INCLUDED, RESTORE
 from private_sync.manifest_reader import Manifest, parse_manifest
@@ -91,6 +92,7 @@ def open_archive(
             "the Archive is damaged. Its content doesn't match its manifest:\n  "
             + "\n  ".join(shown)
         )
+    check_places(manifest, unpacked.directories)
     return CheckedArchive(manifest, unpacked, manifest)
 
 

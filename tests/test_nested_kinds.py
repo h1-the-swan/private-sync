@@ -134,3 +134,55 @@ def test_problem_in_a_run_for_several_projects(
     assert result.code == 1
     assert "lib" in result.out
     assert "library" not in result.section("Summary")
+
+
+# Checkouts in places that a restore has to look at closely.
+
+
+def test_file_tracked_where_the_project_has_a_worktree(
+    repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """The nested repository tracks `linked/a.txt`, which the worktree has too."""
+    nested = make_repo(repo / "own", {"linked/a.txt": "of the nested", "b.txt": "b"})
+    shutil.rmtree(nested / "linked")
+    git(repo, "worktree", "add", "-q", str(nested / "linked"))
+    write(nested / "linked" / "new.txt", "new")
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert (run.code, outcome.code) == (0, 0), outcome.out
+    restored = tmp_path / "new" / "repo" / "own"
+    assert (restored / "linked" / "a.txt").read_text() == "a"
+    for place in ("", "linked"):
+        status = git(nested / place, "status", "--porcelain")
+        assert git(restored / place, "status", "--porcelain") == status
+
+
+@pytest.mark.parametrize("kind", ["linked", "main"])
+def test_copies_of_a_checkout_with_its_git_file(
+    kind: str, repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    """git knows of one place at most, so an Archive can mix up the copies."""
+    if kind == "linked":
+        own = make_repo(repo / "own", {"b.txt": "b"})
+        git(own, "worktree", "add", "-q", str(repo / "gone"))
+        source = repo / "gone"
+    else:
+        source = make_repo(repo / "gone", {"b.txt": "b"})
+        separate = str(tmp_path / "separate")
+        git(source, "init", "-q", "--separate-git-dir", separate)
+    for name in ("c1", "c2"):
+        shutil.copytree(source, repo / name)
+        write(repo / name / "new.txt", f"in {name}")
+        write(repo / name / "b.txt", f"changed in {name}")
+    shutil.rmtree(source)
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert (run.code, outcome.code) == (0, 0), run.out + outcome.out + outcome.err
+    found = [path.read_text() for path in (tmp_path / "new").rglob("new.txt")]
+    assert sorted(found) == ["in c1", "in c2"]
+    found = [path.read_text() for path in (tmp_path / "new").rglob("b.txt")]
+    assert {"changed in c1", "changed in c2"} <= set(found)

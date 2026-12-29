@@ -48,8 +48,13 @@ def restore_links(
         if place is None or old_root is None:
             continue
         saved = manifest.files_of(checkout)
+        known: set[Path] = set()
         for path, is_committed in _symlinks(saved, place, has_index):
             new = place / path
+            if leads_through_symlink(place, new, known):
+                if is_committed:
+                    continue  # Something else is there now.
+                raise OSError(f"{new} is behind a symlink")
             target = os.readlink(new)
             old_directory = os.path.dirname(os.path.join(old_root, path))
             led_to = os.path.normpath(os.path.join(old_directory, target))
@@ -82,6 +87,22 @@ def _symlinks(
         is_link = details.startswith("120000 ") and (place / path).is_symlink()
         if is_link and path not in files:
             yield path, True
+
+
+def leads_through_symlink(top: Path, path: Path, known: set[Path]) -> bool:
+    """Whether a directory between `top` and the last name of a path is a symlink.
+
+    `known` collects directories that are none, for the next call with the same `top`.
+    """
+    passed = []
+    for directory in path.parents:
+        if directory == top or directory in known:
+            break
+        if directory.is_symlink():
+            return True
+        passed.append(directory)
+    known.update(passed)
+    return False
 
 
 def moved(path: str, moves: Mapping[str, Path]) -> str | None:

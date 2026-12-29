@@ -11,6 +11,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from private_sync.archive_places import is_where_its_files_are
 from private_sync.archive_reader import (
     ArchiveError,
     UnpackedArchive,
@@ -44,7 +45,11 @@ from private_sync.rebuild import (
     link_worktree,
     rebuild_repository,
 )
-from private_sync.restored_links import RestoredLinks, restore_links
+from private_sync.restored_links import (
+    RestoredLinks,
+    leads_through_symlink,
+    restore_links,
+)
 from private_sync.rules import RULES_FILE_NAME
 from private_sync.saved_state import (
     GIT_COPY,
@@ -291,7 +296,7 @@ def _restore(
     repositories = [result, *result.nested]
     result.problems += disarm_repositories(
         [place for it in repositories for place in (it.root, *it.places.values())],
-        places.git_directories,
+        list(places.git_directories),
     )
     every = {
         name: place
@@ -299,7 +304,7 @@ def _restore(
         for name, place in repository.places.items()
     }
     result.problems += finish_files(
-        archive.unpacked, lambda name: _new_path(name, every)
+        archive.unpacked, new.destination, lambda name: _new_path(name, every)
     )
     for restorer in restorers:
         restorer.set_aside(root)
@@ -346,17 +351,35 @@ class _Places:
     """Where the parts of a Project go in the new directory.
 
     `moves` maps directories of the Project to where they are now, and
-    `git_directories` are those of the restored repositories, and `checkouts` the
-    places of their Checkouts.
+    `git_directories` are those of the restored repositories.
     """
 
     def __init__(self, new: NewDirectory) -> None:
         self.moves: dict[str, Path] = {}
-        self.git_directories: list[Path] = []
-        self.checkouts: list[Path] = []
+        self.git_directories: dict[Path, None] = {}
+        # Every Checkout and git directory so far, by each directory that it is in. A
+        # Project can have hundreds, so nothing should go through all of them.
+        self._inside: dict[Path, list[Path]] = {}
+        self._git_identities: set[tuple[int, int] | None] = set()
         self._new = new
         self._taken = {_folded(UNFINISHED)}
         self._not_in_effect: Path | None = None
+
+    def add(self, place: Path, *, is_git_directory: bool = False) -> None:
+        """Remember a restored Checkout or git directory, which must exist."""
+        for directory in place.parents:
+            if directory == self._new.destination:
+                break
+            self._inside.setdefault(directory, []).append(place)
+        if is_git_directory:
+            self.git_directories[place] = None
+            self._git_identities.add(_identity(place))
+
+    def others_in(self, place: Path, own: Path | None) -> _OtherPlaces:
+        """What is inside `place`, apart from the git directory `own`."""
+        return _OtherPlaces(
+            place, [it for it in self._inside.get(place, ()) if it != own]
+        )
 
     def new_sibling(self, names: list[str]) -> Path:
         """A path in the destination with the first name that is free."""
@@ -381,12 +404,15 @@ class _Places:
     def find_root(self, nested: Manifest, project: Manifest) -> Path:
         """Where a nested repository goes: to its place in the Project, or beside the
         Project if it has none there."""
+        main = [it for it in nested.checkouts if it.is_included and not it.worktree]
+        is_known = all(is_where_its_files_are(it, nested, project) for it in main)
+        # Nothing is written over the files beside a bare one.
         may_have_files = nested.git_directory != nested.path and (
-            # Nothing is written over the files beside a bare one.
-            nested.is_bare
-            or _is_where_its_files_were(nested, project)
+            nested.is_bare or bool(main)
         )
-        place = self.inside(nested.path, may_have_files=may_have_files)
+        place = None
+        if is_known:
+            place = self.inside(nested.path, may_have_files=may_have_files)
         if place is not None and os.path.lexists(place / ".bare"):
             place = None  # A symlink there could lead git to another directory.
         if place is None:
@@ -394,7 +420,8 @@ class _Places:
             place = self.new_sibling([nested.name + ("" if is_named else ".git")])
         else:
             place.mkdir(parents=True, exist_ok=True)
-        self.moves[nested.path] = place
+        if is_known:
+            self.moves[nested.path] = place
         return place
 
     def inside(self, path: str, *, may_have_files: bool = False) -> Path | None:
@@ -418,25 +445,23 @@ class _Places:
             if os.path.lexists(place) and not _is_directory(place):
                 return None
             # The file system may know a git directory by other names as well.
-            if place.exists() and any(map(place.samefile, self.git_directories)):
+            if _identity(place) in self._git_identities:
                 return None
         if place.exists() and any(place.iterdir()):
-            return place if may_have_files and not is_repo(place) else None
+            is_usable = may_have_files and not is_repo(place)
+            return place if is_usable and _has_exact_names(place, parts) else None
         return place
 
 
-def _is_where_its_files_were(nested: Manifest, project: Manifest) -> bool:
-    """Whether the path of a nested repository agrees with the place of its files in the
-    Archive. Otherwise it could replace files of another repository."""
-    return any(
-        checkout.worktree is None
-        and checkout.is_included
-        and checkout.directory.startswith(f"{outer.directory}/")
-        and nested.path
-        == f"{outer.path}/{checkout.directory.removeprefix(f'{outer.directory}/')}"
-        for checkout in nested.checkouts
-        for outer in project.checkouts
-    )
+def _has_exact_names(place: Path, parts: Sequence[str]) -> bool:
+    """Whether the last parts of an existing path are the names that are listed. A file
+    system may find a directory under others too, such as ones in another letter case.
+    """
+    for part in reversed(parts):
+        place = place.parent
+        if part not in os.listdir(place):
+            return False
+    return True
 
 
 class _OtherPlaces:
@@ -498,8 +523,6 @@ class _Restorer:
         self._sources = sources
         self._git_directory: Path | None = None
         self._record: GitRecord | None = None
-        # Files of the Checkout in work whose place another repository has.
-        self._kept_out: set[str] = set()
         # In place of `git` in the manifest, if git couldn't use the repository.
         self._damaged: DamagedRepository | None = None
 
@@ -610,7 +633,7 @@ class _Restorer:
 
     def _use(self, git_directory: Path) -> None:
         self._git_directory = git_directory
-        self._places.git_directories.append(git_directory)
+        self._places.add(git_directory, is_git_directory=True)
 
     def _restore_repository(self) -> None:
         manifest, root = self._manifest, self._result.root
@@ -665,12 +688,23 @@ class _Restorer:
                 files,
                 self._manifest.files_of(checkout),
                 is_partial=self._record.is_partial,
-                is_taken=self._other_places(place).has,
+                is_taken=self._places.others_in(place, self._git_directory).has,
             )
         except TreeMissing as exc:
             where = display_path(str(place))
             self._add_problem(f"{where} has only the saved files: {exc}")
-        self._kept_out.update(found.kept_out)
+        # git can track a file where another repository has a Checkout now. That has put
+        # there what was there, so only a file that is absent is worth a word.
+        absent = [
+            path
+            for path in found.kept_out
+            if _is_directory(place / path) or not os.path.lexists(place / path)
+        ]
+        if absent:
+            self._add_problem(
+                "files that aren't restored, because another repository is in their "
+                f"place: {name_some(absent)}"
+            )
         if found.refused:
             self._add_problem(refused_files(found.refused))
         if found.lacking:
@@ -721,12 +755,17 @@ class _Restorer:
 
     def _restore_worktree(self, checkout: SavedCheckout) -> None:
         assert checkout.worktree is not None and checkout.path is not None
-        place = self._places.inside(checkout.path)
+        whole = self._archive.whole
+        is_known = self._manifest is whole or is_where_its_files_are(
+            checkout, self._manifest, whole
+        )
+        place = self._places.inside(checkout.path) if is_known else None
         if place is None:
             name = PurePosixPath(checkout.path).name
             place = self._places.new_sibling([name, checkout.worktree])
         place.mkdir(parents=True, exist_ok=True)
-        self._places.moves[checkout.path] = place
+        if is_known:
+            self._places.moves[checkout.path] = place
         if self._git_directory is not None:
             damaged = self._damaged
             head = damaged.heads[checkout.worktree] if damaged else checkout.head
@@ -740,18 +779,11 @@ class _Restorer:
         self._put_files(checkout, place)
         self._accept_filtered(checkout, place)
 
-    def _other_places(self, place: Path) -> _OtherPlaces:
-        places = self._places
-        git_directories = [
-            path for path in places.git_directories if path != self._git_directory
-        ]
-        return _OtherPlaces(place, [*places.checkouts, *git_directories])
-
     def _put_files(self, checkout: SavedCheckout, place: Path) -> None:
         """Move the unpacked files of a Checkout over what is there from git."""
         self._result.places[checkout.directory] = place
-        others = self._other_places(place)
-        self._places.checkouts.append(place)
+        others = self._places.others_in(place, self._git_directory)
+        self._places.add(place)
         source = self._sources.get(checkout.directory)
         if source is None:
             source = self._archive.unpacked.root / checkout.directory
@@ -763,8 +795,12 @@ class _Restorer:
                 is_directory = entry.is_dir(follow_symlinks=False)
                 name = str(new.relative_to(place))
                 if others.has(name, is_directory=is_directory):
-                    self._kept_out.add(name)
-                    continue
+                    # `check_places` compares only names.
+                    raise ArchiveError(
+                        f"{display_path(str(new))} has the same place as another "
+                        "repository on this file system, which may not tell upper from "
+                        "lower case. Use a directory on another one"
+                    )
                 if _is_directory(new):
                     if is_directory:
                         to_merge.append((Path(entry.path), new))
@@ -774,12 +810,6 @@ class _Restorer:
                     new.unlink()
                 # This replaces a symlink, and doesn't write to where it leads.
                 os.replace(entry.path, new)
-        if self._kept_out:
-            self._add_problem(
-                "files that aren't restored, because another repository is in their "
-                f"place: {name_some(sorted(self._kept_out))}"
-            )
-            self._kept_out.clear()
 
     def _remove_extra_refs(self) -> None:
         """Remove the refs that only the bundle had, but keep those for worktrees that
@@ -816,12 +846,14 @@ class _Restorer:
 
 
 def finish_files(
-    unpacked: UnpackedArchive, new_path: Callable[[str], Path | None]
+    unpacked: UnpackedArchive,
+    destination: Path,
+    new_path: Callable[[str], Path | None],
 ) -> list[str]:
     """Set the modes and times of directories, once nothing more is added to them.
 
-    `new_path` gives the place of a path in the Archive, if it has one. Returns problems
-    with metadata.
+    `new_path` gives the place below `destination` of a path in the Archive, if it has
+    one. Nothing is reached through a symlink. Returns problems with metadata.
     """
     problems = []
     lost = [str(new_path(name) or name) for name in unpacked.lost_modes]
@@ -831,10 +863,14 @@ def finish_files(
             f"others could have acted as you: {name_some(lost)}"
         )
     failed = 0
+    known: set[Path] = set()
     directories = unpacked.directories
     for name in sorted(directories, key=lambda name: -name.count("/")):
         path = new_path(name)
         if path is None or not _is_directory(path):
+            continue
+        if leads_through_symlink(destination, path, known):
+            failed += 1
             continue
         metadata = directories[name]
         mode = metadata.mode & ~stat.S_ISUID | stat.S_IRWXU
