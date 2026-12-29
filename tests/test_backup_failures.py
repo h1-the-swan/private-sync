@@ -151,7 +151,7 @@ def test_file_that_changes_is_a_problem(
     assert (unpacked.root / "main" / "last.txt").read_text() == "last"
     if "truncate" in change:
         assert copy.endswith(b"\0" * (len(before) - 1_500_000))
-        assert "filled with zeros" in run.out
+        assert "ends with zeros" in run.out
 
 
 def test_file_that_vanishes_is_a_note(

@@ -131,8 +131,8 @@ def _look_at(
     elif not known:
         without_git = GitState.NO_GIT
         message = (
-            "git has another place on record for this checkout, which may be a copy or "
-            "have been moved. All of its files are split by size"
+            "all files are split by size, because git has another place on record for "
+            "this checkout, which may be a copy or have been moved"
         )
         problems.append(Notice(GIT_FAILED, "", message))
     checkout = known[0] if known else Checkout(root)

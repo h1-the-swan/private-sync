@@ -188,14 +188,18 @@ def scan_checkout(
 
 def _name_like_git(path: str) -> Notice:
     message = (
-        "a name that some file systems and git take for `.git`. It is saved, but "
-        "`restore` leaves it out. Rename it"
+        "saved, but `restore` leaves it out, because some file systems and git take "
+        "its name for `.git`. Rename it"
     )
     return Notice(NAME_LIKE_GIT, path, message)
 
 
 def git_failure(error: GitError) -> Notice:
-    return Notice(GIT_FAILED, "", f"git failed: {error}")
+    message = (
+        "all files are split by size, because git can't say which are unsaved. git "
+        f"failed: {error}"
+    )
+    return Notice(GIT_FAILED, "", message)
 
 
 _DIFFERENT_FROM_GIT = (
@@ -372,8 +376,8 @@ class _Directory:
 
 
 _LOST_GIT = (
-    "a submodule that has lost its `.git`, so git can't say which of its files are "
-    "unsaved. All of them are split by size"
+    "all files are split by size, because git can't say which are unsaved: this "
+    "submodule has lost its `.git`"
 )
 
 

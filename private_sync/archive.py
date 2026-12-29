@@ -175,7 +175,9 @@ class ArchiveWriter:
     ) -> CopyResult:
         before = os.fstat(file.fileno())
         if not stat.S_ISREG(before.st_mode):
-            message = "was replaced by something other than a file, and isn't saved"
+            message = (
+                "isn't saved, because it was replaced by something other than a file"
+            )
             return CopyResult(None, Notice(CHANGED, path, message))
         entry = _entry(name, before)
         entry.size = before.st_size
@@ -184,18 +186,21 @@ class ArchiveWriter:
         saved = SavedFile(before.st_size, content.checksum.hexdigest())
         if content.error is not None:
             message = (
-                f"can't be read: {content.error.strerror}. The end of the saved copy "
-                "is filled with zeros"
+                "ends with zeros in the Archive, because it can't be read to its end: "
+                f"{content.error.strerror}"
             )
             return CopyResult(saved, Notice(UNREADABLE, path, message))
         if content.missing:
             message = (
-                "became shorter while it was read. The end of the saved copy is "
-                "filled with zeros"
+                "ends with zeros in the Archive, because it became shorter while it "
+                "was read"
             )
             return CopyResult(saved, Notice(CHANGED, path, message))
         if _has_changed(before, file, source):
-            message = "changed while it was read. The saved copy may mix old and new"
+            message = (
+                "may mix old and new content in the Archive, because it changed while "
+                "it was read"
+            )
             return CopyResult(saved, Notice(CHANGED, path, message))
         return CopyResult(saved)
 

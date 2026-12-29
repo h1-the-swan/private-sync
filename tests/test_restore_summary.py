@@ -242,24 +242,35 @@ def test_each_message_about_a_copied_git_directory_names_its_repository(
         f"{new / 'repo' / 'second'}: {aside / 'nested/2/git-directory'}",
     ]
     lost = "refs that git couldn't read, or whose objects are missing"
-    for place in ("repo", "repo/first", "repo/second"):
-        assert f"  {new / place}: {lost}" in outcome.out
+
+    def places(root: Path, indent: str = "    ") -> str:
+        return "".join(
+            f"{indent}- {it}\n" for it in (root, root / "first", root / "second")
+        )
+
+    assert f"  {lost}, aren't restored: refs/heads/broken\n{places(new / 'repo')}" in (
+        outcome.out
+    )
     assert f"\n{repo}: git couldn't use the repository when it was saved" in outcome.out
     first = (aside / "nested/1/HOW-TO-TURN-ON.txt").read_text()
     assert str(new / "repo" / "first") in first
     verified = backups.verify(run.archive)
-    for place in (repo, repo / "first", repo / "second"):
-        assert f"  {place}: {lost}" in verified.out
+    assert f"  {lost}, aren't restored: refs/heads/broken\n{places(repo)}" in (
+        verified.out
+    )
     key = ("--key", str(backups.key_file))
     compared = backups.outcome("compare", str(run.archive), str(repo), *key)
-    for place in (repo, repo / "first", repo / "second"):
-        assert f"{place}: Staged content isn't compared, because git " in compared.out
+    text = "Staged content isn't compared, because git couldn't use the repository "
+    assert f"\n{text}when it was saved.\n{places(repo, '  ')}" in compared.out
     assert "without its git history" not in compared.out
     not_included = run.unpack(tmp_path / "unpacked").not_included
-    assert f"- {repo}: git failed: " in not_included
+    copied = "the git directory is copied as it is, "
+    assert f"\n- {copied}" in not_included
+    assert f"\n  - {repo}\n  - main/first\n  - main/second\n" in not_included
     for output in (preview(repo), run, outcome, verified, compared):
-        assert f"\n  {repo}: git failed: " in output.out
-        assert "\n  git failed: " not in output.out
+        assert output.out.count(f"\n  {copied}") == 1
+        problem = output.out.partition(f"\n  {copied}")[2]
+        assert problem.splitlines()[1] == f"    - {repo}"
 
 
 @pytest.mark.parametrize("options", [("--depth=2",), ("--filter=blob:none",)])

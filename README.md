@@ -302,7 +302,8 @@ Below the table, `preview` lists what deserves a look:
   `restore` has to refuse, a repository that git can't use, or a linked worktree whose files
   can't be found. If you deleted the worktree, `git worktree prune` makes git forget it. If you
   moved it, `git worktree repair` records the new place. `backup` reads more than `preview` does
-  and can find further damage.
+  and can find further damage. If several places have the same problem, it is shown once, with the
+  first of them.
 
 `--top N` sets how many entries of large content are shown, and how many of the largest in each
 Layer. It also applies to the branches, the linked worktrees, the nested repositories, the

@@ -97,13 +97,13 @@ def test_summary_with_many_worktrees(repo: Path, home: Path, backups: Backups) -
     assert database.startswith("app.db (in 29 Checkouts): ")
     problems = section(run.out, "Problems")
     assert problems[0].startswith("missing worktree w00")
-    assert problems[1:4] == [
-        "secret.txt (in 29 Checkouts): can't be read: Permission denied",
-        "worktree w01, locked/1-0 and 29 more: can't be read: Permission denied",
-        "worktree w02, locked/2-0 and 29 more: can't be read: Permission denied",
+    # The other files in 29 worktrees with 30 each.
+    assert problems[1:] == [
+        "can't be read: Permission denied",
+        "- secret.txt (in 29 Checkouts)",
+        *(f"- worktree w01, locked/1-{name}" for name in (0, 1, 10, 11)),
+        "and 866 more, all listed in NOT-INCLUDED.md in the Archive",
     ]
-    # Another 11 worktrees with 30 files each.
-    assert problems[-1] == "and 330 more, all listed in NOT-INCLUDED.md in the Archive"
     assert len(run.out.splitlines()) < 50
 
 

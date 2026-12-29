@@ -9,8 +9,12 @@ from pathlib import Path
 from private_sync.backup_record import NOT_INCLUDED, Backup
 from private_sync.checkout import CheckoutScan, IgnoredPath, Notice, ScannedFile
 from private_sync.databases import SEARCH_LIMIT, Databases
+from private_sync.equal_problems import (
+    Problem,
+    describe_problems,
+    problem_of_project,
+)
 from private_sync.explain import Explanation
-from private_sync.git_directory_copy import ABOUT_GIT_DIRECTORY
 from private_sync.large_items import LEAVE_OUT, LargeItem, Saving, Suggestion
 from private_sync.layers import (
     EVERYTHING_ELSE,
@@ -37,9 +41,6 @@ _MAX_IGNORED = 10
 _MAX_LINKED_PLACES = 10
 # For each place that they lead to.
 _MAX_LINKS = 3
-_MAX_NOTICES = 20
-# With more paths than this, only the first is named.
-_MAX_NOTICES_ALIKE = 5
 
 
 def render_preview(preview: Preview) -> str:
@@ -56,12 +57,13 @@ def render_preview(preview: Preview) -> str:
     lines += _databases(preview.databases, preview.top)
     lines += _outside_links(preview.outside_links, preview.top)
     lines += _ignored([path for scan in plan.checkouts for path in scan.ignored])
-    lines += _notices("Notes", project.notes, plan.checkout_notes)
+    lines += _notices("Notes", project, project.notes, plan.checkout_notes)
     lines += _notices(
         "Problems, which leave a backup incomplete",
+        plan.project,
         plan.problems,
         plan.checkout_problems,
-        copied=_copied(plan),
+        is_copied=plan.git_error is not None,
     )
     return "\n".join(lines) + "\n"
 
@@ -90,9 +92,10 @@ def render_short_preview(preview: Preview) -> str:
         lines.append(f"Not shown here: {', '.join(counts)}")
     lines += _notices(
         "Problems, which leave a backup incomplete",
+        plan.project,
         plan.problems,
         plan.checkout_problems,
-        copied=_copied(plan),
+        is_copied=plan.git_error is not None,
     )[1:]
     return "\n".join(lines) + "\n"
 
@@ -602,67 +605,52 @@ def _in_checkouts(number: int) -> str:
 
 def _notices(
     title: str,
+    project: Project,
     of_project: Iterable[Notice],
-    of_checkouts: Iterable[tuple[CheckoutScan, Notice]],
-    all_listed_in: str | None = None,
+    of_checkouts: Iterable[tuple[CheckoutScan, Notice]] = (),
+    all_listed_in: str = "",
     *,
-    copied: str = "",
+    is_copied: bool = False,
 ) -> list[str]:
-    """A section of notices, where the same one in several Checkouts takes one line.
+    """A section of notices, where those that differ only in their place are shown once.
 
-    So do many paths with the same message in the same Checkouts. What affects the most
+    The same one in several Checkouts counts as one place. What affects the most
     Checkouts comes first.
 
-    `all_listed_in` is where to look for those that are cut off. `copied` names the
-    Project if its git directory is copied.
+    `all_listed_in` is where to look for those that are cut off. `is_copied` says
+    that the git directory of the Project is copied.
     """
     places: dict[Notice, list[CheckoutScan]] = {}
     for scan, notice in of_checkouts:
         places.setdefault(notice, []).append(scan)
-    groups: dict[tuple[str, tuple[str | None, ...]], list[Notice]] = {}
-    for notice, scans in places.items():
-        checkouts = tuple(scan.worktree for scan in scans)
-        groups.setdefault((notice.message, checkouts), []).append(notice)
-    rows: list[tuple[tuple[str | None, ...], list[Notice]]] = []
-    for (_, checkouts), notices in groups.items():
-        if len(notices) > _MAX_NOTICES_ALIKE:
-            rows.append((checkouts, notices))
-        else:
-            rows += [(checkouts, [notice]) for notice in notices]
-
-    lines = [
-        (_notice(copied if notice.code in ABOUT_GIT_DIRECTORY else "", notice), 1)
-        for notice in of_project
+    problems = [
+        problem_of_project(it.code, it.message, project.root, is_copied=is_copied)
+        for it in of_project
     ]
-    for checkouts, notices in sorted(rows, key=lambda row: -len(row[0])):
-        path = display_path(notices[0].path) if notices[0].path else ""
-        if len(notices) > 1:
-            path += f" and {len(notices) - 1:,} more"
-        if len(checkouts) > 1:
-            where = (path or "all files") + _in_checkouts(len(checkouts))
-        elif checkouts[0] is not None:
-            name = f"worktree {display_path(checkouts[0])}"
-            where = f"{name}, {path}" if path else name
-        else:
-            where = path
-        lines.append((_notice(where, notices[0]), len(notices) * len(checkouts)))
-    if not lines:
-        return []
-    shown = [line for line, _ in lines[:_MAX_NOTICES]]
-    more = sum(number for _, number in lines[_MAX_NOTICES:])
-    if more:
-        place = f", all listed in {all_listed_in}" if all_listed_in else ""
-        shown.append(f"  and {more:,} more{place}")
-    return ["", f"{title}:", *shown]
+    problems += [
+        Problem(
+            notice.message,
+            _place(notice, scans),
+            path=str(scans[0].root / notice.path),
+            code=notice.code,
+            number=len(scans),
+        )
+        for notice, scans in sorted(places.items(), key=lambda item: -len(item[1]))
+    ]
+    items = describe_problems(problems, all_listed_in=all_listed_in)
+    lines = ["  " + item.replace("\n", "\n    ") for item in items]
+    return ["", f"{title}:", *lines] if lines else []
 
 
-def _copied(plan: Plan) -> str:
-    return "" if plan.git_error is None else display_path(str(plan.project.root))
-
-
-def _notice(where: str, notice: Notice) -> str:
-    message = notice.message.replace("\n", "\n    ")
-    return f"  {where}: {message}" if where else f"  {message}"
+def _place(notice: Notice, scans: list[CheckoutScan]) -> str:
+    path = display_path(notice.path) if notice.path else ""
+    if len(scans) > 1:
+        return (path or "all files") + _in_checkouts(len(scans))
+    worktree = scans[0].worktree
+    if worktree is None:
+        return path
+    name = f"worktree {display_path(worktree)}"
+    return f"{name}, {path}" if path else name
 
 
 def render_explanation(explanation: Explanation) -> str:
@@ -691,9 +679,11 @@ def render_explanation(explanation: Explanation) -> str:
             lines += ["", "Rules or git still keep these files in it:"]
         lines += ["", *_reason_table(explanation)]
     lines += _ignored(explanation.ignored)
-    lines += _notices("Notes", explanation.notes, [])
+    lines += _notices("Notes", explanation.project, explanation.notes)
     lines += _notices(
-        "Problems, which leave a backup incomplete", explanation.problems, []
+        "Problems, which leave a backup incomplete",
+        explanation.project,
+        explanation.problems,
     )
     return "\n".join(lines) + "\n"
 
@@ -722,13 +712,14 @@ def render_backup(backup: Backup) -> str:
     document = f"{NOT_INCLUDED} in the Archive"
     lines += _outside_links(backup.outside_links, _MAX_LINKED_PLACES, document)
     # Problems come last, where they are seen first.
-    lines += _notices("Notes", project.notes, backup.notes, document)
+    lines += _notices("Notes", project, project.notes, backup.notes, document)
     lines += _notices(
         "Problems, which leave the Archive incomplete",
+        plan.project,
         plan.problems,
         backup.problems,
         document,
-        copied=_copied(plan),
+        is_copied=plan.git_error is not None,
     )
     lines += old_archives_lines(backup.old_archives)
     return "\n".join(lines) + "\n"

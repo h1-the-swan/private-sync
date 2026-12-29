@@ -323,7 +323,7 @@ def test_damaged_nested_repository(
     outcome = backups.restore(run.archive, tmp_path / "new")
 
     assert (run.code, outcome.code) == (1, 1)
-    assert "own: git failed" in run.out
+    assert "own: the git directory is copied as it is" in run.out
     restored = tmp_path / "new" / "repo"
     assert files_in(restored) == files_in(repo)
     log = ("log", "--format=%H")

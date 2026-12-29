@@ -173,7 +173,7 @@ def test_worktree_with_a_damaged_git_file_keeps_its_files(
     result = preview(repo)
 
     assert result.code == 1
-    assert "worktree linked: git failed" in result.section("Problems")
+    assert "worktree linked: all files are split by size" in result.section("Problems")
     assert result.section("Problems").count("\n") == 1
     assert result.layer("unsaved") == ("1", "1 B")
     assert result.layer("small-private") == ("2", "30 B")
@@ -216,7 +216,9 @@ def test_moved_main_checkout(tmp_path: Path, preview) -> None:
 
     assert from_main.code == 1
     assert "main checkout and 1 linked worktree" in from_main.out
-    assert "worktree linked: git failed" in from_main.section("Problems")
+    assert "worktree linked: all files are split by size" in from_main.section(
+        "Problems"
+    )
     assert from_main.layer("small-private") == ("1", "10 B")
 
     # From here, nothing leads to the main checkout.
@@ -251,7 +253,7 @@ def test_copied_worktree_is_a_problem(tmp_path: Path, preview) -> None:
     result = preview(copy)
 
     assert result.code == 1
-    assert f"{copy} isn't in git's list" in result.section("Problems")
+    assert f"{copy}: its files aren't counted" in result.section("Problems")
     assert f"Project: {repo} " in result.out
 
 
@@ -471,9 +473,11 @@ def test_paths_in_many_checkouts_take_one_line(tmp_path: Path, preview) -> None:
     assert "vendor/lib/ (in 6 Checkouts): can't" in result.section("Problems")
     assert result.section("Problems").count("\n") == 1
     notes = result.section("Notes")
-    assert "run/queue (in 6 Checkouts): a socket" in notes
-    assert "worktree linked-2, odd: a socket" in notes
-    assert notes.count("\n") == 2
+    assert notes.splitlines() == [
+        "  a socket, pipe or device, which isn't saved",
+        "    - run/queue (in 6 Checkouts)",
+        "    - worktree linked-2, odd",
+    ]
 
 
 # The source is left alone.

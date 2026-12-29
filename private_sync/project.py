@@ -178,8 +178,8 @@ def _unlisted(path: Path) -> Notice:
     return Notice(
         UNLISTED_CHECKOUT,
         "",
-        f"{display_path(str(path))} isn't in git's list of worktrees, so its "
-        "files aren't counted. It may be a copy of another Checkout",
+        f"{display_path(str(path))}: its files aren't counted, because it isn't in "
+        "git's list of worktrees. It may be a copy of another Checkout",
     )
 
 
@@ -332,7 +332,10 @@ def _add_worktrees(project: Project, start: Path, own_git_directory: Path) -> No
     except FileNotFoundError:
         return
     except OSError as exc:
-        message = f"git failed: can't read its list of worktrees: {exc.strerror}"
+        message = (
+            "linked worktrees may be missing, because git's list of them can't be "
+            f"read: {exc.strerror}"
+        )
         project.problems.append(Notice(GIT_FAILED, "", message))
         return
     for name in names:

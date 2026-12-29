@@ -9,8 +9,13 @@ from private_sync.backup_record import Backup, SavedNested, SavedRepository
 from private_sync.checkout import CheckoutScan, Notice
 from private_sync.conversions import CHECKOUT_SETTINGS
 from private_sync.damaged_repository import object_format
+from private_sync.equal_problems import (
+    Problem,
+    problem_of_project,
+    problems_in_markdown,
+)
 from private_sync.git_crypt import saved_keys
-from private_sync.git_directory_copy import ABOUT_GIT_DIRECTORY, GitDirectoryCopy
+from private_sync.git_directory_copy import GitDirectoryCopy
 from private_sync.git_history import INDEX, GitRecord, Head, KeptRef
 from private_sync.layers import HISTORY, Assignment, Layer
 from private_sync.missing_content import WHOLE_HISTORY
@@ -732,9 +737,8 @@ def not_included_document(backup: Backup) -> str:
             *ignored,
         ]
     lines += _outside_links(backup)
-    copied = "" if backup.git_copy is None else f"{display_path(str(project.root))}: "
-    lines += _notices("Problems", backup.plan.problems, backup.problems, copied)
-    lines += _notices("Notes", project.notes, backup.notes)
+    lines += _notices("Problems", backup, backup.plan.problems, backup.problems)
+    lines += _notices("Notes", backup, project.notes, backup.notes)
     return _document(lines)
 
 
@@ -955,20 +959,26 @@ def _reason(backup: Backup, assignment: Assignment) -> str:
 
 def _notices(
     title: str,
+    backup: Backup,
     of_project: Iterable[Notice],
     of_checkouts: Iterable[tuple[CheckoutScan, Notice]],
-    copied: str = "",
 ) -> list[str]:
-    """`copied` starts what is about the git directory of the Project, if that is
-    copied."""
-    lines = [
-        f"- {copied if notice.code in ABOUT_GIT_DIRECTORY else ''}{notice.message}"
-        for notice in of_project
+    """All of them, where those that differ only in their place are one item."""
+    root, is_copied = backup.plan.project.root, backup.git_copy is not None
+    problems = [
+        problem_of_project(it.code, it.message, root, is_copied=is_copied)
+        for it in of_project
     ]
-    lines += [
-        f"- {_place(scan, notice.path)}: {notice.message}"
+    problems += [
+        Problem(
+            notice.message,
+            _place(scan, notice.path),
+            path=str(scan.root / notice.path),
+            code=notice.code,
+        )
         for scan, notice in of_checkouts
     ]
+    lines = problems_in_markdown(problems)
     return ["", f"## {title}", "", *lines] if lines else []
 
 

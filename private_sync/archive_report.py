@@ -10,10 +10,16 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
+from private_sync.backup_record import NOT_INCLUDED
 from private_sync.compare import Comparison, RepositoryComparison
 from private_sync.compare_commits import MissingRef
 from private_sync.compare_files import Difference, Status
-from private_sync.git_directory_copy import ABOUT_GIT_DIRECTORY
+from private_sync.equal_problems import (
+    MAX_PLACES_ONLY_HERE,
+    Problem,
+    describe_problems,
+    problem_of_project,
+)
 from private_sync.git_settings import is_harmless_url
 from private_sync.grouped_paths import group_paths
 from private_sync.manifest_reader import Manifest, SavedCheckout, SavedNotice
@@ -77,7 +83,7 @@ def render_verification(verification: Verification) -> str:
     )
     lines += _section(title, map(_remotes_of, verification.need_remotes))
     lines += _saved_notices(manifest)
-    lines += _section("Problems that a restore would have", verification.problems)
+    lines += _problems_now("Problems that a restore would have", verification.problems)
     return "\n".join(lines) + "\n"
 
 
@@ -152,7 +158,7 @@ def render_restoration(restoration: Restoration) -> str:
     lines += _incomplete(restoration)
     lines += _links(restoration)
     lines += _saved_notices(manifest)
-    lines += _section("Problems while restoring", restoration.all_problems)
+    lines += _problems_now("Problems while restoring", restoration.all_problems)
     return "\n".join(lines) + "\n"
 
 
@@ -270,7 +276,7 @@ def render_restored_files(restored: RestoredFiles) -> str:
         *_origin(manifest),
         *_section("Symlinks, left as they are", links),
         *_saved_notices(manifest),
-        *_section("Problems while restoring", restored.problems),
+        *_problems_now("Problems while restoring", restored.problems),
     ]
     return "\n".join(lines) + "\n"
 
@@ -448,23 +454,43 @@ def _links(restoration: Restoration) -> list[str]:
 
 def _saved_notices(manifest: Manifest) -> list[str]:
     """What the run that made the Archive had to say."""
-    title = "Problems from when it was saved, which leave the Archive incomplete"
-    return [
-        *_section("Notes from when it was saved", map(_notice, manifest.notes)),
-        *_section(title, [_problem(manifest, it) for it in manifest.problems]),
-    ]
+    sections = {
+        "Notes from when it was saved": manifest.notes,
+        "Problems from when it was saved, which leave the Archive incomplete": (
+            manifest.problems
+        ),
+    }
+    listed = f"{NOT_INCLUDED} in the Archive"
+    lines = []
+    for title, notices in sections.items():
+        problems = _from_notices(manifest, notices)
+        items = describe_problems(problems, all_listed_in=listed)
+        lines += _section(title, items, whole=True)
+    return lines
 
 
-def _problem(manifest: Manifest, problem: SavedNotice) -> str:
-    is_about_copy = manifest.git_copy and problem.code in ABOUT_GIT_DIRECTORY
-    if is_about_copy and not (problem.checkout or problem.path):
-        return f"{display_path(manifest.path)}: {problem.message}"
-    return _notice(problem)
+def _from_notices(manifest: Manifest, notices: Iterable[SavedNotice]) -> list[Problem]:
+    """The notices of an Archive, which may be from a version with other messages."""
+    roots = {item.directory: item.path for item in manifest.checkouts}
+    is_copied = manifest.git_copy is not None
+    found = []
+    for notice in notices:
+        code, message = notice.code, notice.message
+        where = "/".join(filter(None, (notice.checkout, notice.path)))
+        if where:
+            root = roots.get(notice.checkout or "")
+            path = "/".join(filter(None, (root, notice.path))) if root else ""
+            found.append(Problem(message, display_path(where), path, code))
+        else:
+            root = Path(manifest.path)
+            found.append(problem_of_project(code, message, root, is_copied=is_copied))
+    return found
 
 
-def _notice(notice: SavedNotice) -> str:
-    where = "/".join(filter(None, (notice.checkout, notice.path)))
-    return f"{display_path(where)}: {notice.message}" if where else notice.message
+def _problems_now(title: str, problems: Iterable[Problem]) -> list[str]:
+    """What this run found. Nothing else has a list of it."""
+    items = describe_problems(problems, limit=MAX_PLACES_ONLY_HERE)
+    return _section(title, items, whole=True)
 
 
 def _section(title: str, found: Iterable[str], *, whole: bool = False) -> list[str]:
@@ -543,10 +569,10 @@ def render_comparison(comparison: Comparison) -> str:
             "commands.",
         ]
     unreadable = [
-        f"{_path(path)}: {reason}"
+        Problem(reason, _path(path), str(path))
         for path, reason in comparison.files.unreadable.items()
     ]
-    lines += _section(
+    lines += _problems_now(
         "Files here that can't be read, so they aren't compared", unreadable
     )
     lines += _saved_notices(manifest)
@@ -583,8 +609,6 @@ def _warnings(comparison: Comparison) -> list[str]:
             "No commit in the Archive is here. This seems to be a different Project, "
             "or one with a new history."
         )
-    if manifest.git_copy is not None:
-        lines += _limits_of_copy(manifest, history.damage)
     if history.base_missing:
         lines += _section(
             "The Archive has only the commits that were on no remote, and what they "
@@ -602,39 +626,39 @@ def _warnings(comparison: Comparison) -> list[str]:
             "The Project here is a shallow clone. Older commits that it lacks can "
             "count as missing."
         )
+    limits = [] if manifest.git_copy is None else _limits_of_copy(comparison)
     for nested in comparison.nested:
-        lines += _warnings_of_nested(nested)
-    return ["", *lines] if lines else []
+        limits += _limits_of_nested(nested)
+    lines += describe_problems(limits, limit=MAX_PLACES_ONLY_HERE)
+    return ["", *(line.replace("\n", "\n  ") for line in lines)] if lines else []
 
 
-def _warnings_of_nested(nested: RepositoryComparison) -> list[str]:
-    history, where = nested.history, _where(nested.manifest)
-    lines = []
-    if nested.manifest.git_copy is not None:
-        lines += _limits_of_copy(nested.manifest, history.damage)
+def _limits_of_nested(nested: RepositoryComparison) -> list[Problem]:
+    history, path = nested.history, nested.manifest.path
+    limits = [] if nested.manifest.git_copy is None else _limits_of_copy(nested)
+    messages = []
     if history.is_unrelated:
-        lines.append(
-            f"{where}No commit in the Archive is here. The one here may be another "
-            "repository."
+        messages.append(
+            "No commit in the Archive is here. The one here may be another repository."
         )
     if history.is_shallow and history.commits:
-        lines.append(
-            f"{where}The repository here is a shallow clone. Older commits that it "
-            "lacks can count as missing."
+        messages.append(
+            "The repository here is a shallow clone. Older commits that it lacks can "
+            "count as missing."
         )
-    return lines
+    return limits + [Problem(it, display_path(path), path) for it in messages]
 
 
-def _limits_of_copy(manifest: Manifest, damage: str | None) -> list[str]:
+def _limits_of_copy(comparison: RepositoryComparison) -> list[Problem]:
     """What can't be compared of a repository that git couldn't use."""
-    where = f"{display_path(manifest.path)}: "
-    lines = [
-        f"{where}Staged content isn't compared, because git couldn't use the "
-        "repository when it was saved."
+    path, damage = comparison.manifest.path, comparison.history.damage
+    messages = [
+        "Staged content isn't compared, because git couldn't use the repository when "
+        "it was saved."
     ]
     if damage is not None:
-        lines.append(f"{where}Its commits can't be compared: {printable(damage)}")
-    return lines
+        messages.append(f"Commits can't be compared: {damage}")
+    return [Problem(it, display_path(path), path) for it in messages]
 
 
 def _where(manifest: Manifest) -> str:

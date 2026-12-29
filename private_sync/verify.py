@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from private_sync.archive_reader import ArchiveError, NoSpaceError
 from private_sync.checked_archive import CheckedArchive, open_archive
 from private_sync.damaged_repository import rebuild_damaged
+from private_sync.equal_problems import Problem, join_places
 from private_sync.exclusive_run import private_directory
 from private_sync.git_history import check_objects
 from private_sync.git_settings import read_settings
@@ -43,7 +44,7 @@ class Verification:
     """
 
     manifest: Manifest
-    problems: list[str] = field(default_factory=list)
+    problems: list[Problem] = field(default_factory=list)
     odd_objects: list[str] = field(default_factory=list)
     in_progress: dict[str, list[Operation]] = field(default_factory=dict)
     base_missing: BaseMissing | None = None
@@ -70,7 +71,8 @@ def verify_archive(
             root = temporary / "archive"
             root.mkdir(mode=0o700)
             checked = open_archive(archive, private_key_file, root)
-            result = Verification(checked.manifest, problems=checked.left_out)
+            left_out = list(map(Problem, checked.left_out))
+            result = Verification(checked.manifest, problems=left_out)
 
             def verify(item: tuple[int, CheckedArchive]) -> _Verified:
                 number, repository = item
@@ -96,7 +98,7 @@ def verify_archive(
 class _Verified:
     """What `Verification` says, for one repository."""
 
-    problems: list[str] = field(default_factory=list)
+    problems: list[Problem] = field(default_factory=list)
     odd_objects: str | None = None
     in_progress: dict[str | None, list[Operation]] = field(default_factory=dict)
     base_missing: BaseMissing | None = None
@@ -104,18 +106,22 @@ class _Verified:
 
 
 def _add(result: Verification, manifest: Manifest, found: _Verified) -> None:
-    where = ""
+    place = ""
     if manifest.directory or manifest.git_copy is not None:
-        where = f"{display_path(manifest.path)}: "
+        place = display_path(manifest.path)
+    where = f"{place}: " if place else ""
     if manifest.directory and found.needs_remote:
         result.need_remotes.append(manifest)
-    result.problems += [where + problem for problem in found.problems]
+    result.problems += [
+        replace(it, place=join_places(place, it.place), path=manifest.path)
+        for it in found.problems
+    ]
     if found.odd_objects is not None:
         lines = found.odd_objects.splitlines()
         result.odd_objects += [where + line for line in lines]
     if manifest.directory and found.base_missing is not None:
         problem = f"the history can't be checked: {found.base_missing}"
-        result.problems.append(where + problem)
+        result.problems.append(Problem(problem, place, manifest.path))
     directories = {item.worktree: item.directory for item in manifest.checkouts}
     for worktree, operations_there in found.in_progress.items():
         name = directories[worktree] or f"{where}{checkout_directory(worktree)}"
@@ -139,10 +145,10 @@ def _verify_repository(
                 raise ArchiveError(message) from exc
             result.base_missing = exc
             return result
-        result.problems = rebuilt.problems
+        result.problems = list(map(Problem, rebuilt.problems))
         result.problems += [
-            f"{name} can't be restored, because {commit} isn't there"
-            for name, commit in rebuilt.lacking.items()
+            Problem(f"can't be restored, because {of} isn't there", display_path(name))
+            for name, of in rebuilt.lacking.items()
         ]
         record = rebuilt.record
         result.needs_remote = record.leaves_out_pushed
@@ -156,11 +162,11 @@ def _verify_repository(
                     )
                     if index.refused:
                         name = checkout_directory(checkout.worktree)
-                        problem = f"{name}: {refused_files(index.refused)}"
-                        result.problems.append(problem)
+                        refused = refused_files(index.refused)
+                        result.problems.append(Problem(refused, name))
                 except TreeMissing as exc:
                     name = checkout_directory(checkout.worktree)
-                    result.problems.append(f"{name}: {exc}")
+                    result.problems.append(Problem(str(exc), name))
             if (files / WORKTREE_CONFIG).exists():
                 read_settings(files / WORKTREE_CONFIG, isolated=True)
             found = operations(files / STATE)
@@ -174,5 +180,5 @@ def _verify_repository(
             repository,
             [name for name in included if name is not None],
         )
-        result.problems = damaged.problems
+        result.problems = list(map(Problem, damaged.problems))
     return result

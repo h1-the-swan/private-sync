@@ -10,6 +10,7 @@ from pathlib import Path
 from private_sync.archive_reader import ArchiveError
 from private_sync.bare_repositories import disarm_repositories
 from private_sync.checked_archive import CheckedArchive, open_archive
+from private_sync.equal_problems import Problem
 from private_sync.manifest_reader import Manifest
 from private_sync.paths import display_path
 from private_sync.restore import finish_files, restoring_into
@@ -27,7 +28,7 @@ class RestoredFiles:
     paths: list[str]
     size: int
     symlinks: dict[str, str]
-    problems: list[str] = field(default_factory=list)
+    problems: list[Problem] = field(default_factory=list)
 
     @property
     def has_problems(self) -> bool:
@@ -76,7 +77,7 @@ def restore_files(
                 for path in found
                 if (target := files[path].target) is not None
             },
-            problems,
+            list(map(Problem, problems)),
         )
 
 

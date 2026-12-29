@@ -99,6 +99,12 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - Output for people is formatted in `report.py`, `summary_report.py` and `archive_report.py`,
   and the documents of an Archive in `archive_documents.py`. What the text and the JSON output
   both need, such as an order or a sum, belongs to `Plan` or `Preview`.
+- `equal_problems.py` shows problems and notes that differ only in their place once, in the output
+  of every command and in `NOT-INCLUDED.md`. JSON output and the manifest have each of them. In
+  git's messages, only the path of the place itself and full object ids don't count as a
+  difference. Start a message with what it means for the backup, and end it with git's own text.
+  The codes in `_AFTER_SUBJECT` have messages that start with what they are about, up to a fixed
+  separator.
 - `preview_plan` in `preview.py` adds what only `preview` needs, as data with stable codes.
 - `find_only_here` in `only_here.py` finds facts about unpushed work for `preview`. A failure there
   makes a value unknown and is no problem of the plan. What it counts as only in a reflog has to

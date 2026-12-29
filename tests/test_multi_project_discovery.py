@@ -184,7 +184,7 @@ def test_copy_of_a_checkout_is_a_problem(code: Path, preview) -> None:
 
     assert result.code == 1
     assert result.out.count("Project: ") == 1
-    assert f"{code / 'a-copy'} isn't in git's list" in result.section("Problems")
+    assert f"{code / 'a-copy'}: its files aren't counted" in result.section("Problems")
 
 
 def test_content_outside_every_project_is_mentioned(code: Path, preview) -> None:

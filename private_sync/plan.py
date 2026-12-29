@@ -12,7 +12,6 @@ from private_sync.checkout import (
     GIT_FAILED,
     CheckoutScan,
     Notice,
-    git_failure,
 )
 from private_sync.config import ConfigError, load_project_settings
 from private_sync.git_directory_copy import git_directory_size
@@ -500,7 +499,10 @@ def _find_lfs_objects(plan: Plan) -> bool:
     try:
         plan.lfs = find_lfs_objects(git_directory)
     except GitError as exc:
-        message = f"git can't say which Git LFS objects have to be saved: {exc}"
+        message = (
+            "some Git LFS objects may not be saved, because git can't say which have "
+            f"to be: {exc}"
+        )
         plan.problems.append(Notice(LFS_NOT_SAVED, "", message))
     return plan.lfs is not None
 
@@ -631,7 +633,7 @@ def _add_history(plan: Plan, git_errors: Mapping[Path, GitError]) -> None:
     leave_out = project.separate_directories
     plan.history_size = git_directory_size(git_directory, leave_out)
     message = (
-        f"{git_failure(git_error).message}. A backup copies the git directory as it "
-        "is, and splits all files by size"
+        "the git directory is copied as it is, and all files are split by size. git "
+        f"failed: {git_error}"
     )
     plan.problems.append(Notice(GIT_FAILED, "", message))

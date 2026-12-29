@@ -336,7 +336,7 @@ def test_git_directory_that_changes_while_it_is_copied(
     unpacked = run.unpack(tmp_path / "unpacked")
     codes = [code for code, _, _ in unpacked.problems]
     assert codes == ["git-failed", "git-directory-changed"]
-    assert "a-large-file changed while it was read" in unpacked.not_included
+    assert "a-large-file may mix old and new content" in unpacked.not_included
     copy = unpacked.root / "git" / "directory"
     assert (copy / packed.relative_to(repo / ".git")).exists()
 
@@ -371,7 +371,7 @@ def test_compare_a_damaged_repository(repo: Path, home: Path, backups: Backups) 
     empty = make_repo(home / "empty", {"other.txt": "other"})
     outcome = backups.outcome("compare", archive, str(empty), *key)
     assert outcome.code == 1
-    assert "Its commits can't be compared" in outcome.out
+    assert "Commits can't be compared" in outcome.out
 
 
 def missing_commit_before_head(repo: Path) -> None:

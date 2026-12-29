@@ -23,7 +23,7 @@ from private_sync.backup_record import (
     SavedRepository,
     files_size,
 )
-from private_sync.checkout import UNREADABLE, CheckoutScan, Notice, git_failure
+from private_sync.checkout import UNREADABLE, CheckoutScan, Notice
 from private_sync.config import Target, load_target
 from private_sync.contents import estimate_files_size
 from private_sync.databases import databases_left_out
@@ -515,7 +515,10 @@ def _write_content(
         if backup.includes_history:
             _write_unusual_directories(backup, scan, writer)
         if not scan.root.is_dir():
-            message = "its directory went away while it was being saved"
+            message = (
+                "files are missing in the Archive, because the directory went away "
+                "while it was being saved"
+            )
             backup.problems.append((scan, Notice(MISSING_CHECKOUT, "", message)))
         _add_notices(backup, scan)
     copies = {
@@ -582,7 +585,7 @@ def _write_git(
     if plan.git_error is not None and saved.includes_history:
         git_directory = plan.project.git_directory
         assert git_directory is not None
-        copy = GitDirectoryCopy(git_failure(plan.git_error).message)
+        copy = GitDirectoryCopy(f"git failed: {plan.git_error}")
         saved.git_copy = copy
         temporary.mkdir()
         plan.problems += save_git_directory(

@@ -25,6 +25,7 @@ from private_sync.damaged_repository import (
     set_leftovers_aside,
 )
 from private_sync.discovery import is_repo
+from private_sync.equal_problems import Problem, join_places
 from private_sync.file_modes import at_most
 from private_sync.git_crypt import move_keys
 from private_sync.git_history import INDEX, GitRecord
@@ -109,7 +110,7 @@ class RestoredRepository:
     in_progress: dict[str, list[Operation]] = field(default_factory=dict)
     base_missing: BaseMissing | None = None
     incomplete: Incomplete | None = None
-    problems: list[str] = field(default_factory=list)
+    problems: list[Problem] = field(default_factory=list)
 
 
 @dataclass(kw_only=True)
@@ -138,7 +139,7 @@ class Restoration(RestoredRepository):
         }
 
     @property
-    def all_problems(self) -> list[str]:
+    def all_problems(self) -> list[Problem]:
         """Those of the Project, and then those of each nested repository."""
         return [it for of in (self, *self.nested) for it in of.problems]
 
@@ -284,7 +285,7 @@ def _restore(
             collect_lfs_objects(
                 archive.unpacked.root, manifest.files, repository.git_directory
             )
-    result.problems += archive.left_out
+    result.problems += map(Problem, archive.left_out)
     archive.forget_left_out()
     sources = _set_nested_aside(archive)
     restorer = _Restorer(archive, result, places, sources, bases)
@@ -305,7 +306,7 @@ def _restore(
     for restorer in restorers:
         restorer.restore_links(result.links)
     repositories = [result, *result.nested]
-    result.problems += disarm_repositories(
+    about_files = disarm_repositories(
         [place for it in repositories for place in (it.root, *it.places.values())],
         list(places.git_directories),
     )
@@ -314,9 +315,10 @@ def _restore(
         for repository in repositories
         for name, place in repository.places.items()
     }
-    result.problems += finish_files(
+    about_files += finish_files(
         archive.unpacked, new.destination, lambda name: _new_path(name, every)
     )
+    result.problems += map(Problem, about_files)
     for restorer in restorers:
         restorer.set_aside(root)
     if result.incomplete_nested:
@@ -597,11 +599,12 @@ class _Restorer:
                 self._places.not_in_effect(root) / self._manifest.directory,
             )
 
-    def _add_problem(self, problem: str) -> None:
-        where = ""
+    def _add_problem(self, message: str, inside: str = "") -> None:
+        """`inside` is what it is about in the repository."""
+        root, place = str(self._result.root), inside
         if self._manifest.directory or self._manifest.git_copy is not None:
-            where = f"{display_path(str(self._result.root))}: "
-        self._result.problems.append(where + problem)
+            place = join_places(display_path(root), inside)
+        self._result.problems.append(Problem(message, place, root))
 
     def _make_git_directory(self) -> Path:
         """The new place of the git directory, which is like the old one."""
@@ -648,7 +651,7 @@ class _Restorer:
         name = checkout_directory(checkout.worktree)
         problem = restore_index(damaged, checkout.worktree, place)
         if problem is not None:
-            self._add_problem(f"{display_path(name)}: {problem}")
+            self._add_problem(problem, display_path(name))
         self._restore_state(checkout, damaged.files / name, place, damaged.directory)
 
     def _use(self, git_directory: Path) -> None:
