@@ -4,8 +4,8 @@ status: accepted
 
 # Repositories that a bundle can't hold are saved as git's own files
 
-The history is normally saved as a git bundle. In two cases an Archive has files from the git
-directory in its place:
+The history is normally saved as a git bundle. For these repositories, an Archive has files from
+the git directory in its place:
 
 - For a shallow or partial clone, copies of its packs and loose objects. Refs, state and
   settings are saved as usual.

@@ -233,10 +233,9 @@ Dependencies, build output and caches are in no Layer. The output calls them Ign
   `Thumbs.db`
 
 In a git repository they apply only to gitignored files. A tracked file, or an untracked one
-that git doesn't ignore, is saved even inside a directory called `build`. The exception is a
-[repository that git can't use](#unusual-repositories): private-sync can't tell there which files
-are tracked, so built-in ignores apply to all of them. [Rules](#rules) can bring back what a
-built-in ignore hides.
+that git doesn't ignore, is saved even inside a directory called `build`. In a
+[repository that git can't use](#unusual-repositories), they apply to all files except the
+tracked ones that private-sync can still list. [Rules](#rules) can bring back what a built-in ignore hides.
 
 ## Preview
 
@@ -344,11 +343,11 @@ list with the estimated Archive size of each one at every Cut-off, and the total
 - Each Project appears once, however many of its worktrees are found. One worktree is enough to
   bring in the whole Project, even if its main checkout is elsewhere.
 - A repository inside a checkout belongs to the outer Project.
-- A symlink to a repository is followed, and other symlinks aren't. Directories with a
-  [built-in ignore](#built-in-ignores) aren't searched.
+- A symlink to a repository is followed, and other symlinks aren't.
 - Files and directories in no repository are **not included**. They are listed above the
-  summary. Back up such a directory on its own, as a plain directory. Directories that can't be
-  searched are listed there too.
+  summary. Back up such a directory on its own, as a plain directory.
+- Directories with a [built-in ignore](#built-in-ignores) aren't searched, unless they are
+  repositories themselves. They are listed there too, like those that can't be searched.
 
 The directory you name can't be a repository itself.
 
@@ -457,7 +456,7 @@ fails, the others are still saved, and a summary at the end has one line for eac
 - With `--no-worktrees`, the Cut-off in the name is followed by `_no-worktrees`.
 - `HOW-TO-RESTORE.txt` beside the Archives says how to open them.
 
-Use different `--machine` names in two cases where Projects would otherwise share a directory:
+Use different `--machine` names where Projects would otherwise share a directory:
 
 - Several users of one computer write to the same Target. The path doesn't contain the user
   name.
@@ -804,16 +803,18 @@ names the remotes that have it.
 
 **A bare repository** in a project directory, as `.git` or as `.bare` with a `.git` file that
 points at it, belongs to the Project of that directory, together with its worktrees. Loose files
-beside it, in no worktree, are listed in a note and not saved.
+beside it, in no worktree, are listed in a note and not saved. The same goes for files that
+someone has put into the directory of a bare repository such as `project.git`.
 
 **A repository that git can't use**, for example because it is damaged, is a problem with exit
 code 1. The Archive then has a copy of the git directory without passwords, and all files, split
-by size like gitignored ones. [Built-in ignores](#built-in-ignores) then apply to tracked files
-as well, such as those in a directory called `build`. `restore` recovers the commits, branches
-and staged content that are usable, and puts the rest beside the Project. The output lists the
-place for each repository. The same happens if git refuses a repository because another user owns
-it, which `git config --global --add safe.directory <path>` changes. A submodule that has lost its
-`.git` file is a problem too, and its files are split in the same way.
+by size like gitignored ones. If private-sync can't list the tracked files,
+[built-in ignores](#built-in-ignores) apply to them as well, such as to those in a directory
+called `build`. `restore` recovers the commits, branches and staged content that are usable, and
+puts the rest beside the Project. The output lists the place for each repository. The same
+happens if git refuses a repository because another user owns it, which
+`git config --global --add safe.directory <path>` changes. A submodule that has lost its `.git`
+file is a problem too, and its files are split in the same way.
 
 ### Saving Only Unpushed Commits
 

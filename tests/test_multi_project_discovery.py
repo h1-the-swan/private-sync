@@ -202,6 +202,30 @@ def test_content_outside_every_project_is_mentioned(code: Path, preview) -> None
     assert outside == ["  notes/", "  work/todo.txt"]
 
 
+def test_directories_with_a_built_in_ignore_are_listed(
+    code: Path, tmp_path: Path, preview, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_repo(code / "build" / "hidden", {"a.txt": 10})
+    make_repo(code / "work" / "dist" / "hidden", {"a.txt": 10})
+
+    error = fails(code, capsys)
+    assert "no git repository" in error
+    for name in ("build/", "work/dist/"):
+        assert f"\n  {name}\n" in error
+
+    # What a repository has in such a directory is up to its own preview.
+    make_repo(code / "work" / "repo", {"build/a.txt": 10})
+    bare = bare_repo(code / "beside" / ".bare", tmp_path)
+    write(bare.parent / ".git", "gitdir: ./.bare\n")
+    make_repo(bare.parent / "node_modules" / "hidden", {"a.txt": 10})
+
+    result = preview(code, "--multi-project")
+
+    assert result.code == 0
+    listed = result.section("Not searched because of a built-in ignore").splitlines()
+    assert listed == ["  beside/node_modules/", "  build/", "  work/dist/"]
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
 def test_directories_that_cannot_be_searched_are_listed(code: Path, preview) -> None:
     make_repo(code / "repo", {"a.txt": 10})

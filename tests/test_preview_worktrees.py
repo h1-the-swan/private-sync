@@ -312,6 +312,34 @@ def test_files_beside_a_bare_repository_are_mentioned(tmp_path: Path, preview) -
     assert ": .env, notes/, trees/todo.txt\n" in result.section("Notes")
 
 
+def test_files_in_the_directory_of_a_bare_repository_are_mentioned(
+    tmp_path: Path, preview
+) -> None:
+    source = make_repo(tmp_path / "source", {"a.txt": 10})
+    project = tmp_path / "project"
+    git(tmp_path, "clone", "-q", "--bare", str(source), str(project))
+    add_worktree(project, project / "trees" / "topic")
+    write(project / ".private-sync-rules", "never *.tmp\n")
+
+    # Whatever git and its extensions keep there is no reason for a note.
+    git(project, "fetch", "-q", "origin", "main")
+    git(project, "gc", "-q")
+    for name in ("ORIG_HEAD", "COMMIT_EDITMSG", "gc.log", "HEAD.lock", "lfs/tmp/x"):
+        write(project / name, "")
+    assert "Notes" not in preview(project).out
+
+    write(project / ".env", 10)
+    write(project / "README", 10)
+    write(project / "shared" / "a.md", 10)
+    write(project / "trees" / "todo.txt", 10)
+
+    result = preview(project)
+
+    assert result.code == 0
+    expected = f"in {project} but in no Checkout, so not counted: "
+    assert expected + ".env, README, shared/, trees/todo.txt" in result.section("Notes")
+
+
 @pytest.mark.parametrize(
     ("location", "pointer"),
     [("project/.bare", None), ("project/project.git", "gitdir: project.git\n")],

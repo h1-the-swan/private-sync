@@ -93,7 +93,8 @@ def rebuild_damaged(
     `files` is a new directory for what `state_restorer` needs, and `worktrees` are the
     names of those to restore. Raises GitError or OSError.
     """
-    files.mkdir()
+    # Nothing of a nested repository is unpacked if its git directory had no files.
+    files.mkdir(parents=True)
     only_dot_git = os.path.lexists(copy / DOT_GIT)
     symlinks = _take_symlinks_out(copy)
     unknown = Head("refs/heads/main", None)

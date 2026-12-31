@@ -11,7 +11,7 @@ from pathlib import Path
 
 from private_sync.built_in_ignores import ignored_directory, ignored_file
 from private_sync.conversions import Conversions
-from private_sync.discovery import is_git_directory, is_repo
+from private_sync.discovery import dot_git_target, is_git_directory, is_repo
 from private_sync.git_names import git_name_in, is_git_name, is_refused_in_index
 from private_sync.git_status import (
     GitError,
@@ -21,6 +21,7 @@ from private_sync.git_status import (
     filtered_files,
     filters_and_promisors,
     git_status,
+    has_sparse_index,
     hidden_edits,
     index_entries,
 )
@@ -164,8 +165,10 @@ def scan_checkout(
     It is listed in the result even if a directory above it is Ignored.
 
     If git fails, that is a problem in the result, and the files are assigned like those
-    of a plain directory. `without_git` is the state that files get in place of asking
-    git. GitState.NO_GIT stands for a repository that git can't use as a whole.
+    of a plain directory. Only a built-in ignore still doesn't hide those that git lists
+    as tracked, if it can do that much. `without_git` is the state that files get in
+    place of asking git. GitState.NO_GIT stands for a repository that git can't use as a
+    whole.
 
     `inside` is the path of a Checkout in the one that the Rules are for, and `rule` the
     Rule that applies to it there. `in_linked_worktree` says that the outer one is a
@@ -186,12 +189,30 @@ def scan_checkout(
         except GitError as exc:
             scan.git_failed = True
             scan.problems.append(git_failure(exc))
+    tracked = _tracked_files(root) if scan.git_failed else set()
     in_linked_worktree = in_linked_worktree or worktree is not None
-    walk = _Walk(scan, git_view, rules, others, within, inside, in_linked_worktree)
+    walk = _Walk(
+        scan, git_view, tracked, rules, others, within, inside, in_linked_worktree
+    )
     walk.run(without_git or GitState.NO_GIT, rule)
     for found in (scan.files, scan.ignored, scan.problems, scan.notes, scan.nested):
         found.sort(key=lambda item: item.path)
     return scan
+
+
+def _tracked_files(root: Path) -> set[str]:
+    """The files in the index of a Checkout whose repository git can't use otherwise.
+    Empty if it can't read that either."""
+    git_directory = dot_git_target(root / ".git")
+    try:
+        # git would need a copy of a sparse one, which can have no place outside of the
+        # Project. The error of a nested repository can be just that.
+        if git_directory is None or has_sparse_index(git_directory):
+            return set()
+        check_checkout(root)
+        return {entry.path for entry in index_entries(root) if not entry.is_submodule}
+    except GitError:
+        return set()
 
 
 def _name_like_git(path: str) -> Notice:
@@ -394,6 +415,7 @@ class _Walk:
         self,
         scan: CheckoutScan,
         git_view: _GitView | None,
+        tracked: set[str],
         rules: Rules,
         leave_out: set[str],
         within: str,
@@ -402,6 +424,9 @@ class _Walk:
     ) -> None:
         self._scan = scan
         self._git = git_view
+        # Only known by name, because git can't say more.
+        self._tracked = tracked
+        self._directories_with_tracked = _with_parents(tracked)
         self._rules = rules
         self._leave_out = leave_out
         self._within = within
@@ -563,6 +588,7 @@ class _Walk:
             ignored_by is not None
             and directory.rule is None
             and not (self._git and self._git.keeps(path))
+            and path not in self._directories_with_tracked
         )
         return replace(directory, built_in_ignore=ignored_by, is_ignored=is_ignored)
 
@@ -597,10 +623,11 @@ class _Walk:
             and (rule is None or rule.layer is not None)
         ):
             state = GitState.CONVERTED
+        built_in_ignore = directory.built_in_ignore or ignored_file(entry.name)
         facts = FileFacts(
             git_state=state or directory.git_state,
             size=info.st_size,
-            built_in_ignore=directory.built_in_ignore or ignored_file(entry.name),
+            built_in_ignore=None if path in self._tracked else built_in_ignore,
             in_linked_worktree=self._in_linked_worktree,
             rule=rule,
         )

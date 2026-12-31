@@ -486,7 +486,7 @@ def _warnings(preview: Preview) -> list[dict]:
         warnings.append(
             {
                 "code": VERY_LARGE_HISTORY,
-                "message": message,
+                "message": _message(message),
                 "rule": None,
                 "size": preview.history_size,
                 "config_lines": saving and saving.lines,

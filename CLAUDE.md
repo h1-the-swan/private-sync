@@ -59,7 +59,7 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - `replacement_message` in `old_usage.py` runs before argparse. It recognises the version 0.1
   form and removed options, also after a subcommand, and says what replaces them. Don't
   reuse a removed option's name.
-- Commands are added in `main`, and the help lists a command only once it exists.
+- Commands are added in `_parse_arguments`, and the help lists a command only once it exists.
 - With `--json`, `_report_as_json` prints exactly one document, whatever goes wrong.
   `_Parser.error` raises `_UsageError` so that this covers argparse too. A command returns
   a `_Report` and doesn't print, so an error can't follow half a document.
@@ -310,9 +310,14 @@ The output of `compare` refers to the README's section "Compare", so keep that h
 - A treeless clone can lack the tree of any pushed commit, and git calls `^<commit>^{tree}` a
   bad revision then. `without_trees` in `unpushed_history.py` names only trees that are there.
   `pack-objects` looks for the tree of a commit too, unless it gets `--missing=allow-promisor`.
-- If git can't use a repository, nothing may ask it about a single Checkout: `scan_checkout`
-  gets `without_git`, and `resolve_project` reads the files itself, so that the Project has
-  the same root as when it was intact.
+- If git can't use a repository, nothing may rely on what it says about a single Checkout:
+  `scan_checkout` gets `without_git`, and `resolve_project` reads the files itself, so that the
+  Project has the same root as when it was intact. `_tracked_files` in `checkout.py` does ask for
+  the names in the index, only so that a built-in ignore doesn't hide them. It can't do that for a
+  sparse index.
+- git can fail on the history of a nested repository after its files were assigned as if they
+  were in the Archive. `_errors_after_scan` in `plan.py` finds that, and `plan_project` then plans
+  once more.
 - `rebuild_damaged` first takes every symlink out of a copied git directory, so that no path
   below it leads elsewhere. Then it takes only what git reads as data out of it, and git
   writes the index anew, because it checks paths only then. The rest is set aside, and `HEAD`
@@ -514,6 +519,10 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   identified by the directory that holds it (`_bare_root`).
 - Worktrees are read from `<git directory>/worktrees/<name>/`, because `git worktree list`
   doesn't give their names. `<name>` can differ from the worktree's directory name.
+- `_OF_GIT` has the names that git and its extensions keep at the top of a git directory.
+  `_note_files_outside_checkouts` takes anything else in a bare repository's own directory for a
+  file of the user. The copy of a repository that git can't use has those files, so `_add_history`
+  drops the note.
 - A listed directory whose `.git` is damaged or gone is still a Checkout, and scanning it
   reports the git failure. One that is empty, or that belongs to another repository, is
   missing.
@@ -539,8 +548,9 @@ The output of `compare` refers to the README's section "Compare", so keep that h
   and is dropped if another Project lists it.
 - The directory that holds a `.bare` or a bare `.git` is no Checkout, so `find_projects` also
   searches it for independent repositories.
-- What is in no repository, and what can't be searched, is a note on every run and doesn't
-  change the exit code. The error for finding no Project at all names what can't be searched.
+- What is in no repository, and what isn't searched, is a note on every run and doesn't change the
+  exit code. That covers directories with a built-in ignore too. The error for finding no Project
+  at all names what wasn't searched.
 - `repo_folder` in `repo_folder.py` also rejects `$HOME` itself (its folder would be the
   whole Machine folder), anything under `~/_root` (compared case-insensitively) and the
   filesystem root.

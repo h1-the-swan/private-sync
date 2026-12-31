@@ -124,8 +124,14 @@ def _found_notices(found: FoundProjects) -> list[str]:
     unsearched = [
         f"{display_path(path)}: {reason}" for path, reason in found.unsearched.items()
     ]
+    ignored = list(map(display_path, found.ignored))
     return [
         *_section("In no git repository, so not included", outside),
+        *_section(
+            "Not searched because of a built-in ignore, so any Project in them isn't "
+            "included",
+            ignored,
+        ),
         *_section(
             "Directories that can't be searched, so any Project in them isn't included",
             unsearched,

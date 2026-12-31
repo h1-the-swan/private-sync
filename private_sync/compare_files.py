@@ -350,6 +350,7 @@ def _commit_times(root: Path, since_ns: int) -> dict[str, int]:
     try:
         output = run_git(
             root,
+            "--no-replace-objects",
             "log",
             f"--max-age={max(0, since_ns // _NANOSECONDS)}",
             "--no-show-signature",

@@ -237,6 +237,22 @@ def test_bare_repository_beside_its_worktrees(
     assert (trunk / "a.txt").read_text() == "committed\n"
 
 
+def test_loose_files_in_a_bare_repository_are_named(
+    tmp_path: Path, home: Path, repo: Path, backups: Backups
+) -> None:
+    bare = home / "all"
+    git(home, "clone", "-q", "--bare", str(repo), str(bare))
+    write(bare / ".env", "TOKEN=1")
+
+    run = backups.run(bare)
+
+    assert run.code == 0
+    assert "in no Checkout, so not counted: .env" in run.out
+    unpacked = run.unpack(tmp_path / "unpacked")
+    assert ("outside-checkouts", None, None) in unpacked.notes
+    assert "in no Checkout, so not counted: .env" in unpacked.not_included
+
+
 # How files are stored.
 
 

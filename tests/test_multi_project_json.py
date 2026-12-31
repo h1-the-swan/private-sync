@@ -92,6 +92,7 @@ def test_what_is_outside_of_projects(
     for number in range(25):
         write(code / "notes" / f"{number}.txt", 1)
         write(code / "deep" / f"{number:02}.txt", 1)
+    write(code / "build" / "a.txt", 1)
     if os.geteuid():
         (code / "closed").mkdir(mode=0)
 
@@ -100,10 +101,11 @@ def test_what_is_outside_of_projects(
     assert (result.code, result.previews["has_problems"]) == (0, False)
     notes = result.previews["notes"]
     places = [(note["code"], note["path"]) for note in notes["items"]]
-    closed = [("unreadable", "closed")] if os.geteuid() else []
+    hiding = [("unreadable", "closed")] if os.geteuid() else []
+    hiding.append(("not-searched", "build/"))
     # Those come first, so that a long list doesn't hide them.
-    assert places[: len(closed) + 1] == [*closed, ("outside-projects", "deep/00.txt")]
-    assert (len(places), notes["omitted"]["count"]) == (10, 16 + len(closed))
+    assert places[: len(hiding) + 1] == [*hiding, ("outside-projects", "deep/00.txt")]
+    assert (len(places), notes["omitted"]["count"]) == (10, 16 + len(hiding))
     more = run_all(capsys, code, "--top", "30").previews["notes"]
     assert more["items"][-1]["path"] == "notes/"
 

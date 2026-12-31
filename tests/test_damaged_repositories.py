@@ -154,6 +154,46 @@ def test_damaged_repository_round_trip(
         assert changes == "?? new.txt\n"
 
 
+@pytest.mark.parametrize("damage", [broken_ref, missing_object])
+@pytest.mark.parametrize("place", ["repo", "repo/own"])
+def test_tracked_files_in_a_directory_with_a_built_in_ignore(
+    place: str,
+    damage: Callable[[Path], None],
+    repo: Path,
+    home: Path,
+    tmp_path: Path,
+    backups: Backups,
+    explain,
+) -> None:
+    """git can still list them, though it can't use the repository."""
+    damaged = home / place
+    if damaged != repo:
+        make_repo(damaged, {"a.txt": "a\n"})
+        write(damaged / "a.txt", "second\n")
+        git(damaged, "commit", "-q", "-a", "-m", "second")
+    write(damaged / "build" / "deep" / "tool.py", "committed")
+    git(damaged, "add", "-f", "build")
+    git(damaged, "commit", "-q", "-m", "tool")
+    write(damaged / "build" / "deep" / "tool.py", "edited")
+    write(damaged / "build" / "deep" / "made.o", "made again")
+    write(damaged / "build" / "other" / "made.o", "made again")
+    damage(damaged)
+    before = tree_state(repo)
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert (run.code, outcome.code) == (1, 1)
+    restored = tmp_path / "new" / place / "build"
+    assert [path for path in restored.rglob("*") if path.is_file()] == [
+        restored / "deep" / "tool.py"
+    ]
+    assert (restored / "deep" / "tool.py").read_text() == "edited"
+    if damage is broken_ref:
+        assert explain(damaged / "build/deep/tool.py").layer == "small-private"
+    assert tree_state(repo) == before
+
+
 def test_pack_with_a_wrong_byte(repo: Path, tmp_path: Path, backups: Backups) -> None:
     """git makes a bundle of it without an error, and can't read that bundle."""
     write(repo / "noise.bin", random_bytes(50_000))
@@ -291,6 +331,23 @@ def test_damaged_stash_list_in_a_copy(
         assert "missing: 1 of 3" in "".join(problems)
     listed = git(tmp_path / "new" / "repo", "stash", "list", "--format=%gs")
     assert listed == "On main: three\nOn main: one\n"
+
+
+def test_loose_files_in_a_damaged_bare_repository_are_saved(
+    repo: Path, home: Path, tmp_path: Path, backups: Backups
+) -> None:
+    bare = home / "bare.git"
+    git(home, "clone", "-q", "--bare", "--no-hardlinks", str(repo), str(bare))
+    write(bare / "notes.md", "loose")
+    object_id = git(bare, "rev-parse", "HEAD~1:a.txt").strip()
+    (bare / "objects" / object_id[:2] / object_id[2:]).unlink()
+
+    run = backups.run(bare)
+
+    assert run.code == 1
+    assert "in no Checkout" not in run.out
+    copy = run.unpack(tmp_path / "unpacked").root / "git" / "directory"
+    assert (copy / "notes.md").read_text() == "loose"
 
 
 def test_credentials_and_caches_are_left_out(

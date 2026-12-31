@@ -9,7 +9,7 @@ Checkouts that share a git directory together and plans their history.
 from __future__ import annotations
 
 import os
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -65,9 +65,11 @@ def scan_with_nested(
     leave_out: Collection[Path] = (),
     within: str = "",
     without_git: GitState | None = None,
+    git_errors: Mapping[Path, GitError] = {},
 ) -> FullScan:
     """Scan a Checkout and all repositories in it. The options are those of
-    `scan_checkout`, and `directory` is the one in an Archive."""
+    `scan_checkout`, and `directory` is the one in an Archive. `git_errors` are for
+    nested repositories that git can't use, by their git directory."""
     scan = scan_checkout(
         root,
         rules,
@@ -84,7 +86,7 @@ def scan_with_nested(
     while places:
         place = places.pop()
         inside = _within(within, place.path)
-        nested, own = _look_at(scan, place, rules, leave_out, inside)
+        nested, own = _look_at(scan, place, rules, leave_out, inside, git_errors)
         if nested is not None:
             result.nested.append(nested)
         places += _merge(scan, own)
@@ -107,6 +109,7 @@ def _look_at(
     rules: Rules,
     leave_out: Collection[Path],
     within: str,
+    git_errors: Mapping[Path, GitError],
 ) -> tuple[NestedCheckout | None, CheckoutScan]:
     """Resolve and scan one nested repository, with paths relative to its own root."""
     root = outer.root / place.path
@@ -117,6 +120,8 @@ def _look_at(
     except ProjectError as exc:
         nothing.problems.append(Notice(UNREADABLE, "", str(exc)))
         return None, nothing
+    if project.git_error is None and project.git_directory is not None:
+        project.git_error = git_errors.get(project.git_directory)
     refuse_cache_in(project, [outer.root, *leave_out])
     nested = NestedCheckout(place.path, project, try_git_record(project))
     if place.is_bare:

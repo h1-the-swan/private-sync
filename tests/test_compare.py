@@ -403,6 +403,19 @@ def test_staged_content(there: Path, here: Path, compare: Compare) -> None:
     assert "main/same.txt" in names(outcome.section(UNSAVED))
 
 
+def test_replaced_commit_here_still_has_its_content(
+    there: Path, here: Path, compare: Compare
+) -> None:
+    write(there / "x.txt", "staged")
+    git(there, "add", "x.txt")
+    write(there / "x.txt", "later")
+    commit(here, "has it", x="staged")
+    commit(here, "has it no more", x="another")
+    git(here, "replace", "HEAD~1", "HEAD~2")
+
+    assert compare().section("Staged content") == []
+
+
 # Files.
 
 
@@ -422,7 +435,7 @@ def test_unsaved_and_private_files(there: Path, here: Path, compare: Compare) ->
     write(there / "newer-there.txt", "new")
     write(here / "newer-there.txt", "old")
     for repo, name, time in (
-        (there, "a.txt", 4_000_000_000),
+        (there, "a.txt", 2_100_000_000),
         (there, "missing.txt", 1_700_000_000),
         (there, "newer-here.txt", 1_700_000_000),
         (here, "newer-here.txt", 1_700_000_060),
@@ -472,6 +485,21 @@ def test_a_later_commit_here_is_newer(
     commit(here, "later", a="committed later")
     # The time of the file says when git wrote it.
     set_time(here / "a.txt", 1_600_000_000)
+
+    (line,) = compare().section(UNSAVED)
+
+    assert line.startswith("main/a.txt: different, newer here (")
+
+
+def test_time_of_a_replaced_commit_here(
+    there: Path, here: Path, compare: Compare, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Later than all commits but the one that is replaced.
+    write(there / "a.txt", "edited there")
+    set_time(there / "a.txt", 2_100_000_000)
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2100001000 +0000")
+    commit(here, "later", a="committed later")
+    git(here, "replace", "HEAD", "HEAD~1")
 
     (line,) = compare().section(UNSAVED)
 
@@ -576,7 +604,7 @@ def test_many_files_are_grouped(there: Path, here: Path, compare: Compare) -> No
     write(here / "gen" / "0" / "0.txt", "y")
     for number in range(10):
         write(there / "src" / f"{number}.txt", "x")
-    set_time(there / "gen" / "1" / "7.txt", 4_000_000_000)
+    set_time(there / "gen" / "1" / "7.txt", 2_100_000_000)
 
     outcome = compare()
 

@@ -4,7 +4,7 @@ status: accepted
 
 # Archives can leave out what a remote has
 
-An Archive holds the whole history of its Project. There are two exceptions, for commits and
+An Archive holds the whole history of its Project. The exceptions are for commits and
 unchanged files that are on a remote as far as the remote-tracking refs show:
 
 - A Nested Repository with a remote is always saved without them.

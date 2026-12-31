@@ -146,3 +146,27 @@ def test_help_of_compare_says_what_a_problem_can_do(
 
     text = " ".join(capsys.readouterr().out.split())
     assert "the list may lack something or have too much" in text
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["verify", "a.tar.gz.age", "{key}"],
+        ["{key}"],
+        ["backup", ".", "--to", "usb", "--through", "{key}"],
+        ["verify", "a.tar.gz.age", "--no-such-option={key}"],
+    ],
+)
+def test_key_in_a_usage_error_is_not_shown(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = "AGE-SECRET-KEY-PQ-1" + "Q" * 58
+
+    with pytest.raises(SystemExit) as stopped:
+        main([argument.replace("{key}", key) for argument in argv])
+
+    assert stopped.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "[key]" in captured.err
+    assert "QQQQ" not in captured.err

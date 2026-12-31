@@ -15,12 +15,14 @@ class Discovery:
     """What a search below a Repos Root found.
 
     `repos` are the paths of repositories, sorted. `unreadable` are directories that
-    couldn't be searched, with the reason. `outside` are files and directories without
+    couldn't be searched, with the reason. `ignored` are directories that weren't,
+    because of a built-in ignore. `outside` are files and directories without
     any repository, relative to the Repos Root. Directories in it end in "/".
     """
 
     repos: list[Path] = field(default_factory=list)
     unreadable: list[tuple[Path, str]] = field(default_factory=list)
+    ignored: list[Path] = field(default_factory=list)
     outside: list[str] = field(default_factory=list)
 
 
@@ -91,6 +93,8 @@ def search_below(source: Path) -> Discovery:
                     repos.append(child)
                 elif ignored_directory(str(child)) is None:
                     descend.append(name)
+                else:
+                    found.ignored.append(child)
             except OSError as exc:
                 found.unreadable.append((child, exc.strerror or str(exc)))
         dirnames[:] = descend
@@ -103,6 +107,7 @@ def search_below(source: Path) -> Discovery:
         unique.setdefault(repo.resolve(), repo)
     found.repos = sorted(unique.values())
     found.unreadable.sort()
+    found.ignored.sort()
     found.outside = sorted(_outside(source, set(repos), with_files))
     return found
 

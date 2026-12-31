@@ -2429,6 +2429,10 @@
           "description": "A nested repository has another checkout outside of the Project, whose files aren't saved. Its commits are"
         },
         {
+          "const": "not-searched",
+          "description": "With `--multi-project`, a directory that isn't searched because of a built-in ignore. Any Project in it isn't in any preview or backup"
+        },
+        {
           "const": "nothing-to-save",
           "description": "A repository has no commits and no files. `keep` deletes no Archives"
         },
@@ -2438,7 +2442,7 @@
         },
         {
           "const": "outside-checkouts",
-          "description": "Files beside a bare repository are in no Checkout, so they aren't saved"
+          "description": "Files beside a bare repository, or in its directory without being git's, are in no Checkout, so they aren't saved"
         },
         {
           "const": "outside-projects",

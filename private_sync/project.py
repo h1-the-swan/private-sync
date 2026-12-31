@@ -23,6 +23,17 @@ UNLISTED_CHECKOUT = "unlisted-checkout"
 
 _MAX_NAMES = 5
 
+# What git and its extensions keep at the top of a git directory, by
+# gitrepository-layout(5) and from what they do. Other names there are someone's files.
+_OF_GIT = re.compile(
+    r"objects|refs|reftable|logs|info|hooks|branches|remotes|worktrees|modules|common"
+    r"|config(?:\.worktree)?|description|index|shallow|packed-refs|commondir|gitdir"
+    r"|(?:.*_)?HEAD|AUTO_MERGE|BISECT_[A-Z_]+|[A-Z_]+_(?:MSG|EDITMSG|MODE|RR)"
+    r"|rebase-(?:apply|merge)|sequencer|rr-cache|sharedindex\..*|fsmonitor--daemon.*"
+    r"|gc\.(?:log|pid)|git-daemon-export-ok|cloneurl|.*\.lock"
+    r"|lfs|annex|git-crypt|svn"
+)
+
 
 class ProjectError(CodedError):
     """The path can't be used as a Project."""
@@ -389,13 +400,18 @@ def _linked_git_directory(checkout: Path) -> Path | None:
 
 
 def _note_files_outside_checkouts(project: Project) -> None:
-    """Mention files beside a bare repository, which belong to no Checkout."""
+    """Mention files beside a bare repository or in its directory, which belong to no
+    Checkout."""
     assert project.git_directory is not None
-    directory = project.git_directory.parent
-    if _linked_git_directory(directory) != project.git_directory:
-        return
-    covered = {project.git_directory, *(item.path for item in project.checkouts)}
-    outside = sorted(_outside(directory, covered))
+    covered = {item.path for item in project.checkouts}
+    if project.root == project.git_directory:
+        directory, of_git = project.root, _OF_GIT
+    else:
+        directory, of_git = project.git_directory.parent, re.compile(r"\.git")
+        if _linked_git_directory(directory) != project.git_directory:
+            return
+        covered.add(project.git_directory)
+    outside = sorted(_outside(directory, covered, of_git))
     if not outside:
         return
     names = ", ".join(display_path(name) for name in outside[:_MAX_NAMES])
@@ -411,19 +427,24 @@ def _note_files_outside_checkouts(project: Project) -> None:
     )
 
 
-def _outside(directory: Path, covered: set[Path], prefix: str = "") -> Iterator[str]:
+def _outside(
+    directory: Path, covered: set[Path], of_git: re.Pattern[str], prefix: str = ""
+) -> Iterator[str]:
+    """What is below a directory and not in `covered`. The names that `of_git` matches
+    are left out at the top."""
     try:
         entries = list(os.scandir(directory))
     except OSError:
         return
     for entry in entries:
         path = Path(entry.path)
-        if path in covered or (not prefix and entry.name in (".git", RULES_FILE_NAME)):
+        is_known = of_git.fullmatch(entry.name) or entry.name == RULES_FILE_NAME
+        if path in covered or (not prefix and is_known):
             continue
         if entry.is_dir(follow_symlinks=False):
             name = f"{prefix}{entry.name}/"
             if any(item.is_relative_to(path) for item in covered):
-                yield from _outside(path, covered, name)
+                yield from _outside(path, covered, of_git, name)
             else:
                 yield name
         else:

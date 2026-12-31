@@ -226,6 +226,20 @@ def test_warnings_about_rules_and_history(
     assert data["rules"]["file_exists"] is False
 
 
+def test_config_directory_that_is_not_utf_8(
+    tmp_path: Path, preview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_repo(tmp_path / "remote", {"a.txt": 1})
+    repo = tmp_path / "repo"
+    git(tmp_path, "clone", "-q", str(tmp_path / "remote"), str(repo))
+    monkeypatch.setattr("private_sync.preview.VERY_LARGE_HISTORY_SIZE", 10)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "caf\udce9"))
+
+    (warning,) = preview(repo).preview["warnings"]
+
+    assert "caf\\udce9/private-sync/config.toml" in warning["message"]
+
+
 def test_databases_are_grouped_by_layer(tmp_path: Path, preview) -> None:
     repo = make_repo(tmp_path / "repo", {".gitignore": "*.db\nbuild/\n"})
     git(repo, "worktree", "add", "-q", str(tmp_path / "linked"))

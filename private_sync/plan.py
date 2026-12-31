@@ -299,6 +299,7 @@ def plan_project(
             worktree=checkout.worktree,
             leave_out=project.separate_directories,
             without_git=None if plan.git_error is None else GitState.NO_GIT,
+            git_errors=git_errors,
         )
         plan.checkouts.append(full.scan)
         found += [(full.scan, nested) for nested in full.nested]
@@ -307,6 +308,14 @@ def plan_project(
     ):
         plan.problems.append(_index_not_saved(plan.index_error))
     plan.nested = _plan_nested(plan, found, git_errors)
+    if found_later := _errors_after_scan(plan.nested, git_errors):
+        # The Archive must have the files that a scan has left to the history.
+        return plan_project(
+            project,
+            rules=rules,
+            include_worktrees=include_worktrees,
+            git_errors={**git_errors, **found_later},
+        )
     _add_lfs_objects(plan)
     if plan.is_empty:
         _add_emptiness(plan)
@@ -377,6 +386,22 @@ def _plan_nested(
     return sorted(kept, key=lambda nested: (nested.outer.worktree or "", nested.path))
 
 
+def _errors_after_scan(
+    nested: list[NestedPlan], known: Mapping[Path, GitError]
+) -> dict[Path, GitError]:
+    """Why git can't use the repositories whose files were assigned as if it could, by
+    their git directory. An object that is missing shows only in the history. Those in
+    `known` are left out, since planning again would change nothing."""
+    return {
+        plan.project.git_directory: plan.git_error
+        for plan in nested
+        if plan.git_error is not None
+        and plan.project.git_directory is not None
+        and plan.project.git_directory not in known
+        and not all(scan.git_failed for scan in plan.checkouts)
+    }
+
+
 def _nested_plan(
     rules: Rules, group: list[tuple[CheckoutScan, NestedCheckout]]
 ) -> NestedPlan:
@@ -389,7 +414,10 @@ def _nested_plan(
         ((scan, it) for scan, it in group if it.scan and it.scan.worktree is None),
         group[0],
     )
-    notes = [note for note in project.notes if note.code != OUTSIDE_CHECKOUTS]
+    notes = project.notes
+    if project.root != project.git_directory:
+        # A scan has the files beside the repository, but not those in its directory.
+        notes = [note for note in notes if note.code != OUTSIDE_CHECKOUTS]
     if project.main is not None and None not in inside:
         notes.append(_outside(project.main.path, "main checkout"))
     notes += [
@@ -649,6 +677,9 @@ def _add_history(plan: Plan, git_errors: Mapping[Path, GitError]) -> None:
             git_error = exc
     plan.git_error = git_error
     plan.history_form = HistoryForm.GIT_DIRECTORY
+    if project.root == git_directory:
+        # The copy has what else is in the directory of a bare repository.
+        project.notes = [it for it in project.notes if it.code != OUTSIDE_CHECKOUTS]
     leave_out = project.separate_directories
     plan.history_size = git_directory_size(git_directory, leave_out)
     message = (

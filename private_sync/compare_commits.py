@@ -423,6 +423,7 @@ class _HistoryComparer:
         known = set(
             run_git(
                 source,
+                "--no-replace-objects",
                 "rev-list",
                 "--objects",
                 "--no-object-names",

@@ -8,7 +8,7 @@ from enum import StrEnum
 from private_sync.built_in_ignores import built_in_reason
 
 # Raise this whenever `assign`, or how its facts are found, changes a file's Layer.
-ASSIGNMENT_RULES_VERSION = 5
+ASSIGNMENT_RULES_VERSION = 6
 
 # Files below these sizes, in bytes, are small enough for `small-private`.
 SMALL_FILE_LIMIT = 16 * 1024

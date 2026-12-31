@@ -512,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
         args = _parse_arguments(argv)
     except _UsageError as exc:
         exc.parser.print_usage(sys.stderr)
-        exc.parser.exit(2, f"{exc.parser.prog}: error: {exc}\n")
+        exc.parser.exit(2, f"{exc.parser.prog}: error: {_describe(exc)}\n")
     except Exception as exc:
         _report_error(exc, "error: ")
         return 2

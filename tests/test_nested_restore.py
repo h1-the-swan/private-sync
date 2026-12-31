@@ -330,6 +330,79 @@ def test_damaged_nested_repository(
     assert git(restored / "healthy", *log) == git(healthy, *log)
 
 
+@pytest.mark.parametrize("has_remote", [False, True])
+@pytest.mark.parametrize("damage", ["missing", "changed"])
+def test_nested_repository_that_has_lost_an_object(
+    damage: str,
+    has_remote: bool,
+    repo: Path,
+    library: Path,
+    tmp_path: Path,
+    backups: Backups,
+    preview,
+) -> None:
+    """git can still say what is unsaved, and fails only when it reads the history."""
+    if has_remote:
+        nested = clone(library, repo / "own")
+    else:
+        nested = make_repo(repo / "own", {"code.py": "code"})
+    commit(nested, "lost.txt", "only on disk")
+    commit(nested, "whole.txt", "whole")
+    blob = git(nested, "rev-parse", "HEAD:lost.txt").strip()
+    place = nested / ".git" / "objects" / blob[:2] / blob[2:]
+    place.unlink()
+    if damage == "changed":
+        write(place, "garbage")
+    before = tree_state(repo)
+
+    seen = preview(repo)
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    # A preview finds a missing object, but not one that is damaged.
+    assert seen.code == (1 if damage == "missing" else 0)
+    assert (run.code, outcome.code) == (1, 1)
+    assert run.out.count("own: all files are split by size") == 1
+    assert files_in(tmp_path / "new" / "repo") == files_in(repo)
+    assert tree_state(repo) == before
+
+
+def test_submodule_that_has_lost_its_git_file_and_an_object(
+    repo: Path, library: Path, tmp_path: Path, backups: Backups
+) -> None:
+    nested = add_submodule(repo, library, "lib")
+    commit(nested, "lost.txt", "only on disk")
+    blob = git(nested, "rev-parse", "HEAD:lost.txt").strip()
+    (repo / ".git" / "modules" / "lib" / "objects" / blob[:2] / blob[2:]).unlink()
+    (nested / ".git").unlink()
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+
+    assert (run.code, outcome.code) == (1, 1)
+    restored = tmp_path / "new" / "repo" / "lib" / "lost.txt"
+    assert restored.read_text() == "only on disk"
+
+
+@pytest.mark.parametrize("holds", ["nothing", "empty directories"])
+def test_nested_git_directory_without_files(
+    holds: str, repo: Path, tmp_path: Path, backups: Backups
+) -> None:
+    write(repo / "own" / "new.txt", "new")
+    (repo / "own" / ".git").mkdir()
+    if holds == "empty directories":
+        (repo / "own" / ".git" / "objects" / "pack").mkdir(parents=True)
+
+    run = backups.run(repo)
+    outcome = backups.restore(run.archive, tmp_path / "new")
+    compared = backups.outcome(
+        "compare", str(run.archive), str(repo), "--key", str(backups.key_file)
+    )
+
+    assert (run.code, outcome.code, compared.code) == (1, 1, 1), outcome.err
+    assert (tmp_path / "new" / "repo" / "own" / "new.txt").read_text() == "new"
+
+
 def test_nested_repository_in_a_damaged_one(
     repo: Path, tmp_path: Path, backups: Backups
 ) -> None:

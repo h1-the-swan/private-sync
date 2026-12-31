@@ -20,6 +20,7 @@ from private_sync.paths import absolute_path, display_path
 from private_sync.project import Project, combine_projects, resolve_project
 from private_sync.stop_signals import Stopped, StopSignals, stop_signals
 
+NOT_SEARCHED = "not-searched"
 OUTSIDE_PROJECTS = "outside-projects"
 _NOT_FOUND = "Any Project in it isn't included"
 # How many of them an error message names.
@@ -42,13 +43,14 @@ class FoundProjects:
     """The Projects under `directory`, a resolved path, sorted by path.
 
     `unsearched` are directories that can't be searched, each with the reason, and
-    `outside` are files and directories in none of the Projects. Paths in both are
-    relative to `directory`.
+    `ignored` those that weren't because of a built-in ignore. `outside` are files and
+    directories in none of the Projects. All these paths are relative to `directory`.
     """
 
     directory: Path
     projects: list[FoundProject]
     unsearched: dict[str, str] = field(default_factory=dict)
+    ignored: list[str] = field(default_factory=list)
     outside: list[str] = field(default_factory=list)
 
     @property
@@ -58,6 +60,14 @@ class FoundProjects:
             *(
                 Notice(UNREADABLE, path, f"can't be searched: {reason}. {_NOT_FOUND}")
                 for path, reason in self.unsearched.items()
+            ),
+            *(
+                Notice(
+                    NOT_SEARCHED,
+                    path,
+                    f"not searched because of a built-in ignore. {_NOT_FOUND}",
+                )
+                for path in self.ignored
             ),
             *(
                 Notice(OUTSIDE_PROJECTS, path, "in no git repository, so not included")
@@ -91,6 +101,7 @@ def find_projects(directory: Path) -> FoundProjects:
 
     starts = list(discovery.repos)
     unreadable = list(discovery.unreadable)
+    ignored = list(discovery.ignored)
     projects: list[Project] = []
     failed: list[FoundProject] = []
     seen: set[Path] = set()
@@ -112,6 +123,7 @@ def find_projects(directory: Path) -> FoundProjects:
             beside = search_below(start)
             starts += beside.repos
             unreadable += beside.unreadable
+            ignored += beside.ignored
 
     unique = _unique(projects)
     for project in unique:
@@ -130,6 +142,7 @@ def find_projects(directory: Path) -> FoundProjects:
     result.unsearched = {
         result.short_path(path): reason for path, reason in sorted(unreadable)
     }
+    result.ignored = [f"{result.short_path(path)}/" for path in sorted(ignored)]
     result.outside = discovery.outside
     if not result.projects:
         message = f"there is no git repository under {display_path(str(source))}"
@@ -139,16 +152,21 @@ def find_projects(directory: Path) -> FoundProjects:
 
 def _describe_unsearched(found: FoundProjects) -> str:
     """The end of an error message, on lines of its own."""
-    if not found.unsearched:
-        return ""
-    lines = [
-        f"\n  {display_path(path)}: {reason}"
-        for path, reason in found.unsearched.items()
+    closed = [
+        f"{display_path(path)}: {reason}" for path, reason in found.unsearched.items()
     ]
-    if len(lines) > _MAX_UNSEARCHED:
-        more = len(lines) - _MAX_UNSEARCHED
-        lines[_MAX_UNSEARCHED:] = [f"\n  and {more:,} more"]
-    return ". These directories can't be searched:" + "".join(lines)
+    text = ""
+    for title, lines in (
+        ("These directories can't be searched", closed),
+        ("Not searched because of a built-in ignore", map(display_path, found.ignored)),
+    ):
+        shown = [f"\n  {line}" for line in lines]
+        if len(shown) > _MAX_UNSEARCHED:
+            more = len(shown) - _MAX_UNSEARCHED
+            shown[_MAX_UNSEARCHED:] = [f"\n  and {more:,} more"]
+        if shown:
+            text += f"{'' if text else '.'}\n{title}:" + "".join(shown)
+    return text
 
 
 def _unique(projects: list[Project]) -> list[Project]:

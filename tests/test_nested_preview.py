@@ -249,6 +249,17 @@ def test_bare_repository(repo: Path, library: Path, preview) -> None:
     assert "lib.git: no remote" in result.section("Nested repo")
 
 
+def test_loose_files_in_a_bare_repository(repo: Path, library: Path, preview) -> None:
+    git(repo, "clone", "-q", "--bare", str(library), "lib.git")
+    write(repo / "lib.git" / "notes.md", 10)
+
+    result = preview(repo)
+
+    assert result.code == 0
+    assert "lib.git: " in result.section("Notes")
+    assert "in no Checkout, so not counted: notes.md" in result.section("Notes")
+
+
 def test_bare_repository_that_a_tool_keeps_as_a_cache(
     repo: Path, library: Path, preview
 ) -> None:
