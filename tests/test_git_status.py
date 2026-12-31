@@ -1,174 +1,73 @@
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from project_helpers import git, make_repo, write
 
-from private_sync.git_status import find_uncommitted_content
-from private_sync.planner import build_sync_plan, summary_data
+from private_sync.git_status import GitError, git_status, run_git
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
 
-@pytest.fixture(autouse=True)
-def _isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Keep the user's git config (signing, hooks, default branch) out of the tests.
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
-    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.com")
-    monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")
-    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
-
-
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-
-
-def _write_bytes(path: Path, size: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"x" * size)
-
-
 def _repo_with_upstream(tmp_path: Path, files: dict[str, int]) -> Path:
-    """A Repo whose `files` are committed and pushed to a bare remote."""
+    """A repository whose `files` are committed and pushed to a bare remote."""
     remote = tmp_path / "remote.git"
     repo = tmp_path / "repo"
     subprocess.run(
         ["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True
     )
-    subprocess.run(
-        ["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True
-    )
-    for name, size in files.items():
-        _write_bytes(repo / name, size)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "initial")
-    _git(repo, "remote", "add", "origin", str(remote))
-    _git(repo, "push", "-q", "-u", "origin", "main")
+    make_repo(repo, files)
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "-q", "-u", "origin", "main")
     return repo
 
 
-def test_committed_content_is_trimmed_before_larger_uncommitted_file(
-    tmp_path: Path,
-) -> None:
-    repo = _repo_with_upstream(tmp_path, {"committed.bin": 500 * 1024})
-    _write_bytes(repo / "untracked.bin", 700 * 1024)
-
-    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1)
-
-    trimmed = plan.exclusions_in("trimmed")
-    assert [(item.path, item.content) for item in trimmed] == [
-        ("committed.bin", "committed")
-    ]
-    assert plan.included_bytes == 700 * 1024
-    assert plan.git_warning is None
-
-
-def test_uncommitted_content_is_trimmed_only_after_all_committed_content(
-    tmp_path: Path,
-) -> None:
-    repo = _repo_with_upstream(tmp_path, {"a.bin": 300 * 1024, "b.bin": 200 * 1024})
-    _write_bytes(repo / "big-local.bin", 700 * 1024)
-    _write_bytes(repo / "small-local.bin", 400 * 1024)
-
-    plan = build_sync_plan(repo, max_total_mb=1, max_file_mb=1)
-
-    trimmed = [(item.path, item.content) for item in plan.exclusions_in("trimmed")]
-    assert sorted(trimmed) == [
-        ("a.bin", "committed"),
-        ("b.bin", "committed"),
-        ("big-local.bin", "uncommitted"),
-    ]
-
-
-def test_soft_limit_recovers_uncommitted_content_first(tmp_path: Path) -> None:
-    mb = 1024 * 1024
-    repo = _repo_with_upstream(tmp_path, {"committed.bin": 6 * mb})
-    _write_bytes(repo / "local.bin", 7 * mb)
-
-    plan = build_sync_plan(repo, max_total_mb=10)
-
-    assert plan.thresholds.max_file_bytes == 5 * mb
-    oversized = [(item.path, item.content) for item in plan.exclusions_in("oversized")]
-    assert oversized == [("committed.bin", "committed")]
-    assert plan.included_bytes == 7 * mb
-
-
-def test_soft_limit_recovers_committed_content_when_uncommitted_does_not_fit(
-    tmp_path: Path,
-) -> None:
-    mb = 1024 * 1024
-    repo = _repo_with_upstream(tmp_path, {"committed.bin": 6 * mb})
-    _write_bytes(repo / "local.bin", 11 * mb)
-
-    plan = build_sync_plan(repo, max_total_mb=10)
-
-    oversized = [(item.path, item.content) for item in plan.exclusions_in("oversized")]
-    assert oversized == [("local.bin", "uncommitted")]
-    assert plan.included_bytes == 6 * mb
-
-
-def test_gitignored_and_untracked_files_are_uncommitted(tmp_path: Path) -> None:
-    repo = _repo_with_upstream(
-        tmp_path, {"tracked.txt": 10, ".gitignore": 0, "sub/kept.txt": 10}
-    )
+def test_ignored_and_untracked_files_are_reported(tmp_path: Path) -> None:
+    repo = _repo_with_upstream(tmp_path, {"tracked.txt": 10, "sub/kept.txt": 10})
     (repo / ".gitignore").write_text("data/\n*.log\n", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "ignore data")
-    _git(repo, "push", "-q")
-    _write_bytes(repo / "data" / "deep" / "table.csv", 10)
-    _write_bytes(repo / "run.log", 10)
-    _write_bytes(repo / "notes" / "draft.md", 10)
+    write(repo / "data" / "deep" / "table.csv", 10)
+    write(repo / "run.log", 10)
+    write(repo / "notes" / "draft.md", 10)
 
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("data/deep/table.csv")
-    assert content.contains("run.log")
-    assert content.contains("notes/draft.md")
-    assert not content.contains("tracked.txt")
-    assert not content.contains("sub/kept.txt")
-    assert not content.contains("data-other.txt")
+    assert git_status(repo) == {
+        ".gitignore": "??",
+        "notes/draft.md": "??",
+        "data/": "!!",
+        "run.log": "!!",
+    }
 
 
-def test_modified_and_renamed_tracked_files_are_uncommitted(tmp_path: Path) -> None:
+def test_a_rename_is_reported_as_a_deletion_and_an_addition(tmp_path: Path) -> None:
     repo = _repo_with_upstream(
-        tmp_path, {"edited.txt": 10, "moved.txt": 10, "same.txt": 10}
+        tmp_path, {"edited.txt": 10, "moved.txt": 11, "same.txt": 12}
     )
+    git(repo, "mv", "moved.txt", "a-renamed.txt")
     (repo / "edited.txt").write_text("changed", encoding="utf-8")
-    _git(repo, "mv", "moved.txt", "renamed.txt")
 
-    content = find_uncommitted_content(repo)
+    assert git_status(repo) == {
+        "a-renamed.txt": "A ",
+        "edited.txt": " M",
+        "moved.txt": "D ",
+    }
 
-    assert content.paths == {"edited.txt", "renamed.txt"}
-    assert not content.contains("same.txt")
 
-
-def test_nested_repository_is_uncommitted_as_a_whole(tmp_path: Path) -> None:
+def test_nested_repository_is_one_entry(tmp_path: Path) -> None:
     repo = _repo_with_upstream(tmp_path, {"top.txt": 10})
     nested = repo / "vendor" / "lib"
     subprocess.run(["git", "init", "-q", str(nested)], check=True, capture_output=True)
-    _write_bytes(nested / "code.py", 10)
-    _git(nested, "add", "-A")
-    _git(nested, "commit", "-q", "-m", "nested")
+    write(nested / "code.py", 10)
+    git(nested, "add", "-A")
+    git(nested, "commit", "-q", "-m", "nested")
 
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("vendor/lib/code.py")
-    assert not content.contains("top.txt")
+    assert git_status(repo) == {"vendor/lib/": "??"}
 
 
 def _repo_with_submodule(tmp_path: Path) -> tuple[Path, Path]:
-    library = tmp_path / "library"
-    subprocess.run(
-        ["git", "init", "-q", "-b", "main", str(library)],
-        check=True,
-        capture_output=True,
-    )
-    _write_bytes(library / "lib.py", 10)
-    _git(library, "add", "-A")
-    _git(library, "commit", "-q", "-m", "library")
+    library = make_repo(tmp_path / "library", {"lib.py": 10})
     repo = _repo_with_upstream(tmp_path, {"top.txt": 10})
-    _git(
+    git(
         repo,
         "-c",
         "protocol.file.allow=always",
@@ -178,143 +77,75 @@ def _repo_with_submodule(tmp_path: Path) -> tuple[Path, Path]:
         str(library),
         "sub",
     )
-    _git(repo, "commit", "-q", "-m", "add submodule")
-    _git(repo, "push", "-q")
+    git(repo, "commit", "-q", "-m", "add submodule")
+    git(repo, "push", "-q")
     return repo, repo / "sub"
 
 
-def test_clean_submodule_is_committed(tmp_path: Path) -> None:
-    repo, _submodule = _repo_with_submodule(tmp_path)
-
-    content = find_uncommitted_content(repo)
-
-    assert not content.contains("sub/lib.py")
-
-
-def test_modified_submodule_is_uncommitted_as_a_whole(tmp_path: Path) -> None:
+def test_changes_in_a_submodule_are_not_reported(tmp_path: Path) -> None:
     repo, submodule = _repo_with_submodule(tmp_path)
+
     (submodule / "lib.py").write_text("changed", encoding="utf-8")
 
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("sub/lib.py")
-    assert not content.contains("top.txt")
-
-
-def test_submodule_moved_by_unpushed_commit_is_uncommitted(tmp_path: Path) -> None:
-    repo, submodule = _repo_with_submodule(tmp_path)
-    _write_bytes(submodule / "new.py", 10)
-    _git(submodule, "add", "-A")
-    _git(submodule, "commit", "-q", "-m", "local only")
-    _git(repo, "commit", "-q", "-am", "bump submodule")
-
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("sub/new.py")
-    assert not content.contains("top.txt")
-
-
-def test_file_in_unpushed_commit_is_uncommitted_until_pushed(tmp_path: Path) -> None:
-    repo = _repo_with_upstream(tmp_path, {"a.txt": 10, "b.txt": 10})
-    (repo / "a.txt").write_text("new", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "local change")
-
-    before = find_uncommitted_content(repo)
-    _git(repo, "push", "-q")
-    after = find_uncommitted_content(repo)
-
-    assert before.contains("a.txt")
-    assert not before.contains("b.txt")
-    assert not after.contains("a.txt")
-
-
-def test_detached_head_counts_all_history_as_uncommitted(tmp_path: Path) -> None:
-    repo = _repo_with_upstream(tmp_path, {"a.txt": 10, "dir/b.txt": 10})
-    _git(repo, "checkout", "-q", "--detach")
-
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("a.txt")
-    assert content.contains("dir/b.txt")
-    assert content.warning is None
-
-
-def test_gone_upstream_counts_all_history_as_uncommitted(tmp_path: Path) -> None:
-    repo = _repo_with_upstream(tmp_path, {"a.txt": 10})
-    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("a.txt")
-    assert content.warning is None
-
-
-def test_branch_without_upstream_counts_all_history_as_uncommitted(
-    tmp_path: Path,
-) -> None:
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
-    _write_bytes(repo / "a.txt", 10)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "only local")
-
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("a.txt")
-    assert content.warning is None
+    assert git_status(repo) == {}
 
 
 def test_repository_without_commits_is_handled(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
-    _write_bytes(repo / "a.txt", 10)
+    write(repo / "a.txt", 10)
 
-    content = find_uncommitted_content(repo)
-
-    assert content.contains("a.txt")
-    assert content.warning is None
+    assert git_status(repo) == {"a.txt": "??"}
 
 
-def test_plain_directory_is_all_uncommitted_without_warning(tmp_path: Path) -> None:
-    _write_bytes(tmp_path / "plain" / "a.txt", 10)
-
-    content = find_uncommitted_content(tmp_path / "plain")
-
-    assert content.everything
-    assert content.warning is None
-
-
-def test_missing_git_makes_everything_uncommitted_with_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = _repo_with_upstream(tmp_path, {"a.bin": 700 * 1024})
+def test_missing_git_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo_with_upstream(tmp_path, {"a.txt": 10})
     monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
 
-    content = find_uncommitted_content(repo)
-    plan = build_sync_plan(repo, max_total_mb=1)
-    data = summary_data(plan, "laptop", tmp_path / "target")
-
-    assert content.everything
-    assert content.warning and "git" in content.warning
-    assert data["git_warning"] == content.warning
+    with pytest.raises(GitError, match="could not run git"):
+        git_status(repo)
 
 
-def test_summary_records_content_of_size_exclusions(tmp_path: Path) -> None:
-    repo = _repo_with_upstream(tmp_path, {"committed.bin": 2 * 1024 * 1024})
-    _write_bytes(repo / "local.bin", 900 * 1024)
-    _write_bytes(repo / "node_modules" / "x.js", 10)
+def test_rejected_git_directory_raises(tmp_path: Path) -> None:
+    repo = _repo_with_upstream(tmp_path, {"a.txt": 10})
+    (repo / ".git" / "config").write_text("not a config", encoding="utf-8")
 
-    data = summary_data(
-        build_sync_plan(repo, max_total_mb=0.5, max_file_mb=1),
-        "laptop",
-        tmp_path / "target",
+    with pytest.raises(GitError, match="failed"):
+        git_status(repo)
+
+
+def test_git_hook_environment_does_not_redirect_the_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo_with_upstream(tmp_path, {"a.txt": 10})
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
+    write(repo / "new.txt", 10)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+
+    assert git_status(repo) == {"new.txt": "??"}
+
+
+def test_index_is_left_unchanged(tmp_path: Path) -> None:
+    repo = _repo_with_upstream(tmp_path, {"a.txt": 10})
+    # A changed modification time is what makes a plain `git status` refresh the index.
+    os.utime(repo / "a.txt", (1, 1))
+    index = (repo / ".git" / "index").read_bytes()
+
+    assert git_status(repo) == {}
+    assert (repo / ".git" / "index").read_bytes() == index
+
+
+def test_missing_objects_are_not_fetched(tmp_path: Path) -> None:
+    source = make_repo(tmp_path / "source", {"a.txt": 10})
+    git(source, "config", "uploadpack.allowFilter", "true")
+    clone = tmp_path / "clone"
+    git(
+        tmp_path,
+        *("clone", "-q", "--no-checkout", "--filter=blob:none"),
+        *(source.as_uri(), str(clone)),
     )
 
-    assert [(e["path"], e["content"]) for e in data["oversized"]] == [
-        ("committed.bin", "committed")
-    ]
-    assert [(e["path"], e["content"]) for e in data["trimmed"]] == [
-        ("local.bin", "uncommitted")
-    ]
-    assert all(entry["content"] is None for entry in data["ignored"])
-    assert data["git_warning"] is None
+    with pytest.raises(GitError):
+        run_git(clone, "cat-file", "blob", "HEAD:a.txt")

@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0005
+---
+
 # The Target is a strict mirror of the Sync Plan
 
 After a run, each Repo's folder on the Target contains exactly what that run's Sync Plan

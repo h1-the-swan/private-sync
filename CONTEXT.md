@@ -1,107 +1,84 @@
 # private-sync
 
-Copies each Repo's working tree, including content not committed to version control, to a
-Target on portable media or a cloud-backed folder, while keeping each copy under a Size
-Budget and recording everything left out.
+Backs up a whole Project, including everything that isn't on a remote, as dated and
+encrypted Archives on portable media or in a cloud-backed folder. Content is chosen by what
+it is, in a fixed order of Layers, and each Archive records what it leaves out.
 
 ## Language
 
-### What gets synced
+### What gets backed up
 
-**Repo**:
-A directory synced as one unit, with its own Size Budget, Summary and folder on the Target.
-Usually a git repository, but a plain directory can be a Repo too.
-_Avoid_: project, source dir, sync root
+**Project**:
+A git repository with its history and all its linked worktrees, or a plain directory. It is
+the unit of backup, and is the same Project whichever of its Checkouts a run starts from.
+_Avoid_: repo (for the unit of backup), source, workspace
+
+**Checkout**:
+The main checkout of a Project, or one of its linked worktrees.
+_Avoid_: working copy, tree, clone
+
+**Nested Repository**:
+A submodule or another git repository inside a Checkout. It belongs to the Project around it,
+has Checkouts of its own, and is backed up without what is on its remote.
+_Avoid_: subproject, embedded repo, child repo
 
 **Repos Root**:
-A directory searched for Repos in multi-repo mode.
+A directory searched for Projects when one run covers several.
 _Avoid_: parent dir, source root
 
+**Unpushed Commit**:
+A commit that is on no remote, as far as this machine's remote-tracking refs show. It may be
+on any branch or on a detached HEAD, and having no upstream doesn't make a commit unpushed.
+_Avoid_: local commit, private commit
+
+### Choosing content
+
+**Layer**:
+A named group of content. Every file that isn't Ignored is in exactly one Layer, and a
+backup includes a Layer whole or not at all. In order, the Layers are:
+
+- `unsaved`: modified files, and untracked files that git doesn't ignore, in any Checkout
+- `history`: commits, refs, stashes, staged content and related git data
+- `small-private`: small gitignored files, in any Checkout
+- `everything-else`: any other file in the main checkout
+- `extras`: any other file in a linked worktree, and anything Rules move here
+
+_Avoid_: tier, category, level, priority
+
+**Cut-off**:
+The last Layer a backup includes. With no Cut-off given, every Layer is included.
+_Avoid_: threshold, limit, size, depth
+
+**Rules**:
+A Project's own overrides of how files are assigned to Layers. Each Rule sends the paths
+matching a pattern to a Layer, or to `never`. Rules add to the built-in ignores and take
+precedence over them.
+_Avoid_: config, filters, ignore file, exclude list
+
+**Ignored**:
+In no Layer, because of a built-in ignore or a `never` Rule. A file that git ignores is
+_gitignored_, which is a separate fact: most gitignored files are in a Layer.
+_Avoid_: excluded, skipped, and "ignored" for gitignored
+
+### Where it goes
+
+**Archive**:
+One dated backup file for one Project. It has everything up to its Cut-off, apart from what a
+remote has of a Nested Repository, or of a Project that is set to save only Unpushed Commits. It
+never depends on another Archive.
+_Avoid_: snapshot, mirror, copy, bundle (which is git's own format)
+
 **Target**:
-The destination directory that holds one Repo Folder per Repo, grouped by Machine.
-_Avoid_: destination, backup, output dir
+A named directory in the user's config where Archives are written.
+_Avoid_: destination, output dir, remote
 
 **Machine**:
-The computer a Repo was synced from, named by its short hostname unless the user overrides it.
+The computer an Archive was made on, named by its short hostname unless the user overrides
+it.
 _Avoid_: host, device
 
 **Repo Folder**:
-The folder on the Target that mirrors one Repo. Its location is the Machine name followed
-by the Repo's path relative to the home directory (or, for a Repo outside the home
-directory, `_root` followed by its absolute path), so the same Repo always lands in the
-same place. After a run, it contains exactly what that run's Sync Plan included, plus a
-`.private-sync/` directory holding the Summary.
-_Avoid_: target dir, target repo, destination folder
-
-**Uncommitted Content**:
-Files in a Repo that exist nowhere but the working tree: untracked files (gitignored or
-not), tracked files with uncommitted modifications, and files touched by Unpushed Commits.
-In a Repo that is not a git repository, all content is Uncommitted Content.
-_Avoid_: private files, local files, dirty files
-
-**Committed Content**:
-Tracked, unmodified files whose current state is already on the Repo's remote.
-_Avoid_: clean files, tracked files
-
-**Unpushed Commit**:
-A commit on the current branch that its upstream does not have. With no upstream, every
-commit counts as unpushed.
-_Avoid_: local commit
-
-**Sync Plan**:
-The decision, made fresh on every run, of which paths in a Repo are included and which are
-Exclusions.
-_Avoid_: plan (unqualified), manifest
-
-**Summary**:
-The record of one Repo's Sync Plan (totals, limits and every Exclusion with its reason),
-kept in the Repo Folder's `.private-sync/` directory on the Target.
-_Avoid_: report, log, metadata
-
-### Size limits
-
-**Size Budget**:
-The maximum total bytes a Repo may contribute to the Target.
-_Avoid_: threshold, max total, cap
-
-**Hard Limit**:
-A per-file size limit set explicitly by the user. It is never exceeded.
-_Avoid_: strict limit, max file size
-
-**Soft Limit**:
-A per-file size limit derived from the Size Budget when the user sets none. It is a
-starting heuristic: Oversized files are recovered, smallest first, while leftover budget
-allows.
-_Avoid_: dynamic limit, default limit
-
-**All-or-Nothing Mode**:
-A run in which nothing is Oversized or Trimmed. A Repo that does not fit its Size Budget
-after Ignore Rules is not synced at all.
-_Avoid_: bypass mode, no-size-exclusions mode
-
-### Exclusions
-
-**Exclusion**:
-Any path in a Repo that the Sync Plan leaves out. Every Exclusion is Ignored, Oversized or
-Trimmed.
-_Avoid_: skip, omission
-
-**Ignore Rules**:
-The set of name patterns that make a path Ignored: the built-in defaults, or a Repo's
-`.private-sync-ignore` file, which replaces them entirely.
-_Avoid_: ignore list, gitignore
-
-**Ignored**:
-Excluded because it matches an Ignore Rule, whatever its size. Its size is never
-measured.
-_Avoid_: skipped, default-ignored
-
-**Oversized**:
-Excluded because a single file exceeds its Hard Limit or Soft Limit. Directories are never
-Oversized.
-_Avoid_: too large, big
-
-**Trimmed**:
-Excluded to bring the Repo's included total within its Size Budget. Committed Content is
-Trimmed before Uncommitted Content, and larger files before smaller ones.
-_Avoid_: cut, pruned, dropped
+The folder on a Target that holds the Archives of one Project from one Machine. Its location
+is the Machine name followed by the Project's path relative to the home directory (or, for a
+Project outside the home directory, `_root` followed by its absolute path).
+_Avoid_: target dir, archive dir, destination folder

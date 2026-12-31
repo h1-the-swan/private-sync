@@ -2,10 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from private_sync import cli, repo_folder
-from private_sync.planner import SyncPlan
+from private_sync import repo_folder
+from private_sync.discovery import discover_repos
 from private_sync.repo_folder import check_machine, default_machine
-from private_sync.syncer import SyncCommand
 
 
 @pytest.fixture
@@ -107,56 +106,14 @@ def test_invalid_machine_names_are_rejected(name: str) -> None:
         check_machine(name)
 
 
-def _run_cli(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> dict[Path, Path]:
-    """Run the CLI with rsync and Summary writes stubbed; return each Repo's folder."""
-    folders: dict[Path, Path] = {}
-
-    def fake_build_rsync_command(
-        plan: SyncPlan, target_repo: Path, human_readable: bool, print_only: bool
-    ) -> SyncCommand:
-        folders[plan.repo_path] = target_repo
-        return SyncCommand(command=["rsync"], excludes_file=target_repo / "x")
-
-    monkeypatch.setattr(cli, "build_rsync_command", fake_build_rsync_command)
-    monkeypatch.setattr(cli, "write_summary", lambda _plan, *_: None)
-    monkeypatch.setattr(cli, "run_sync", lambda _command, print_only: 0)
-    assert cli.main(argv) == 0
-    return folders
-
-
-def test_single_and_multi_repo_runs_use_the_same_folder(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_discovered_repo_gets_the_same_folder_as_when_named_directly(
+    home: Path, tmp_path: Path
 ) -> None:
     repo = home / "code" / "group" / "api"
     (repo / ".git").mkdir(parents=True)
-    target = tmp_path / "target"
 
-    single = _run_cli(monkeypatch, [str(repo), str(target)])
-    multi = _run_cli(monkeypatch, [str(home / "code"), str(target), "--multi-repo"])
+    [found] = discover_repos(home / "code").repos
 
-    assert single == multi == {repo: target / "laptop" / "code" / "group" / "api"}
-
-
-def test_machine_flag_overrides_hostname(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = home / "api"
-    repo.mkdir()
-    target = tmp_path / "target"
-
-    folders = _run_cli(monkeypatch, [str(repo), str(target), "--machine", "wsl"])
-
-    assert folders == {repo: target / "wsl" / "api"}
-
-
-def test_invalid_machine_flag_is_a_usage_error(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    repo = home / "api"
-    repo.mkdir()
-
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main([str(repo), str(tmp_path / "t"), "--machine", ".."])
-
-    assert exc_info.value.code == 2
-    assert "invalid Machine name" in capsys.readouterr().err
+    expected = tmp_path / "t" / "laptop" / "code" / "group" / "api"
+    assert repo_folder.repo_folder(tmp_path / "t", repo, "laptop") == expected
+    assert repo_folder.repo_folder(tmp_path / "t", found, "laptop") == expected

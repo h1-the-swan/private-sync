@@ -1,3 +1,7 @@
+---
+status: accepted, amended for Archives (see Amendment)
+---
+
 # Repo Folders are keyed by Machine and home-relative path
 
 Each Repo's folder on the Target is `<Target>/<machine>/<path relative to $HOME>`, for
@@ -19,3 +23,22 @@ copies of one Repo in different places.
 - Existing Targets written in the old layout are not migrated or detected. Their basename
   folders are left in place and stop being updated, and the README notes that users should
   remove them by hand.
+
+## Amendment: Repo Folders hold Archives
+
+With ADR 0004 and ADR 0005, the unit of backup is a Project and the Target holds Archives.
+The location scheme above still applies, with these changes:
+
+- A Repo Folder holds the dated Archives of one Project from one Machine, and is no longer a
+  mirror. A run adds a file to it and doesn't touch the older ones, unless the user has set a
+  number of Archives to keep.
+- The path comes from the Project's main checkout, or from the bare directory of a bare
+  repository. If that is `<project>/.git`, or `<project>/.bare` with a `.git` file pointing
+  at it, the path is that of `<project>`. A run started in a linked worktree therefore writes to the same Repo Folder as
+  one started in the main checkout.
+- Separate Repo Folders still matter. Archives of different Projects in one folder could be
+  confused with each other, and old Archives are counted and deleted per Project.
+- One Project can lie inside another's directory, so a Repo Folder can contain another Repo
+  Folder. Each run handles only the Archives directly in its own.
+- Mirrors written by earlier versions are left alone. Users delete them by hand once they
+  have a verified Archive.

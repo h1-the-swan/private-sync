@@ -1,0 +1,2600 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "private-sync-output.schema.json",
+  "title": "Output of `private-sync preview --json` and `private-sync explain --json`",
+  "description": "Every run prints exactly one of these documents to standard output. Sizes are whole numbers of bytes. A field that holds an estimate says so in its name or in a field beside it. Codes are stable, and messages are for people. Order is fixed, so the documents of two runs on an unchanged Project are the same. File contents never appear, apart from lines of Rules and `.gitignore` files, and URLs have no credentials. This file describes every stable code, in the definitions whose names end in `_code`",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/preview_document"
+    },
+    {
+      "$ref": "#/$defs/previews_document"
+    },
+    {
+      "$ref": "#/$defs/explanation_document"
+    },
+    {
+      "$ref": "#/$defs/error_document"
+    }
+  ],
+  "$defs": {
+    "preview_document": {
+      "description": "Printed by `preview --json`, with exit code 0, or 1 if `has_problems`",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "private_sync_version",
+        "assignment_rules_version",
+        "document",
+        "preview"
+      ],
+      "properties": {
+        "schema_version": {
+          "description": "Version of this schema. The first number is raised for a change that a reader of older documents can't handle. Fields and codes may be added without that",
+          "const": "1.0"
+        },
+        "private_sync_version": {
+          "description": "Version of the program",
+          "type": "string"
+        },
+        "assignment_rules_version": {
+          "description": "Version of the logic that assigns files to Layers. Compare two documents only if it is the same in both",
+          "type": "integer",
+          "minimum": 1
+        },
+        "document": {
+          "description": "Names the field with the content",
+          "const": "preview"
+        },
+        "preview": {
+          "$ref": "#/$defs/preview"
+        }
+      }
+    },
+    "previews_document": {
+      "description": "Printed by `preview --multi-project --json`. The exit code is the highest of all Projects: 2 if a Project has an `error`, else 1 if `has_problems`, else 0. An error that affects all Projects is printed as an `error` document instead",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "private_sync_version",
+        "assignment_rules_version",
+        "document",
+        "previews"
+      ],
+      "properties": {
+        "schema_version": {
+          "description": "Version of this schema. The first number is raised for a change that a reader of older documents can't handle. Fields and codes may be added without that",
+          "const": "1.0"
+        },
+        "private_sync_version": {
+          "description": "Version of the program",
+          "type": "string"
+        },
+        "assignment_rules_version": {
+          "description": "Version of the logic that assigns files to Layers. Compare two documents only if it is the same in both",
+          "type": "integer",
+          "minimum": 1
+        },
+        "document": {
+          "description": "Names the field with the content",
+          "const": "previews"
+        },
+        "previews": {
+          "$ref": "#/$defs/previews"
+        }
+      }
+    },
+    "explanation_document": {
+      "description": "Printed by `explain --json`, with exit code 0, or 1 if there are `problems`",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "private_sync_version",
+        "assignment_rules_version",
+        "document",
+        "explanation"
+      ],
+      "properties": {
+        "schema_version": {
+          "description": "Version of this schema. The first number is raised for a change that a reader of older documents can't handle. Fields and codes may be added without that",
+          "const": "1.0"
+        },
+        "private_sync_version": {
+          "description": "Version of the program",
+          "type": "string"
+        },
+        "assignment_rules_version": {
+          "description": "Version of the logic that assigns files to Layers. Compare two documents only if it is the same in both",
+          "type": "integer",
+          "minimum": 1
+        },
+        "document": {
+          "description": "Names the field with the content",
+          "const": "explanation"
+        },
+        "explanation": {
+          "$ref": "#/$defs/explanation"
+        }
+      }
+    },
+    "error_document": {
+      "description": "Printed in place of any other document if the command failed, with exit code 2",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "private_sync_version",
+        "assignment_rules_version",
+        "document",
+        "error"
+      ],
+      "properties": {
+        "schema_version": {
+          "description": "Version of this schema. The first number is raised for a change that a reader of older documents can't handle. Fields and codes may be added without that",
+          "const": "1.0"
+        },
+        "private_sync_version": {
+          "description": "Version of the program",
+          "type": "string"
+        },
+        "assignment_rules_version": {
+          "description": "Version of the logic that assigns files to Layers. Compare two documents only if it is the same in both",
+          "type": "integer",
+          "minimum": 1
+        },
+        "document": {
+          "description": "Names the field with the content",
+          "const": "error"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    "error": {
+      "description": "Why there is no result",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/error_code"
+        },
+        "message": {
+          "description": "For people. It may be reworded",
+          "type": "string"
+        }
+      }
+    },
+    "preview": {
+      "description": "What a backup of one Project would contain, by Layer. It describes the files as they are now. Nothing was changed",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "checkouts",
+        "remotes",
+        "commits_on_no_remote",
+        "only_here",
+        "history_form",
+        "git_lfs",
+        "unchanged_tracked_files",
+        "nested_repositories",
+        "rules",
+        "layers",
+        "cut_offs",
+        "has_problems",
+        "problems",
+        "notes",
+        "warnings",
+        "top",
+        "large_items",
+        "largest_by_layer",
+        "worktrees_with_extras",
+        "databases",
+        "databases_partly_searched",
+        "outside_links",
+        "ignored"
+      ],
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/project"
+        },
+        "checkouts": {
+          "description": "Every Checkout that git knows of, main checkout first. This list is never cut",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/checkout"
+          }
+        },
+        "remotes": {
+          "description": "The remotes in the Project's git config, sorted by name. null for a plain directory, or if git failed",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/remote"
+          }
+        },
+        "commits_on_no_remote": {
+          "description": "How many commits of branches, tags and any HEAD are on no remote, as of the last fetch or push. null for a plain directory, or if git failed",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "only_here": {
+          "description": "More about work that may be only on this machine. It has no effect on the plan. An empty list in `remotes` means that the repository has no remote. null for a plain directory, or if git failed",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/only_here"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "history_form": {
+          "$ref": "#/$defs/history_form"
+        },
+        "git_lfs": {
+          "description": "The Git LFS objects that the history has with the Cut-off `history`, because commits on no remote, stashes or staged content need them, also in nested repositories. null without Git LFS. `layers` counts them in `history`. With a later Cut-off, the history leaves out those that the backup has as a file, so the `size` in `cut_offs` can be less than the sum of the Layers",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "objects",
+            "size"
+          ],
+          "properties": {
+            "objects": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "size": {
+              "description": "In bytes",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "unchanged_tracked_files": {
+          "description": "How many tracked files have no changes, added up over all Checkouts. The history covers them, so they aren't copied one by one",
+          "type": "integer",
+          "minimum": 0
+        },
+        "nested_repositories": {
+          "$ref": "#/$defs/nested_repositories"
+        },
+        "rules": {
+          "$ref": "#/$defs/rules"
+        },
+        "layers": {
+          "description": "The content of each Layer, in the order in which a Cut-off includes them",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/layer_total"
+          }
+        },
+        "cut_offs": {
+          "description": "The size of a backup for each possible Cut-off, in the same order. `size` is that of the content, and `estimated_archive_size` that of the compressed Archive",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cut_off_total"
+          }
+        },
+        "has_problems": {
+          "description": "Whether a backup made now would be incomplete. `problems` says why",
+          "type": "boolean"
+        },
+        "problems": {
+          "description": "What would leave a backup incomplete. At most `top` are listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/problem"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "notes": {
+          "description": "Things to know that don't leave a backup incomplete. At most `top` are listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/note"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "warnings": {
+          "description": "Warnings that have no list of their own. `large_items` and `databases` hold more",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/warning"
+          }
+        },
+        "top": {
+          "description": "The value of `--top`, or its default: the most entries that a list with `omitted` has, unless its description says otherwise",
+          "type": "integer",
+          "minimum": 0
+        },
+        "large_items": {
+          "description": "Files over 100 MB, and directories over 100 MB that hold at least a tenth of their Layer, largest first. The same path in several Checkouts is one item. Of nested directories, only the deepest one that holds more than half of the outermost is listed. Raise `--top` to see more",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/large_item"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_with_size"
+            }
+          }
+        },
+        "largest_by_layer": {
+          "description": "The largest files and directories of each Layer, whatever their size, in the order of the Layers. `history` and Layers without files aren't listed",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/largest_of_layer"
+          }
+        },
+        "worktrees_with_extras": {
+          "description": "Linked worktrees with something in `extras`, those with the most first. Any smaller Cut-off leaves that out, although it may be the main result of the work there",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/worktree_with_extras"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_with_size"
+            }
+          }
+        },
+        "databases": {
+          "description": "SQLite databases that at least one Cut-off leaves out, grouped by Layer. Those that no Cut-off includes come last. A database that is in use may be copied in an inconsistent state, so a regular dump to a file is safer",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/database_group"
+          }
+        },
+        "databases_partly_searched": {
+          "description": "Ignored directories where only the first 1,000 entries were searched for databases",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/partly_searched"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "outside_links": {
+          "description": "Symlinks in any Layer that lead outside the Project, by the place they lead to, those places with the most symlinks first. A backup saves only the link. Nothing outside is looked at, so what a symlink leads to may also be missing. Symlinks that are Ignored aren't listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/linked_place"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "ignored": {
+          "description": "What no Cut-off includes, because of a `never` Rule or a built-in ignore. Gitignored files are a different thing: they are in a Layer unless listed here",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "by_rule",
+            "paths"
+          ],
+          "properties": {
+            "by_rule": {
+              "description": "Sorted by the source and line of the rule, and by its pattern",
+              "type": "array",
+              "items": {
+                "description": "What one Rule or built-in ignore leaves out",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rule",
+                  "paths"
+                ],
+                "properties": {
+                  "rule": {
+                    "$ref": "#/$defs/rule"
+                  },
+                  "paths": {
+                    "description": "Files and directories, where a directory counts as one. Added up over all Checkouts",
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "paths": {
+              "description": "The paths, those in the most Checkouts first. Their sizes aren't measured",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "items",
+                "omitted"
+              ],
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ignored_path"
+                  }
+                },
+                "omitted": {
+                  "$ref": "#/$defs/omitted_without_size"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "previews": {
+      "description": "What backups of all Projects under one directory would contain",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directory",
+        "projects",
+        "total",
+        "has_problems",
+        "notes"
+      ],
+      "properties": {
+        "directory": {
+          "description": "Absolute path of the directory that was searched",
+          "$ref": "#/$defs/path"
+        },
+        "projects": {
+          "description": "Every Project once, sorted by path. This list is never cut",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/previewed_project"
+          }
+        },
+        "total": {
+          "description": "All Projects together",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projects",
+            "failed",
+            "cut_offs"
+          ],
+          "properties": {
+            "projects": {
+              "description": "How many Projects were found",
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "description": "How many of them have an `error`. They aren't in `cut_offs`",
+              "type": "integer",
+              "minimum": 0
+            },
+            "cut_offs": {
+              "description": "The sizes for each Cut-off, added up",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/cut_off_total"
+              }
+            }
+          }
+        },
+        "has_problems": {
+          "description": "Whether any preview has problems",
+          "type": "boolean"
+        },
+        "notes": {
+          "description": "Directories under `directory` that can't be searched, so any Project in them isn't included, and then files and directories that are in none of the Projects. Neither affects the exit code. Paths are relative to it. At most `--top` are listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/note"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        }
+      }
+    },
+    "previewed_project": {
+      "description": "One Project. Either `preview` or `error` is null",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "preview",
+        "error"
+      ],
+      "properties": {
+        "path": {
+          "description": "Absolute path that identifies the Project, or where it was found if that couldn't be told",
+          "$ref": "#/$defs/path"
+        },
+        "preview": {
+          "description": "The same as in the document for this Project alone",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/preview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "explanation": {
+      "description": "Why one path is in its Layer. Nothing was changed",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "checkout",
+        "checkout_path",
+        "path",
+        "path_type",
+        "pattern",
+        "layer",
+        "ignored",
+        "reason",
+        "rule",
+        "included_by",
+        "rule_without_effect",
+        "gitignore_rule",
+        "content",
+        "ignored_paths",
+        "problems",
+        "notes"
+      ],
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/project"
+        },
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "checkout_path": {
+          "description": "Absolute path of the Checkout",
+          "$ref": "#/$defs/path"
+        },
+        "path": {
+          "description": "Relative to the Checkout. That of a directory ends in `/`, and the Checkout itself is `./`",
+          "$ref": "#/$defs/path"
+        },
+        "path_type": {
+          "description": "A symlink is a `file`, and isn't followed. A `special-file` is a socket, pipe or device, which can't be saved",
+          "enum": [
+            "file",
+            "directory",
+            "special-file"
+          ]
+        },
+        "pattern": {
+          "$ref": "#/$defs/pattern"
+        },
+        "layer": {
+          "description": "The Layer of the file. null if it is in none, and for a directory whose files are assigned one by one: see `content.assignments`",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/layer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ignored": {
+          "description": "Whether a `never` Rule or a built-in ignore leaves the path out of every backup. In an Ignored directory, `content` holds the files that are kept all the same",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why, for people. null for a directory whose files are assigned one by one",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "The Rule or built-in ignore that decided. null if none did",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "included_by": {
+          "description": "The Cut-offs that include the path. Empty if none does, or if the files of a directory are assigned one by one",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/layer"
+          }
+        },
+        "rule_without_effect": {
+          "description": "A Rule that matches the file, but can't take it out of the git history",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gitignore_rule": {
+          "description": "The line that makes git ignore the path. null if git doesn't ignore the path itself, or couldn't say",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/gitignore_rule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "content": {
+          "$ref": "#/$defs/content"
+        },
+        "ignored_paths": {
+          "description": "What is Ignored in a directory. At most 20 are listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ignored_path"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "problems": {
+          "description": "What would leave a backup of the path incomplete. At most 20 are listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/problem"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "notes": {
+          "description": "Things to know that don't leave a backup incomplete. At most 20 are listed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/note"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        }
+      }
+    },
+    "path": {
+      "description": "A path or other name, with `/` between its parts. If it starts with a double quote, it is quoted the way git does, because it isn't valid UTF-8 or itself starts with a double quote: remove the quotes at both ends, and replace `\\\\`, `\\\"`, `\\n`, `\\t` and each backslash with three octal digits by the byte they stand for. Any other value is the name itself. A value inside a `message` is shortened for people, so don't take paths from there",
+      "type": "string"
+    },
+    "pattern": {
+      "description": "A pattern for a Rules line that matches exactly this path in every Checkout: write a Layer or `never`, a space, and the pattern. A pattern for a file also matches a directory with that name. null if the name has characters that can't be shown on a line, or if there is no pattern for it. You can then write one yourself: start with `/`, put a backslash before each `\\`, `*`, `?` and `[` of the name, and put `?` in place of every byte that isn't printable ASCII and of each space at the end. `?` matches any one byte except `/`, so check the result with `preview --rules -`",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "omitted_with_size": {
+      "description": "What was cut from the list",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "size"
+      ],
+      "properties": {
+        "count": {
+          "description": "Number of entries that aren't listed. 0 if the list is complete",
+          "type": "integer",
+          "minimum": 0
+        },
+        "size": {
+          "description": "Their content in bytes",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "omitted_without_size": {
+      "description": "What was cut from the list",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "size"
+      ],
+      "properties": {
+        "count": {
+          "description": "Number of entries that aren't listed. 0 if the list is complete",
+          "type": "integer",
+          "minimum": 0
+        },
+        "size": {
+          "description": "Always null, because these entries have no size, or it isn't measured",
+          "type": "null"
+        }
+      }
+    },
+    "checkout_name": {
+      "description": "Names a Checkout: `main` for the main checkout, or `worktrees/<name>` with git's own name for a linked worktree. An Archive uses the same names for its directories",
+      "$ref": "#/$defs/path"
+    },
+    "checkout_names": {
+      "description": "Checkouts, main checkout first",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "omitted"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/checkout_name"
+          }
+        },
+        "omitted": {
+          "$ref": "#/$defs/omitted_without_size"
+        }
+      }
+    },
+    "layer": {
+      "description": "A Layer, or the Cut-off that includes it and all Layers before it. Layers are included whole, in this order",
+      "anyOf": [
+        {
+          "const": "unsaved",
+          "description": "Modified files, and untracked files that git doesn't ignore, in any Checkout. This is work that exists nowhere else"
+        },
+        {
+          "const": "history",
+          "description": "Commits, refs, stashes, staged content and related git data"
+        },
+        {
+          "const": "small-private",
+          "description": "Gitignored files that are text under 1 MB, or of any kind under 16 KB, in any Checkout. Local settings and secrets tend to be here"
+        },
+        {
+          "const": "everything-else",
+          "description": "Any other file in the main checkout"
+        },
+        {
+          "const": "extras",
+          "description": "Any other file in a linked worktree, and what Rules move here. Only a backup without a Cut-off has it"
+        }
+      ]
+    },
+    "project": {
+      "description": "The Project",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "kind"
+      ],
+      "properties": {
+        "path": {
+          "description": "Absolute path that identifies it: the main checkout, or the directory of a bare repository",
+          "$ref": "#/$defs/path"
+        },
+        "kind": {
+          "description": "`directory` is a plain directory, without git",
+          "enum": [
+            "repository",
+            "bare-repository",
+            "directory"
+          ]
+        }
+      }
+    },
+    "remote": {
+      "description": "A git remote",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "url"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/path"
+        },
+        "url": {
+          "description": "Its URL, without any password, token or query",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "only_here": {
+      "description": "Work that may be only on this machine, as of the last fetch or push. Each field but `has_commits` is null if git couldn't tell",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "has_commits",
+        "branches",
+        "commits_on_no_branch",
+        "stashes",
+        "commits_only_in_reflogs"
+      ],
+      "properties": {
+        "has_commits": {
+          "description": "false for a repository without commits, such as a new one. `commits_only_in_reflogs` can still count some",
+          "type": "boolean"
+        },
+        "branches": {
+          "description": "The branches with commits that are on no remote, sorted by `latest_commit_time`, newest first. At most `top` are listed",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "latest_commit_time"
+                ],
+                "properties": {
+                  "name": {
+                    "description": "Its name without `refs/heads/`",
+                    "$ref": "#/$defs/path"
+                  },
+                  "latest_commit_time": {
+                    "description": "When the commit that the branch is at was committed, in UTC as YYYY-MM-DDTHH:MM:SSZ. null if that can't be written as a date",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "commits_on_no_branch": {
+          "description": "How many of `commits_on_no_remote` only a tag or a detached HEAD leads to",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "stashes": {
+          "description": "Entries in the stash list. A backup saves them with the history",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "commits_only_in_reflogs": {
+          "description": "Commits that nothing but a reflog leads to, such as those of a deleted branch or from before an amended commit. A backup doesn't save them. Only for a shallow or partial clone, where `history_form` is `object-files`, an Archive has them among git's object files, with no ref or reflog that leads to them",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "history_form": {
+      "description": "How a backup saves the history. `bundle`: all of it. `unpushed-commits`: only the commits that are on no remote, because the user's config says so. `unpushed-objects`: the same for a nested repository, with what a restore needs to make a repository without the remote. `object-files`: git's own files, for a shallow or partial clone. `git-directory`: a copy of the whole git directory, because git can't use it. null for a plain directory",
+      "enum": [
+        "bundle",
+        "unpushed-commits",
+        "unpushed-objects",
+        "object-files",
+        "git-directory",
+        null
+      ]
+    },
+    "nested_repositories": {
+      "description": "Submodules and other git repositories inside the Checkouts. Their files are counted with those of the Project, and the history that is saved of them is part of the Layer `history`. Those with something that is on no remote come first",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "commits_on_no_remote",
+        "items",
+        "omitted",
+        "left_out_by_rule"
+      ],
+      "properties": {
+        "count": {
+          "description": "All of them, except those that a Rule leaves out",
+          "type": "integer",
+          "minimum": 0
+        },
+        "commits_on_no_remote": {
+          "description": "Of all of them together",
+          "type": "integer",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nested_repository"
+          }
+        },
+        "omitted": {
+          "$ref": "#/$defs/omitted_with_size"
+        },
+        "left_out_by_rule": {
+          "description": "Those that a Rule leaves out with their whole history",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nested_place"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        }
+      }
+    },
+    "nested_place": {
+      "description": "Where a nested repository is",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "path"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "path": {
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "nested_repository": {
+      "description": "A nested repository. One with several Checkouts in the Project is listed once",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "path",
+        "remotes",
+        "commits_on_no_remote",
+        "history_form",
+        "history_size",
+        "is_all_on_a_remote"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "path": {
+          "description": "Its directory, relative to the Checkout. For a submodule that isn't checked out, it is the git directory that is left of it",
+          "type": "string"
+        },
+        "remotes": {
+          "description": "As for the Project. null if git failed",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/remote"
+          }
+        },
+        "commits_on_no_remote": {
+          "description": "As for the Project. null if git failed",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "history_form": {
+          "$ref": "#/$defs/history_form"
+        },
+        "history_size": {
+          "description": "The estimated size of what is saved of its history, in bytes",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "is_all_on_a_remote": {
+          "description": "Whether its history has nothing that is on no remote. It may still have unsaved files",
+          "type": "boolean"
+        }
+      }
+    },
+    "checkout": {
+      "description": "The main checkout or a linked worktree",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "path",
+        "state",
+        "files",
+        "size"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "path": {
+          "description": "Absolute path. null if git doesn't record it",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/path"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "description": "`included`: its files are counted here. `left-out`: they aren't, because of `--no-worktrees`. `missing`: its files can't be found, which is one of the `problems` unless it is a worktree and `--no-worktrees` was given. Rules also apply to Checkouts that aren't `included`, where they may match unsaved work",
+          "enum": [
+            "included",
+            "left-out",
+            "missing"
+          ]
+        },
+        "files": {
+          "description": "Files to copy, in all Layers. null unless `included`",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "size": {
+          "description": "Their size in bytes",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "rules": {
+      "description": "The Rules this preview used",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "file_exists",
+        "source",
+        "rules"
+      ],
+      "properties": {
+        "file": {
+          "description": "Absolute path where the Project's Rules file is, or where it would have to be written. Rules in linked worktrees aren't read",
+          "$ref": "#/$defs/path"
+        },
+        "file_exists": {
+          "description": "Whether that file exists",
+          "type": "boolean"
+        },
+        "source": {
+          "description": "For people: where the Rules came from. `standard input` for `--rules -`. Rules given with `--rules` take the place of those in the file, so include its lines when you try more",
+          "type": "string"
+        },
+        "rules": {
+          "description": "The Rules in the order of their lines, without comments. The last one that matches a path wins",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rule"
+          }
+        }
+      }
+    },
+    "rule": {
+      "description": "A line of the Rules, or a built-in ignore",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "line",
+        "destination",
+        "pattern"
+      ],
+      "properties": {
+        "source": {
+          "description": "`project` for a line of the Rules, and `built-in` for a pattern that is part of private-sync. A line in the Rules can bring back what a built-in ignore leaves out",
+          "enum": [
+            "project",
+            "built-in"
+          ]
+        },
+        "line": {
+          "description": "Line number in the Rules, or null for a built-in ignore",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "destination": {
+          "description": "Where matching files go. `never` leaves them out of every backup",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/layer"
+            },
+            {
+              "const": "never"
+            }
+          ]
+        },
+        "pattern": {
+          "description": "The pattern, in the syntax of a `.gitignore` file. `CACHEDIR.TAG` as a built-in ignore stands for a directory that holds a valid file of that name, and `target` applies only to a directory beside a `pom.xml` or `Cargo.toml`",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "layer_total": {
+      "description": "The content of a Layer, over all Checkouts",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layer",
+        "files",
+        "size",
+        "size_is_estimate"
+      ],
+      "properties": {
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "files": {
+          "description": "Files to copy. null for `history`",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "size": {
+          "description": "In bytes, before compression",
+          "type": "integer",
+          "minimum": 0
+        },
+        "size_is_estimate": {
+          "description": "true for the history of a repository. Other sizes are exact",
+          "type": "boolean"
+        }
+      }
+    },
+    "cut_off_total": {
+      "description": "What a backup with this Cut-off holds",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cut_off",
+        "size",
+        "size_is_estimate",
+        "estimated_archive_size"
+      ],
+      "properties": {
+        "cut_off": {
+          "$ref": "#/$defs/layer"
+        },
+        "size": {
+          "description": "In bytes, before compression, for this Layer and all before it",
+          "type": "integer",
+          "minimum": 0
+        },
+        "size_is_estimate": {
+          "description": "Whether `size` includes the estimate for the history",
+          "type": "boolean"
+        },
+        "estimated_archive_size": {
+          "description": "Estimated size of the Archive in bytes, from compressing samples of each file. It can be too high for many small files that resemble each other",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "problem": {
+      "description": "Something that would leave a backup incomplete",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "path",
+        "message",
+        "checkouts"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/problem_code"
+        },
+        "path": {
+          "description": "Relative to each of the `checkouts`. null if this is about a whole Checkout or the Project",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/path"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "description": "For people. It may be reworded",
+          "type": "string"
+        },
+        "checkouts": {
+          "description": "Where it applies. null if this is about the Project as a whole",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/checkout_names"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "note": {
+      "description": "Something to know",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "path",
+        "message",
+        "checkouts"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/note_code"
+        },
+        "path": {
+          "description": "Relative to each of the `checkouts`. null if this is about a whole Checkout or the Project",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/path"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "description": "For people. It may be reworded",
+          "type": "string"
+        },
+        "checkouts": {
+          "description": "Where it applies. null if this is about the Project as a whole",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/checkout_names"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "warning": {
+      "description": "Something that stands out",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "rule",
+        "size",
+        "config_lines",
+        "size_with_config_lines"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/warning_code"
+        },
+        "message": {
+          "description": "For people. It may be reworded",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The Rule that this is about. null for a warning about something else",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "description": "Bytes that this is about, for `very-large-history` an estimate. null for a Rule",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "config_lines": {
+          "description": "For `very-large-history`, lines for the user's config file that make the history smaller by saving only the commits that are on no remote. null if there is no such remote",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size_with_config_lines": {
+          "description": "The estimated bytes of the history with these lines",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "content": {
+      "description": "The files of a path that are in a Layer",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files",
+        "size",
+        "newest_modification_time",
+        "extensions",
+        "assignments"
+      ],
+      "properties": {
+        "files": {
+          "description": "Number of files, over all Checkouts that this is about. Ignored files don't count",
+          "type": "integer",
+          "minimum": 0
+        },
+        "size": {
+          "description": "Their size in bytes, before compression",
+          "type": "integer",
+          "minimum": 0
+        },
+        "newest_modification_time": {
+          "$ref": "#/$defs/modification_time"
+        },
+        "extensions": {
+          "description": "The extensions that take the most space, at most 5",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "description": "Files with the same extension",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "extension",
+                  "files",
+                  "size"
+                ],
+                "properties": {
+                  "extension": {
+                    "description": "The last extension in lower case, such as `.gz`, or an empty string for files without one",
+                    "$ref": "#/$defs/path"
+                  },
+                  "files": {
+                    "description": "Number of files",
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "description": "In bytes",
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_with_size"
+            }
+          }
+        },
+        "assignments": {
+          "description": "The files by Layer, reason and git state, in the order of the Layers",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assignment"
+          }
+        }
+      }
+    },
+    "modification_time": {
+      "description": "Modification time of the newest file in UTC, as in 2026-01-31T09:30:00Z. It is only information, never affects a Layer, and copying or checking out files can change it. null if there are no files, or the time is out of range",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "assignment": {
+      "description": "Files that are in a Layer for the same reason",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layer",
+        "reason",
+        "rule",
+        "git_state",
+        "files",
+        "size"
+      ],
+      "properties": {
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "reason": {
+          "description": "Why, for people. It may be reworded",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The Rule that decided, or null if none did",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "git_state": {
+          "$ref": "#/$defs/git_state"
+        },
+        "files": {
+          "description": "Number of files",
+          "type": "integer",
+          "minimum": 0
+        },
+        "size": {
+          "description": "In bytes",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "git_state": {
+      "description": "What git says about the files",
+      "anyOf": [
+        {
+          "const": "modified",
+          "description": "Tracked, with changes that aren't committed"
+        },
+        {
+          "const": "hidden-edit",
+          "description": "Modified, but hidden from `git status` by `skip-worktree` or `assume-unchanged`"
+        },
+        {
+          "const": "untracked",
+          "description": "Not tracked and not gitignored"
+        },
+        {
+          "const": "possibly-modified",
+          "description": "Tracked, and perhaps modified. Only a git filter could tell, and private-sync runs none"
+        },
+        {
+          "const": "clean",
+          "description": "Tracked and without changes, so the history covers it"
+        },
+        {
+          "const": "filtered",
+          "description": "Tracked and without changes, but git stores what a filter makes of it, such as that of Git LFS"
+        },
+        {
+          "const": "converted",
+          "description": "Tracked and without changes, but a checkout would write other bytes, such as other line endings"
+        },
+        {
+          "const": "remote-only",
+          "description": "Tracked and without changes, but this is a partial clone that doesn't have its content in the history"
+        },
+        {
+          "const": "gitignored",
+          "description": "Ignored by git, so git has no copy"
+        },
+        {
+          "const": "no-git",
+          "description": "In a plain directory, or git failed"
+        },
+        {
+          "const": "nested",
+          "description": "In a submodule that has lost its `.git`, beside a nested bare repository, or in a repository that a Rule leaves out"
+        }
+      ]
+    },
+    "gitignore_rule": {
+      "description": "A line that makes git ignore something",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "line",
+        "pattern"
+      ],
+      "properties": {
+        "source": {
+          "description": "The file it is in. A relative path is relative to the Checkout",
+          "$ref": "#/$defs/path"
+        },
+        "line": {
+          "description": "Line number in that file",
+          "type": "integer",
+          "minimum": 0
+        },
+        "pattern": {
+          "description": "The pattern",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "ignored_path": {
+      "description": "A path that no Cut-off includes",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "rule",
+        "has_history",
+        "checkouts"
+      ],
+      "properties": {
+        "path": {
+          "description": "Relative to the Checkout. That of a directory ends in `/`, and covers everything in it except files that a later Rule or git's history keeps",
+          "$ref": "#/$defs/path"
+        },
+        "rule": {
+          "$ref": "#/$defs/rule"
+        },
+        "has_history": {
+          "description": "Whether git's history has some of the files in it. A directory of which it has every file isn't listed",
+          "type": "boolean"
+        },
+        "checkouts": {
+          "description": "The Checkouts it is in. null in the output of `explain`, which looks at one",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/checkout_names"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "largest_of_layer": {
+      "description": "Files and directories that together hold every file of the Layer once, largest first. Directories are chosen as for `large_items`. At most `--top` are listed, or 3 without that option",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layer",
+        "items",
+        "omitted"
+      ],
+      "properties": {
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "description": "What this Layer has at one path. A directory can also hold content of other Layers, which isn't counted here",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "files",
+              "size",
+              "checkouts"
+            ],
+            "properties": {
+              "path": {
+                "description": "Relative to each Checkout. That of a directory ends in `/`",
+                "$ref": "#/$defs/path"
+              },
+              "files": {
+                "description": "Number of files, added up over all Checkouts",
+                "type": "integer",
+                "minimum": 1
+              },
+              "size": {
+                "description": "In bytes, added up over all Checkouts",
+                "type": "integer",
+                "minimum": 0
+              },
+              "checkouts": {
+                "$ref": "#/$defs/checkout_names"
+              }
+            }
+          }
+        },
+        "omitted": {
+          "$ref": "#/$defs/omitted_with_size"
+        }
+      }
+    },
+    "worktree_with_extras": {
+      "description": "What a linked worktree has in `extras`",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "files",
+        "size",
+        "largest",
+        "suggestions",
+        "withheld"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "files": {
+          "description": "Number of files in `extras`",
+          "type": "integer",
+          "minimum": 1
+        },
+        "size": {
+          "description": "Their size in bytes",
+          "type": "integer",
+          "minimum": 0
+        },
+        "largest": {
+          "description": "The deepest directory that holds more than half of the largest one at the top of the worktree. A file at the top counts like a directory. Only what this worktree has in `extras` is counted",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "files",
+            "size"
+          ],
+          "properties": {
+            "path": {
+              "description": "Relative to the Checkout. That of a directory ends in `/`",
+              "$ref": "#/$defs/path"
+            },
+            "files": {
+              "description": "Number of files",
+              "type": "integer",
+              "minimum": 1
+            },
+            "size": {
+              "description": "In bytes",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "suggestions": {
+          "description": "A line that moves `largest` to `everything-else`, in every Checkout. Worktrees with the same `largest` path have the same line, whose `savings` cover all of them. Without an entry, `withheld` says why",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suggestion"
+          }
+        },
+        "withheld": {
+          "description": "Why no line is suggested",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/withheld"
+          }
+        }
+      }
+    },
+    "large_item": {
+      "description": "A large file or directory. Judge from these facts whether its content can be made again or downloaded, and ask the user: private-sync can't tell",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "path",
+        "pattern",
+        "content",
+        "estimated_archive_size",
+        "gitignore_rules",
+        "in_main_checkout",
+        "checkouts",
+        "present_without_content",
+        "absent_from",
+        "large_files",
+        "suggestions",
+        "withheld"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/large_item_code"
+        },
+        "path": {
+          "description": "Relative to each Checkout. That of a directory ends in `/`",
+          "$ref": "#/$defs/path"
+        },
+        "pattern": {
+          "$ref": "#/$defs/pattern"
+        },
+        "content": {
+          "$ref": "#/$defs/content"
+        },
+        "estimated_archive_size": {
+          "description": "Estimated size of the content in an Archive, in bytes",
+          "type": "integer",
+          "minimum": 0
+        },
+        "gitignore_rules": {
+          "description": "The lines that make git ignore the content, those with the most content first. Without entries, git doesn't ignore any of it. null if git couldn't say",
+          "anyOf": [
+            {
+              "description": "Lines of the same file in different Checkouts count as one if they are equal",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "items",
+                "omitted"
+              ],
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "description": "A line and what it covers here",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "rule",
+                      "files",
+                      "size"
+                    ],
+                    "properties": {
+                      "rule": {
+                        "$ref": "#/$defs/gitignore_rule"
+                      },
+                      "files": {
+                        "description": "Number of files",
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "size": {
+                        "description": "In bytes",
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                },
+                "omitted": {
+                  "$ref": "#/$defs/omitted_with_size"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_main_checkout": {
+          "description": "Whether the main checkout has some of the content. A Rule applies to every Checkout",
+          "type": "boolean"
+        },
+        "checkouts": {
+          "description": "The Checkouts that have content at this path, the one with the most first",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "description": "The content in one Checkout",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "checkout",
+                  "files",
+                  "size",
+                  "newest_modification_time"
+                ],
+                "properties": {
+                  "checkout": {
+                    "$ref": "#/$defs/checkout_name"
+                  },
+                  "files": {
+                    "description": "Number of files",
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "description": "In bytes",
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "newest_modification_time": {
+                    "$ref": "#/$defs/modification_time"
+                  }
+                }
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_with_size"
+            }
+          }
+        },
+        "present_without_content": {
+          "description": "Checkouts where the path exists, but holds nothing to copy: it is empty, Ignored, or tracked without changes",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/checkout_name"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "absent_from": {
+          "description": "Included Checkouts where the path doesn't exist",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/checkout_name"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        },
+        "large_files": {
+          "description": "Files over 100 MB in a directory, largest first. Always empty for a file",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "description": "A file",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "checkout",
+                  "path",
+                  "size"
+                ],
+                "properties": {
+                  "checkout": {
+                    "$ref": "#/$defs/checkout_name"
+                  },
+                  "path": {
+                    "description": "Relative to the Checkout",
+                    "$ref": "#/$defs/path"
+                  },
+                  "size": {
+                    "description": "In bytes",
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_with_size"
+            }
+          }
+        },
+        "suggestions": {
+          "description": "Lines to consider. private-sync never applies one",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suggestion"
+          }
+        },
+        "withheld": {
+          "description": "Suggestions that weren't made, and why. If `move-to-extras` is in neither list, nearly all of the item is in `extras` already",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/withheld"
+          }
+        }
+      }
+    },
+    "suggestion": {
+      "description": "A line to add at the end of the Project's Rules",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "line",
+        "needs_confirmation",
+        "savings"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/suggestion_code"
+        },
+        "line": {
+          "description": "The line, ready to paste",
+          "type": "string"
+        },
+        "needs_confirmation": {
+          "description": "If true, the content would be in no backup at all. Suggest it to the user, and use it only after they confirm that they can recreate the content or don't need it",
+          "type": "boolean"
+        },
+        "savings": {
+          "description": "One entry for each Cut-off, for this line on its own",
+          "type": "array",
+          "items": {
+            "description": "What the line saves at one Cut-off",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "cut_off",
+              "size",
+              "estimated_archive_size"
+            ],
+            "properties": {
+              "cut_off": {
+                "$ref": "#/$defs/layer"
+              },
+              "size": {
+                "description": "Content in bytes. Negative if the backup grows, because the line moves content to an earlier Layer or brings back Ignored files",
+                "type": "integer"
+              },
+              "estimated_archive_size": {
+                "description": "The same for the size of the Archive, as an estimate",
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "withheld": {
+      "description": "A suggestion that wasn't made",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "reason_code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/suggestion_code"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/withheld_code"
+        },
+        "message": {
+          "description": "The reason, for people. It may be reworded",
+          "type": "string"
+        }
+      }
+    },
+    "database_group": {
+      "description": "Databases in the same Layer",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "layer",
+        "left_out_by",
+        "databases"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/database_code"
+        },
+        "layer": {
+          "description": "Their Layer. null if they are Ignored",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/layer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left_out_by": {
+          "description": "The Cut-offs that don't include them",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/layer"
+          }
+        },
+        "databases": {
+          "description": "Largest first",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "description": "A SQLite database, recognised by its first bytes",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "size",
+                  "checkouts"
+                ],
+                "properties": {
+                  "path": {
+                    "description": "Relative to each of the `checkouts`",
+                    "$ref": "#/$defs/path"
+                  },
+                  "size": {
+                    "description": "In bytes, over all Checkouts",
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "checkouts": {
+                    "$ref": "#/$defs/checkout_names"
+                  }
+                }
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_with_size"
+            }
+          }
+        }
+      }
+    },
+    "partly_searched": {
+      "description": "A directory",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "checkouts"
+      ],
+      "properties": {
+        "path": {
+          "description": "Relative to each of the `checkouts`",
+          "$ref": "#/$defs/path"
+        },
+        "checkouts": {
+          "$ref": "#/$defs/checkout_names"
+        }
+      }
+    },
+    "linked_place": {
+      "description": "A place outside the Project that symlinks lead to",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "links"
+      ],
+      "properties": {
+        "path": {
+          "description": "Absolute. If symlinks lead to several things in the same directory, it is that directory",
+          "$ref": "#/$defs/path"
+        },
+        "links": {
+          "description": "Sorted by path, and then by Checkout",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "omitted"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/outside_link"
+              }
+            },
+            "omitted": {
+              "$ref": "#/$defs/omitted_without_size"
+            }
+          }
+        }
+      }
+    },
+    "outside_link": {
+      "description": "A symlink",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "path",
+        "leads_to"
+      ],
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/checkout_name"
+        },
+        "path": {
+          "description": "Relative to the Checkout",
+          "$ref": "#/$defs/path"
+        },
+        "leads_to": {
+          "description": "Absolute, after any other symlinks in the Project on the way",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "error_code": {
+      "description": "Stable codes for errors",
+      "anyOf": [
+        {
+          "const": "usage",
+          "description": "The command line is wrong: an unknown command or option, or a missing or wrong value"
+        },
+        {
+          "const": "old-usage",
+          "description": "The command line is from version 0.1. The message names what replaces it"
+        },
+        {
+          "const": "path-not-found",
+          "description": "The path doesn't exist"
+        },
+        {
+          "const": "path-unreadable",
+          "description": "The path can't be read, or isn't a directory where one is needed"
+        },
+        {
+          "const": "no-projects",
+          "description": "`--multi-project` found no git repository under the directory"
+        },
+        {
+          "const": "directory-is-project",
+          "description": "The directory given with `--multi-project` is a git repository itself"
+        },
+        {
+          "const": "git-not-found",
+          "description": "git isn't installed, and `--multi-project` can't tell Projects apart without it"
+        },
+        {
+          "const": "project-not-found",
+          "description": "`explain` found no Project for the path. Name it with `--project`"
+        },
+        {
+          "const": "path-outside-project",
+          "description": "The path is in no Checkout of the Project given with `--project`"
+        },
+        {
+          "const": "rules-invalid",
+          "description": "A line of the Rules is wrong. The message names each such line"
+        },
+        {
+          "const": "rules-unreadable",
+          "description": "The Rules file can't be read"
+        },
+        {
+          "const": "old-ignore-file",
+          "description": "There is a `.private-sync-ignore` from version 0.1 and no Rules file. The message has the Rules that replace it"
+        },
+        {
+          "const": "interrupted",
+          "description": "The run was stopped with Ctrl-C"
+        },
+        {
+          "const": "internal-error",
+          "description": "A fault in private-sync. Standard error has the details"
+        }
+      ]
+    },
+    "problem_code": {
+      "description": "Stable codes for problems. Each would leave a backup incomplete",
+      "anyOf": [
+        {
+          "const": "lfs-object-not-saved",
+          "description": "Commits on no remote, stashes or staged content need Git LFS objects that can't be saved, because their content isn't here or is damaged. The message names some of them"
+        },
+        {
+          "const": "git-failed",
+          "description": "git failed for the Project, a Checkout or a nested repository. The files there are treated like those of a plain directory, so unsaved work may be in a later Layer than `unsaved`"
+        },
+        {
+          "const": "git-state-not-saved",
+          "description": "Staged content, an operation in progress, git's config or a hook couldn't be saved, or older stashes may be missing. The message says which"
+        },
+        {
+          "const": "name-like-git",
+          "description": "Some file systems and git take the name of a file or directory for `.git`. `restore` leaves it out, even if the Archive has it"
+        },
+        {
+          "const": "missing-main-checkout",
+          "description": "The main checkout can't be found. Its files, and Rules in it, are missing here"
+        },
+        {
+          "const": "missing-worktree",
+          "description": "git knows of a linked worktree whose files can't be found. It may have been deleted or moved, or its drive isn't mounted"
+        },
+        {
+          "const": "nothing-to-save",
+          "description": "A plain directory has no files, apart from Ignored ones. Its drive may not be mounted. `keep` deletes no Archives"
+        },
+        {
+          "const": "unlisted-checkout",
+          "description": "The path given has a `.git` but isn't in git's list of worktrees, so its files aren't counted"
+        },
+        {
+          "const": "unreadable",
+          "description": "A file or directory of a Project can't be read"
+        }
+      ]
+    },
+    "note_code": {
+      "description": "Stable codes for notes",
+      "anyOf": [
+        {
+          "const": "lfs-object-not-saved",
+          "description": "As for the problem with this code, in a repository whose remote may have the content, because nothing here shows which commits are on it"
+        },
+        {
+          "const": "config-unusable",
+          "description": "The user's config file can't be used, so its settings for this Project have no effect"
+        },
+        {
+          "const": "ignored-bare-repository",
+          "description": "A bare repository in a directory with a built-in ignore isn't saved"
+        },
+        {
+          "const": "inside-repository",
+          "description": "The Project is a plain directory inside a git repository that has history of it. That history isn't saved. The message says how many commits on no remote change files in the directory"
+        },
+        {
+          "const": "moved-worktree",
+          "description": "A linked worktree was moved without telling git"
+        },
+        {
+          "const": "nested-checkout-outside",
+          "description": "A nested repository has another checkout outside of the Project, whose files aren't saved. Its commits are"
+        },
+        {
+          "const": "not-searched",
+          "description": "With `--multi-project`, a directory that isn't searched because of a built-in ignore. Any Project in it isn't in any preview or backup"
+        },
+        {
+          "const": "nothing-to-save",
+          "description": "A repository has no commits and no files. `keep` deletes no Archives"
+        },
+        {
+          "const": "only-unpushed-commits",
+          "description": "The history has only the commits that are on no remote, because the user's config says so. A restore needs the remote"
+        },
+        {
+          "const": "outside-checkouts",
+          "description": "Files beside a bare repository, or in its directory without being git's, are in no Checkout, so they aren't saved"
+        },
+        {
+          "const": "outside-projects",
+          "description": "With `--multi-project`, a file or directory that is in no git repository, so it isn't in any preview or backup"
+        },
+        {
+          "const": "setting-without-effect",
+          "description": "The user's config asks for something that isn't possible for this Project. The message says why"
+        },
+        {
+          "const": "special-file",
+          "description": "A socket, pipe or device, which can't be saved"
+        },
+        {
+          "const": "unreadable",
+          "description": "With `--multi-project`, a directory that can't be searched. Any Project in it isn't in any preview or backup"
+        },
+        {
+          "const": "unused-ignore-file",
+          "description": "A `.private-sync-ignore` from version 0.1 is there and has no effect, because there is a Rules file"
+        }
+      ]
+    },
+    "archive_notice_code": {
+      "description": "Stable codes that only the `manifest.json` of an Archive uses, beside those for problems and notes",
+      "anyOf": [
+        {
+          "const": "git-crypt-key-not-saved",
+          "description": "The key of git-crypt is left out, because the Archive isn't encrypted"
+        },
+        {
+          "const": "lfs-objects-on-remote",
+          "description": "Git LFS objects that only commits on a remote need aren't saved. The message has their number"
+        },
+        {
+          "const": "git-directory-changed",
+          "description": "The git directory changed while it was copied, which happens only for a repository that git can't use"
+        },
+        {
+          "const": "changed",
+          "description": "A file changed while it was copied"
+        },
+        {
+          "const": "missing-checkout",
+          "description": "A Checkout vanished during the backup"
+        },
+        {
+          "const": "vanished",
+          "description": "A file was deleted before it could be copied"
+        }
+      ]
+    },
+    "warning_code": {
+      "description": "Stable codes for warnings in `warnings`",
+      "anyOf": [
+        {
+          "const": "rule-matches-nothing",
+          "description": "A Rule matches no file"
+        },
+        {
+          "const": "rule-matches-only-tracked",
+          "description": "A Rule matches only tracked files without changes, which stay in the history"
+        },
+        {
+          "const": "rule-overridden",
+          "description": "Later Rules decide about everything that a Rule matches"
+        },
+        {
+          "const": "very-large-history",
+          "description": "The history is over 500 MB. Only the Cut-off `unsaved` leaves it out"
+        }
+      ]
+    },
+    "large_item_code": {
+      "description": "Stable codes for warnings about size",
+      "anyOf": [
+        {
+          "const": "large-directory",
+          "description": "A large directory"
+        },
+        {
+          "const": "large-file",
+          "description": "A file over 100 MB"
+        }
+      ]
+    },
+    "database_code": {
+      "description": "Stable code for the warning about databases",
+      "anyOf": [
+        {
+          "const": "sqlite-left-out",
+          "description": "At least one Cut-off leaves out these SQLite databases"
+        }
+      ]
+    },
+    "suggestion_code": {
+      "description": "Stable codes for suggestions",
+      "anyOf": [
+        {
+          "const": "move-to-extras",
+          "description": "Move the content to `extras`, so that only a backup without a Cut-off has it"
+        },
+        {
+          "const": "leave-out",
+          "description": "Leave the content out of every backup with `never`"
+        },
+        {
+          "const": "move-to-everything-else",
+          "description": "Move content of linked worktrees from `extras` to `everything-else`, so that a backup with that Cut-off has it"
+        }
+      ]
+    },
+    "withheld_code": {
+      "description": "Stable codes for why a suggestion isn't made",
+      "anyOf": [
+        {
+          "const": "saved-with-history",
+          "description": "The line would save almost nothing, because the history would have to have the same Git LFS objects"
+        },
+        {
+          "const": "name-not-printable",
+          "description": "The name has characters that can't be shown in a Rules line. `pattern` describes how to write one"
+        },
+        {
+          "const": "brings-back-ignored",
+          "description": "The line would also bring back much Ignored content, or some that a Rule leaves out"
+        },
+        {
+          "const": "holds-unsaved",
+          "description": "Some of the content is unsaved work"
+        },
+        {
+          "const": "git-state-unknown",
+          "description": "git failed, so some of the content may be unsaved work"
+        },
+        {
+          "const": "holds-nested-repository",
+          "description": "A nested repository in it may have history that is on no remote, which the line would leave out as well"
+        },
+        {
+          "const": "holds-unreadable",
+          "description": "Something in it can't be read, and may be unsaved work or belong in an earlier Layer"
+        },
+        {
+          "const": "holds-earlier-layers",
+          "description": "The line would move files at the path, in some Checkout, to a later Layer"
+        },
+        {
+          "const": "overrides-rule",
+          "description": "The line would override one of the Project's own Rules"
+        }
+      ]
+    }
+  }
+}
