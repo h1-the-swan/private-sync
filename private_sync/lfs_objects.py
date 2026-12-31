@@ -31,7 +31,7 @@ from private_sync.git_status import (
     remote_urls,
     run_git,
 )
-from private_sync.layers import HISTORY, LAYERS, Layer
+from private_sync.layers import HISTORY, Layer, layers_through
 from private_sync.lfs_pointers import SIZE_LIMIT, Pointer, pointers_of
 from private_sync.object_files import MAY_LACK_OBJECTS, OBJECTS, borrowed_directories
 from private_sync.object_lookup import OBJECT_IDS
@@ -179,7 +179,7 @@ def count_copies(files: Iterable[ScannedFile]) -> dict[str, Counter[str]]:
 
 def _is_left_to_history(copies: Counter[str], cut_off: Layer) -> bool:
     """Whether an Archive with this Cut-off has none of these copies of an object."""
-    layers = LAYERS[: LAYERS.index(cut_off) + 1]
+    layers = layers_through(cut_off)
     return HISTORY in layers and not any(copies[layer.name] > 0 for layer in layers)
 
 

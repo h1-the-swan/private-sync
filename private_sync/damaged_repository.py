@@ -23,7 +23,13 @@ from private_sync.git_crypt import move_keys
 from private_sync.git_history import GitRecord, Head, Stash, packed_refs, read_refs
 from private_sync.git_names import is_ref_name
 from private_sync.git_settings import read_settings, without_secrets
-from private_sync.git_status import GitError, all_objects, index_entries, run_git
+from private_sync.git_status import (
+    GitError,
+    all_objects,
+    create_bare_repository,
+    index_entries,
+    run_git,
+)
 from private_sync.lfs_objects import move_lfs_objects
 from private_sync.object_files import OBJECTS, PACKED_REFS, SHALLOW, is_object_file
 from private_sync.paths import display_path, name_some
@@ -103,10 +109,7 @@ def rebuild_damaged(
     if only_dot_git:
         result.directory = None
         return result
-    directory.mkdir()
-    options = ("--quiet", "--bare", "--template=")
-    format_option = f"--object-format={record.object_format}"
-    run_git(directory, "init", *options, format_option, isolated=True)
+    create_bare_repository(directory, record.object_format)
     for name in _files_below(copy / OBJECTS):
         if is_object_file(name):
             _move(copy / OBJECTS / name, directory / OBJECTS / name)
@@ -157,7 +160,11 @@ def _take_symlinks_out(copy: Path) -> dict[str, str]:
 
 
 def _files_below(directory: Path) -> list[str]:
-    """The relative paths of all files in a directory of a copy."""
+    """The relative paths of all files in a directory of a copy.
+
+    Call it only after `_take_symlinks_out`: it would leave out a symlink to a
+    directory, but list one to a file.
+    """
     return sorted(
         os.path.relpath(os.path.join(dirpath, name), directory)
         for dirpath, _, filenames in os.walk(directory)

@@ -29,9 +29,11 @@ from private_sync.git_settings import (
 )
 from private_sync.git_status import (
     GITLINK,
+    LIST_TREE,
     GitError,
     IndexEntry,
     index_entries,
+    listed_files,
     run_git,
     without_filters,
 )
@@ -325,13 +327,8 @@ class _CheckoutSaver:
         """The mode and object id of each path in HEAD."""
         if self._head.commit is None:
             return {}
-        tree = self._saver.in_repository("ls-tree", "-r", "-z", self._head.commit)
-        committed = {}
-        for record in filter(None, tree.split("\0")):
-            details, _, path = record.partition("\t")
-            mode, _, object_id = details.split(" ")
-            committed[path] = (mode, object_id)
-        return committed
+        tree = self._saver.in_repository(*LIST_TREE, self._head.commit)
+        return {it.path: (it.mode, it.object_id) for it in listed_files(tree)}
 
     def _empty_id(self, kind: bytes = b"blob") -> str:
         is_sha1 = self._saver.record.object_format == "sha1"

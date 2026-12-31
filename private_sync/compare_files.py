@@ -15,7 +15,13 @@ from private_sync.archive_reader import Metadata
 from private_sync.blob_contents import blob_checksums
 from private_sync.checked_archive import CheckedArchive
 from private_sync.git_settings import read_settings
-from private_sync.git_status import GitError, check_checkout, run_git
+from private_sync.git_status import (
+    LIST_TREE,
+    GitError,
+    check_checkout,
+    listed_files,
+    run_git,
+)
 from private_sync.project import Project
 from private_sync.restored_links import moved
 from private_sync.saved_state import CONFIG, GIT_DIRECTORY
@@ -328,18 +334,10 @@ class _CheckoutComparer:
             return {}
         try:
             check_checkout(root)
-            tree = run_git(
-                root, "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree",
-                "HEAD",
-            )  # fmt: skip
+            tree = run_git(root, "--no-replace-objects", *LIST_TREE, "HEAD")
         except GitError:
             return {}
-        committed = {}
-        for record in filter(None, tree.split("\0")):
-            details, _, path = record.partition("\t")
-            mode, _, object_id = details.split(" ")
-            committed[path] = (mode, object_id)
-        return committed
+        return {it.path: (it.mode, it.object_id) for it in listed_files(tree)}
 
 
 def _commit_times(root: Path, since_ns: int) -> dict[str, int]:

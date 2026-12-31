@@ -228,11 +228,41 @@ def _expanded(
 
 
 def _files_of_tree(repo_path: Path, tree: str) -> Iterator[TreeEntry]:
-    listed = run_git(repo_path, "ls-tree", "-r", "-z", "--full-tree", tree)
-    for record in filter(None, listed.split("\0")):
+    for entry in listed_files(run_git(repo_path, *LIST_TREE, tree)):
+        yield int(entry.mode, 8), bytes.fromhex(entry.object_id), os.fsencode(
+            entry.path
+        )
+
+
+# Prints all files of a commit or tree, for `listed_files`.
+LIST_TREE = ("ls-tree", "-r", "-z", "--full-tree")
+
+
+@dataclass(frozen=True, slots=True)
+class TreeFile:
+    """A file in a commit, or the commit of a submodule."""
+
+    mode: str
+    object_id: str
+    path: str
+
+
+def listed_files(output: str) -> Iterator[TreeFile]:
+    """What git printed for `LIST_TREE`."""
+    for record in filter(None, output.split("\0")):
         details, _, path = record.partition("\t")
         mode, _, object_id = details.split(" ")
-        yield int(mode, 8), bytes.fromhex(object_id), os.fsencode(path)
+        yield TreeFile(mode, object_id, path)
+
+
+def create_bare_repository(directory: Path, object_format: str) -> None:
+    """Make a new directory with an empty repository for private-sync's own use, or for
+    a restore. Raises GitError."""
+    directory.mkdir()
+    run_git(
+        directory, "init", "--quiet", "--bare", "--template=",
+        f"--object-format={object_format}", isolated=True,
+    )  # fmt: skip
 
 
 def _has_lost_its_checkout(git_directory: Path) -> bool:

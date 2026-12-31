@@ -40,6 +40,7 @@ from private_sync.git_crypt import (
 from private_sync.git_directory_copy import GitDirectoryCopy, save_git_directory
 from private_sync.git_history import (
     GitRecord,
+    PushedCommits,
     check_bundle,
     create_borrowing_repository,
     create_bundle,
@@ -434,7 +435,8 @@ def _save_history(plan: Plan, cut_off: Layer, temporary: Path) -> _SavedHistory:
             smaller = _save_only_unpushed(plan, record, repository, written, git_files)
             if smaller is not None:
                 return _SavedHistory(smaller, git_files)
-        record.only_unpushed = plan.history_form is HistoryForm.UNPUSHED_COMMITS
+        if plan.history_form is HistoryForm.UNPUSHED_COMMITS:
+            record.pushed = PushedCommits.NOT_IN_BUNDLE
         if record.is_incomplete:
             project = plan.project
             save_object_files(project, record, repository, written, git_files)
@@ -599,14 +601,14 @@ def _write_git(
         )
     if git_files is not None:
         into = saved.place_of(GIT_DIRECTORY)
-        for name in _files_below(git_files):
+        for name in _files_and_symlinks_below(git_files):
             result = writer.copy(git_files, name, into)
             if result.notice is not None or result.saved is None:
                 raise BackupError(f"the copy of {name} {result.notice.message}")
             saved.git_files[f"{GIT_DIRECTORY}/{name}"] = result.saved
 
 
-def _files_below(directory: Path) -> list[str]:
+def _files_and_symlinks_below(directory: Path) -> list[str]:
     """The relative paths of all files and symlinks in a directory, sorted."""
     found = []
     for dirpath, dirnames, filenames in os.walk(directory):

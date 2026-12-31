@@ -16,7 +16,14 @@ from private_sync.archive import SavedFile
 from private_sync.archive_reader import ArchiveError
 from private_sync.git_crypt import is_key_file
 from private_sync.git_directory_copy import GitDirectoryCopy
-from private_sync.git_history import INDEX, ExtraRef, GitRecord, Head, Stash
+from private_sync.git_history import (
+    INDEX,
+    ExtraRef,
+    GitRecord,
+    Head,
+    PushedCommits,
+    Stash,
+)
 from private_sync.git_names import is_git_name, is_ref_name
 from private_sync.layers import HISTORY, LAYERS
 from private_sync.lfs_objects import is_lfs_file
@@ -322,10 +329,19 @@ def _git(data: dict, checkouts: list[SavedCheckout], length: int) -> GitRecord:
         without_secrets=list(map(_text, _list(data["settings_without_secrets"]))),
         is_shallow=_flag(data["is_shallow"]),
         is_partial=_flag(data["is_partial"]),
-        only_unpushed=_flag(data["only_unpushed"]),
-        leaves_out_pushed=_flag(data["leaves_out_pushed"]),
+        pushed=_pushed(data),
         promisors=list(map(_text, _list(data["promisors"]))),
     )
+
+
+def _pushed(data: dict) -> PushedCommits:
+    only_unpushed = _flag(data["only_unpushed"])
+    leaves_out_pushed = _flag(data["leaves_out_pushed"])
+    if only_unpushed and leaves_out_pushed:
+        raise _Invalid("a repository leaves out commits in two ways")
+    if only_unpushed:
+        return PushedCommits.NOT_IN_BUNDLE
+    return PushedCommits.NOT_IN_CLONE if leaves_out_pushed else PushedCommits.INCLUDED
 
 
 def _stash(data: dict, length: int) -> Stash:

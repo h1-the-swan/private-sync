@@ -139,9 +139,25 @@ class CheckoutScan:
 
 def checkout_name(worktree: str | None) -> str:
     """What to call a Checkout in a sentence, given git's name for the worktree."""
-    if worktree is None:
-        return "the main checkout"
-    return f"worktree {display_path(worktree)}"
+    return checkout_name_to_quote(worktree and display_path(worktree))
+
+
+def checkout_name_to_quote(worktree: str | None) -> str:
+    """The same for a part of a longer name that goes through `display_path` as one."""
+    return "the main checkout" if worktree is None else f"worktree {worktree}"
+
+
+@dataclass(frozen=True, slots=True)
+class OuterPlace:
+    """Where a nested Checkout is in the one that the Rules are for.
+
+    `rule` is the one that applies to its directory there. `in_linked_worktree` says
+    that the outer one is a linked worktree.
+    """
+
+    path: str
+    rule: Rule | None = None
+    in_linked_worktree: bool = False
 
 
 def scan_checkout(
@@ -152,9 +168,7 @@ def scan_checkout(
     leave_out: Collection[Path] = (),
     within: str = "",
     without_git: GitState | None = None,
-    inside: str = "",
-    rule: Rule | None = None,
-    in_linked_worktree: bool = False,
+    outer: OuterPlace | None = None,
 ) -> CheckoutScan:
     """Assign every file below `root`, a resolved path. The result is sorted by path.
 
@@ -170,9 +184,8 @@ def scan_checkout(
     place of asking git. GitState.NO_GIT stands for a repository that git can't use as a
     whole.
 
-    `inside` is the path of a Checkout in the one that the Rules are for, and `rule` the
-    Rule that applies to it there. `in_linked_worktree` says that the outer one is a
-    linked worktree.
+    `outer` is for a nested Checkout. The Rules see its files at their paths in the
+    Checkout around it.
     """
     # A linked worktree that has lost its `.git` file is one where git fails.
     scan = CheckoutScan(root, worktree, worktree is not None or is_repo(root))
@@ -190,11 +203,8 @@ def scan_checkout(
             scan.git_failed = True
             scan.problems.append(git_failure(exc))
     tracked = _tracked_files(root) if scan.git_failed else set()
-    in_linked_worktree = in_linked_worktree or worktree is not None
-    walk = _Walk(
-        scan, git_view, tracked, rules, others, within, inside, in_linked_worktree
-    )
-    walk.run(without_git or GitState.NO_GIT, rule)
+    walk = _Walk(scan, git_view, tracked, rules, others, within, outer)
+    walk.run(without_git or GitState.NO_GIT)
     for found in (scan.files, scan.ignored, scan.problems, scan.notes, scan.nested):
         found.sort(key=lambda item: item.path)
     return scan
@@ -419,8 +429,7 @@ class _Walk:
         rules: Rules,
         leave_out: set[str],
         within: str,
-        inside: str,
-        in_linked_worktree: bool,
+        outer: OuterPlace | None,
     ) -> None:
         self._scan = scan
         self._git = git_view
@@ -436,13 +445,16 @@ class _Walk:
         # Those listed as Ignored that have something the history doesn't have.
         self._have_ignored_content: set[str] = set()
         # What comes before a path for the Rules.
-        self._prefix = f"{inside}/" if inside else ""
-        self._in_linked_worktree = in_linked_worktree
+        self._prefix = f"{outer.path}/" if outer else ""
+        self._rule_above = outer.rule if outer else None
+        self._in_linked_worktree = scan.worktree is not None or (
+            outer is not None and outer.in_linked_worktree
+        )
 
-    def run(self, without_git: GitState, rule: Rule | None) -> None:
+    def run(self, without_git: GitState) -> None:
         # A file that git doesn't mention, such as one created since, is untracked.
         state = without_git if self._git is None else GitState.UNTRACKED
-        to_visit = [_Directory("", state, rule=rule)]
+        to_visit = [_Directory("", state, rule=self._rule_above)]
         while to_visit:
             to_visit.extend(self._visit(to_visit.pop()))
         self._scan.ignored = list(self._without_history(self._scan.ignored))

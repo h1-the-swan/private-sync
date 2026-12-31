@@ -29,11 +29,13 @@ from private_sync.git_settings import (
     write_settings,
 )
 from private_sync.git_status import (
+    LIST_TREE,
     GitError,
     IndexEntry,
     all_objects,
     filter_attributes,
     index_entries,
+    listed_files,
     run_git,
 )
 from private_sync.object_lookup import blob_sizes
@@ -267,22 +269,17 @@ def _read_tree(directory: Path, commit: str | None) -> set[str]:
     except GitError:
         if commit is None:
             raise
-        options = ("ls-tree", "-r", "-z", "--full-tree")
-        tree = run_git(directory, *options, commit, isolated=True).split("\0")
-        refused = {
-            path
-            for record in filter(None, tree)
-            if is_refused_in_index(path := record.partition("\t")[2])
-        }
+        tree = run_git(directory, *LIST_TREE, commit, isolated=True)
+        files = list(listed_files(tree))
+        refused = {it.path for it in files if is_refused_in_index(it.path)}
         if not refused:
             raise
     run_git(directory, "read-tree", "--empty", isolated=True)
-    lines = []
-    for record in filter(None, tree):
-        details, _, path = record.partition("\t")
-        if path not in refused:
-            mode, _, object_id = details.split(" ")
-            lines.append(f"{mode} {object_id} 0\t{path}")
+    lines = [
+        f"{it.mode} {it.object_id} 0\t{it.path}"
+        for it in files
+        if it.path not in refused
+    ]
     _add_to_index(directory, lines)
     return refused
 

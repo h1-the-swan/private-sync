@@ -15,8 +15,14 @@ from pathlib import Path
 from private_sync.archive_reader import ArchiveError, check_space
 from private_sync.checked_archive import CheckedArchive
 from private_sync.discovery import is_git_directory, is_repo, search_below
-from private_sync.git_history import GitRecord, Head, packed_refs, read_refs
-from private_sync.git_status import GitError, run_git
+from private_sync.git_history import (
+    GitRecord,
+    Head,
+    PushedCommits,
+    packed_refs,
+    read_refs,
+)
+from private_sync.git_status import GitError, create_bare_repository, run_git
 from private_sync.nested import submodule_git_directories
 from private_sync.object_files import (
     OBJECTS,
@@ -99,10 +105,7 @@ def rebuild_repository(
         links = {name: to for name, to in targets.items() if to not in lacking}
         record = replace(record, refs=kept, symbolic_refs=links)
     elif manifest.bundle is None:
-        directory.mkdir()
-        options = ("--quiet", "--bare", "--template=")
-        object_format = f"--object-format={record.object_format}"
-        run_git(directory, "init", *options, object_format, isolated=True)
+        create_bare_repository(directory, record.object_format)
         if record.is_incomplete:
             _place_objects(archive.root / GIT_DIRECTORY, record, directory)
     else:
@@ -125,8 +128,9 @@ def rebuild_repository(
     if record.leaves_out_pushed and any(
         _complete(directory, base, record, temporary=temporary) for base in bases
     ):
-        record = replace(record, is_shallow=False, is_partial=False)
-        record.leaves_out_pushed = False
+        record = replace(
+            record, is_shallow=False, is_partial=False, pushed=PushedCommits.INCLUDED
+        )
     restore_stashes(directory, record.stashes)
     set_aside, problems = restore_settings(
         archive.root / GIT_DIRECTORY, record, directory
@@ -200,10 +204,7 @@ def _join(
     header = read_bundle_header(bundle) if bundle is not None else BundleHeader()
     all_refs = record.refs | record.extra_refs
     needed = needed_commits(all_refs, record.required_refs, header)
-    directory.mkdir()
-    options = ("--quiet", "--bare", "--template=")
-    object_format = f"--object-format={record.object_format}"
-    run_git(directory, "init", *options, object_format, isolated=True)
+    create_bare_repository(directory, record.object_format)
     base = _find_base(directory, record, needed.required, bases)
     borrow_objects(directory, object_directories(base))
     missing = missing_objects(directory, needed.optional.values())

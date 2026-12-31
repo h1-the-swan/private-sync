@@ -139,8 +139,7 @@ def compare_archive(
                 nested=[found for found, _ in nested],
             )
     except NoSpaceError as exc:
-        message = f"{exc}. XDG_CACHE_HOME can name a directory on another drive"
-        raise ArchiveError(message) from exc
+        raise exc.in_cache() from exc
     except GitError as exc:
         raise ArchiveError(f"the git history can't be compared: {exc}") from exc
     except OSError as exc:

@@ -7,9 +7,15 @@ import re
 import shutil
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from pathlib import Path
 
-from private_sync.git_status import GitError, remotes_and_promisors, run_git
+from private_sync.git_status import (
+    GitError,
+    create_bare_repository,
+    remotes_and_promisors,
+    run_git,
+)
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     OBJECTS,
@@ -101,6 +107,16 @@ class KeptRef:
     what: str = ""
 
 
+class PushedCommits(Enum):
+    """What an Archive does with the commits of a repository that are on a remote."""
+
+    INCLUDED = auto()
+    # The user asked for that. The bundle builds on some that a restore needs.
+    NOT_IN_BUNDLE = auto()
+    # Of a nested repository, which an Archive has like a shallow and partial clone.
+    NOT_IN_CLONE = auto()
+
+
 @dataclass
 class GitRecord:
     """What git knows about a Project as a whole.
@@ -111,10 +127,8 @@ class GitRecord:
 
     `is_shallow` and `is_partial` say that the repository is a clone that lacks some of
     the history, so that an Archive has copies of git's own files in place of a bundle.
-    `only_unpushed` means that an Archive has only the commits that are on no remote,
-    and `builds_on` names those that a restore then needs from one.
-    `leaves_out_pushed` says the same about a nested repository, which an Archive has
-    like a shallow and partial clone.
+    `builds_on` names the commits that a restore needs from a remote if `pushed` says
+    that they aren't in the bundle.
     `promisors` are the remotes that have the rest of a partial clone.
 
     `stashes` starts with the newest. `checkout_refs` is by git's name for the worktree,
@@ -135,8 +149,7 @@ class GitRecord:
     extra: str = _EXTRA_REFS
     is_shallow: bool = False
     is_partial: bool = False
-    only_unpushed: bool = False
-    leaves_out_pushed: bool = False
+    pushed: PushedCommits = PushedCommits.INCLUDED
     promisors: list[str] = field(default_factory=list)
     builds_on: list[str] = field(default_factory=list)
 
@@ -174,6 +187,14 @@ class GitRecord:
             for head in heads
             if head.branch is not None and head.commit is not None
         }
+
+    @property
+    def only_unpushed(self) -> bool:
+        return self.pushed is PushedCommits.NOT_IN_BUNDLE
+
+    @property
+    def leaves_out_pushed(self) -> bool:
+        return self.pushed is PushedCommits.NOT_IN_CLONE
 
     @property
     def is_incomplete(self) -> bool:
@@ -412,10 +433,7 @@ def check_bundle(
     the path of a repository that exists only during the check, and `repository` is the
     one that the bundle was made from.
     """
-    scratch.mkdir()
-    object_format = f"--object-format={record.object_format}"
-    options = ("--quiet", "--bare", "--template=", object_format)
-    run_git(scratch, "init", *options, isolated=True)
+    create_bare_repository(scratch, record.object_format)
     refs = record.refs | record.extra_refs
     if record.only_unpushed:
         # The bundle builds on commits that it doesn't have.
@@ -509,16 +527,5 @@ def create_borrowing_repository(
     source = project.git_directory
     assert source is not None
     for directory in (repository, written):
-        directory.mkdir()
-        run_git(
-            directory,
-            # A repository in another format wouldn't read `packed-refs`.
-            "-c",
-            "init.defaultRefFormat=files",
-            "init",
-            "--quiet",
-            "--bare",
-            "--template=",
-            f"--object-format={record.object_format}",
-        )
+        create_bare_repository(directory, record.object_format)
     borrow_objects(repository, [*object_directories(source), written / OBJECTS])

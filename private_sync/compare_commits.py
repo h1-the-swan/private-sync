@@ -9,6 +9,7 @@ from pathlib import Path
 
 from private_sync.blob_contents import blob_checksums
 from private_sync.checked_archive import CheckedArchive
+from private_sync.checkout import checkout_name_to_quote
 from private_sync.compare_files import content_here, saved_content
 from private_sync.damaged_repository import rebuild_damaged
 from private_sync.git_history import (
@@ -457,7 +458,7 @@ def _heads(record: GitRecord) -> dict[str, str]:
     """The commit of each detached HEAD."""
     heads: dict[str | None, Head] = {None: record.head, **record.worktree_heads}
     return {
-        f"HEAD of {_checkout_name(worktree)}": head.commit
+        f"HEAD of {checkout_name_to_quote(worktree)}": head.commit
         for worktree, head in heads.items()
         if head.commit is not None and head.branch is None
     }
@@ -470,12 +471,8 @@ def _state_refs(record: GitRecord) -> dict[str, str]:
         for number, ref in enumerate(refs, start=1):
             if ref.stands_for != INDEX:
                 name = ref.stands_for or f"a rebase, reset or merge ({number})"
-                found[f"{name} in {_checkout_name(worktree)}"] = ref.object_id
+                found[f"{name} in {checkout_name_to_quote(worktree)}"] = ref.object_id
     return found
-
-
-def _checkout_name(worktree: str | None) -> str:
-    return "the main checkout" if worktree is None else f"worktree {worktree}"
 
 
 def _tips(source: Path) -> list[str]:

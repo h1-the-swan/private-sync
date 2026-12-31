@@ -86,8 +86,7 @@ def verify_archive(
             result.base_missing = verified[0].base_missing
             return result
     except NoSpaceError as exc:
-        message = f"{exc}. XDG_CACHE_HOME can name a directory on another drive"
-        raise ArchiveError(message) from exc
+        raise exc.in_cache() from exc
     except GitError as exc:
         raise ArchiveError(f"the git history can't be rebuilt: {exc}") from exc
     except OSError as exc:

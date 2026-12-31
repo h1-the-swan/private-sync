@@ -132,7 +132,7 @@ class Plan:
         has_files = any(scan.files for scan in self.checkouts)
         record = self.record
         has_commits = self.git_error is not None or (
-            record is not None and bool(record.refs or record.stashes or _heads(record))
+            record is not None and (record.has_commits or bool(record.stashes))
         )
         return not (has_files or has_commits or self.nested)
 
@@ -320,11 +320,6 @@ def plan_project(
     if plan.is_empty:
         _add_emptiness(plan)
     return plan
-
-
-def _heads(record: GitRecord) -> list[str]:
-    heads = (record.head, *record.worktree_heads.values())
-    return [head.commit for head in heads if head.commit is not None]
 
 
 def _add_emptiness(plan: Plan) -> None:

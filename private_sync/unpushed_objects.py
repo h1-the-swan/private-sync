@@ -19,11 +19,12 @@ from pathlib import Path
 
 from private_sync.git_history import (
     GitRecord,
+    PushedCommits,
     check_objects,
     packed_refs,
     write_refs,
 )
-from private_sync.git_status import GitError, run_git
+from private_sync.git_status import LIST_TREE, GitError, listed_files, run_git
 from private_sync.object_files import (
     MAY_LACK_OBJECTS,
     OBJECTS,
@@ -118,7 +119,7 @@ def save_unpushed_objects(
         },
         is_shallow=True,
         is_partial=True,
-        leaves_out_pushed=True,
+        pushed=PushedCommits.NOT_IN_CLONE,
         promisors=remotes,
     )
     (into / PACKED_REFS).write_bytes(packed_refs(result))
@@ -160,16 +161,17 @@ def _settings_for_git(repository: Path, checked_out: Collection[str]) -> set[str
     """The files that git reads from its objects when a checkout lacks them. Without
     their content, `git status` and other commands would fail until the remote is there.
     """
-    found = set()
+    found: set[str] = set()
     for name in sorted(checked_out):
         try:
-            entries = _git(repository, "ls-tree", "-r", "-z", name, lines=())
+            tree = _git(repository, *LIST_TREE, name, lines=())
         except GitError:
             continue  # It is a blob, or a partial clone lacks some of its trees.
-        for entry in filter(None, entries.split("\0")):
-            described, _, path = entry.partition("\t")
-            if path.rpartition("/")[2] in _READ_BY_GIT:
-                found.add(described.split(" ")[2])
+        found |= {
+            file.object_id
+            for file in listed_files(tree)
+            if file.path.rpartition("/")[2] in _READ_BY_GIT
+        }
     items = _look_up(repository, sorted(found))
     return {item.name for item in items if item and item.kind == "blob"}
 

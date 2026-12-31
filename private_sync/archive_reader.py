@@ -44,6 +44,12 @@ class ArchiveError(Exception):
 class NoSpaceError(ArchiveError):
     """There is no room to unpack an Archive."""
 
+    def in_cache(self) -> ArchiveError:
+        """What to raise if the Archive was unpacked in the cache directory."""
+        return ArchiveError(
+            f"{self}. XDG_CACHE_HOME can name a directory on another drive"
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Metadata:

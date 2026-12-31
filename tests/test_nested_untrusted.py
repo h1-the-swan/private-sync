@@ -317,7 +317,11 @@ def test_kinds_of_history_that_no_backup_makes(
             manifest["checkouts"][0][key] = nested["checkouts"][0][key]
 
     project.change_manifest(swap)
-    for archive in (needs_all, project.write(tmp_path / "project")):
+    both = Forgery(backups.run(repo).archive)
+    change_nested(both, lambda it: it["git"].update(only_unpushed=True))
+    for archive in (
+        needs_all, project.write(tmp_path / "project"), both.write(tmp_path / "both")
+    ):  # fmt: skip
         for outcome in (
             backups.verify(archive), backups.restore(archive, tmp_path / "new")
         ):  # fmt: skip

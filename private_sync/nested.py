@@ -20,6 +20,7 @@ from private_sync.checkout import (
     IgnoredPath,
     NestedPlace,
     Notice,
+    OuterPlace,
     scan_checkout,
 )
 from private_sync.discovery import is_git_directory
@@ -153,9 +154,7 @@ def _look_at(
         leave_out=others,
         within=within,
         without_git=without_git,
-        inside=place.path,
-        rule=place.rule,
-        in_linked_worktree=outer.worktree is not None,
+        outer=OuterPlace(place.path, place.rule, outer.worktree is not None),
     )
     scan.directory = directory
     scan.problems += problems
