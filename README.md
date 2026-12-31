@@ -1124,4 +1124,5 @@ python3 -m venv .venv
 ```
 
 [`CONTEXT.md`](CONTEXT.md) defines the terms, [`docs/adr/`](docs/adr) records the design
-decisions, and [`CLAUDE.md`](CLAUDE.md) has the constraints that every change must keep.
+decisions, and [`CLAUDE.md`](CLAUDE.md) has the constraints that every change must keep. Those of
+single areas are in [`.claude/rules/`](.claude/rules).
